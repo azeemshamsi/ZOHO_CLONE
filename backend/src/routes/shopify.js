@@ -1111,6 +1111,22 @@ router.get(
   }),
 );
 
+/* ---------------- probably lost shipments ---------------- */
+router.get(
+  "/lost",
+  ah(async (req, res) => res.send(await require("../utils/shopify/lostShipments").report(req.storeOrg, req.query))),
+);
+router.get(
+  "/lost/export",
+  ah(async (req, res) => {
+    const L = require("../utils/shopify/lostShipments");
+    const rep = await L.report(req.storeOrg, req.query);
+    res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    res.setHeader("Content-Disposition", `attachment; filename="lost-shipments-${new Date(Date.now() + 19800000).toISOString().slice(0, 10)}.xlsx"`);
+    res.send(L.toExcel(rep));
+  }),
+);
+
 /* ---------------- COD pending with couriers ---------------- */
 const COD = () => require("../utils/shopify/codPending");
 router.get(
@@ -3114,6 +3130,7 @@ router.moduleOf = function (req) {
   if (/^\/abandoned-checkouts/.test(p)) return "store_orders.abandoned";
   // Handover scan: shipping, or the scan-only permission (AWB Scan role).
   if (/^\/cod(\/|$)/.test(p)) return "store_cod";
+  if (/^\/lost(\/|$)/.test(p)) return ["store_shipping", "store_cod"];
   if (/^\/manifests/.test(p)) return ["store_shipping", "store_shipping.manifest"];
   if (p === "/orders/awb-scan" || p === "/orders/awb-scans") return ["store_shipping", "store_shipping.awb_scan"];
   if (p === "/orders/awb-scan-channels") return ["store_shipping", "store_shipping.awb_scan", "store_shipping.manifest"];
