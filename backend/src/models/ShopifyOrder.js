@@ -93,6 +93,8 @@ const shopifyOrderSchema = new mongoose.Schema(
     outstanding: Number,
     // COD / part-paid amount the courier paid us (Store → COD Pending): when, reference (UTR / remittance no.), amount.
     codRemit: { type: mongoose.Schema.Types.Mixed },
+    // Lost shipment the courier paid for (Store → Lost Shipments): { at, amount, ref, note, by, byName, markedAt }.
+    lostReimbursed: { type: mongoose.Schema.Types.Mixed },
     lines: [lineSchema],
     shopifyFulfillments: [
       { _id: false, company: String, number: String, url: String },

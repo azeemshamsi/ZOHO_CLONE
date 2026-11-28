@@ -1127,6 +1127,24 @@ router.get(
   }),
 );
 
+router.post(
+  "/lost/reimbursed",
+  ah(async (req, res) => {
+    const d = validate(
+      Joi.object({
+        ids: Joi.array().items(Joi.string().hex().length(24)).min(1).max(2000).required(),
+        date: Joi.string().pattern(/^\d{4}-\d{2}-\d{2}$/).allow(""),
+        amount: Joi.number().min(0).max(100000000).allow(null, ""),
+        ref: Joi.string().allow("").max(100).default(""),
+        note: Joi.string().allow("").max(300).default(""),
+        undo: Joi.boolean().default(false),
+      }),
+      req.body,
+    );
+    res.send(await require("../utils/shopify/lostShipments").markReimbursed(req.storeOrg, req.user, d));
+  }),
+);
+
 /* ---------------- COD pending with couriers ---------------- */
 const COD = () => require("../utils/shopify/codPending");
 router.get(

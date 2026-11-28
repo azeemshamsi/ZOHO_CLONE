@@ -20,7 +20,7 @@ async function load(org, q) {
   const cutoff = Date.now() - days * DAY;
   const list = await ShopifyOrder.find(
     { organization: org, status: { $in: ["shipped", "rto", "return_created"] } },
-    { name: 1, orderDate: 1, status: 1, statusChangedAt: 1, paymentMode: 1, total: 1, codAmount: 1, shipment: 1, extraShipments: 1, channel: 1, "shippingAddress.name": 1, "shippingAddress.city": 1, "shippingAddress.province": 1, returnStatus: 1 },
+    { name: 1, orderDate: 1, status: 1, statusChangedAt: 1, paymentMode: 1, total: 1, codAmount: 1, shipment: 1, extraShipments: 1, channel: 1, "shippingAddress.name": 1, "shippingAddress.city": 1, "shippingAddress.province": 1, returnStatus: 1, lostReimbursed: 1 },
   ).lean();
   const accs = new Map((await CourierAccount.find({ organization: org }, { name: 1 }).lean()).map((a) => [String(a._id), a.name]));
   const rows = [];
@@ -51,6 +51,7 @@ async function load(org, q) {
       channel: o.channel || "shopify",
       customer: o.shippingAddress?.name || "",
       city: [o.shippingAddress?.city, o.shippingAddress?.province].filter(Boolean).join(", "),
+      reimbursed: o.lostReimbursed || null,
     });
   }
   return { rows, days };
@@ -60,7 +61,10 @@ function filter(rows, q) {
   const term = up(q.q).replace(/^#/, "");
   const from = /^\d{4}-\d{2}-\d{2}$/.test(q.from || "") ? q.from : "";
   const to = /^\d{4}-\d{2}-\d{2}$/.test(q.to || "") ? q.to : "";
+  const show = q.show || "open";
   return rows.filter((r) => {
+    if (show === "open" && r.reimbursed) return false;
+    if (show === "reimbursed" && !r.reimbursed) return false;
     if (q.kind && q.kind !== "all" && r.kind !== q.kind) return false;
     if (q.account && r.account !== q.account) return false;
     if (q.courier && r.courier !== q.courier) return false;
@@ -76,25 +80,53 @@ function filter(rows, q) {
 async function report(org, q) {
   const { rows: all, days } = await load(org, q);
   const rows = filter(all, q).sort((a, b) => b.days - a.days);
-  const count = (k) => all.filter((r) => r.kind === k).length;
+  const open = all.filter((r) => !r.reimbursed);
+  const paid = all.filter((r) => r.reimbursed);
+  const count = (k) => open.filter((r) => r.kind === k).length;
   const value = (list) => Math.round(list.reduce((s, r) => s + (r.value || 0), 0) * 100) / 100;
   return {
     days,
     rows,
-    totals: { all: all.length, in_transit: count("in_transit"), rto: count("rto"), return_open: count("return_open"), value: value(rows), shown: rows.length },
+    totals: {
+      all: open.length,
+      in_transit: count("in_transit"),
+      rto: count("rto"),
+      return_open: count("return_open"),
+      value: value(rows),
+      shown: rows.length,
+      reimbursed: paid.length,
+      reimbursedAmount: Math.round(paid.reduce((s, r) => s + (Number(r.reimbursed.amount) || 0), 0) * 100) / 100,
+    },
     accounts: [...new Set(all.map((r) => r.account))].sort(),
     couriers: [...new Set(all.map((r) => r.courier).filter(Boolean))].sort(),
   };
 }
 
 function toExcel(rep) {
-  const head = ["Order", "Order date", "Problem", "Since", "Days", "Last scan", "Last scan date", "No scan for (days)", "Courier account", "Courier", "AWB", "Payment", "Order value", "Customer", "City", "Channel"];
-  const body = rep.rows.map((r) => [r.name, ymd(r.orderDate), r.label, ymd(r.since), r.days, r.lastScan, ymd(r.lastScanAt), r.quietDays ?? "", r.account, r.courier, r.awbs.join(", "), r.payment, r.value, r.customer, r.city, r.channel]);
+  const head = ["Order", "Order date", "Problem", "Since", "Days", "Last scan", "Last scan date", "No scan for (days)", "Courier account", "Courier", "AWB", "Payment", "Order value", "Customer", "City", "Channel", "Reimbursed on", "Reimbursed amount", "Reference"];
+  const body = rep.rows.map((r) => [r.name, ymd(r.orderDate), r.label, ymd(r.since), r.days, r.lastScan, ymd(r.lastScanAt), r.quietDays ?? "", r.account, r.courier, r.awbs.join(", "), r.payment, r.value, r.customer, r.city, r.channel, r.reimbursed ? ymd(r.reimbursed.at) : "", r.reimbursed ? r.reimbursed.amount : "", r.reimbursed?.ref || ""]);
   const ws = XLSX.utils.aoa_to_sheet([[`Probably lost shipments — stuck more than ${rep.days} days (${ymd(new Date())})`], [], head, ...body]);
-  ws["!cols"] = [12, 11, 20, 11, 6, 34, 12, 10, 18, 18, 18, 9, 11, 20, 18, 9].map((wch) => ({ wch }));
+  ws["!cols"] = [12, 11, 20, 11, 6, 34, 12, 10, 18, 18, 18, 9, 11, 20, 18, 9, 12, 12, 18].map((wch) => ({ wch }));
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, "Probably lost");
   return XLSX.write(wb, { type: "buffer", bookType: "xlsx" });
 }
 
-module.exports = { report, toExcel };
+// The courier paid for the loss: off the lost list (kept under "Reimbursed"). undo puts it back.
+async function markReimbursed(org, user, { ids, date, amount, ref, note, undo }) {
+  const at = date ? new Date(`${date}T12:00:00+05:30`) : new Date();
+  let n = 0;
+  for (const id of ids) {
+    const o = await ShopifyOrder.findOne({ _id: id, organization: org }, { total: 1, lostReimbursed: 1 });
+    if (!o) continue;
+    o.lostReimbursed = undo
+      ? undefined
+      : { at, amount: ids.length === 1 && amount !== undefined && amount !== null && amount !== "" ? Number(amount) : o.total || 0, ref: String(ref || "").slice(0, 100), note: String(note || "").slice(0, 300), by: user?._id, byName: user?.name || "", markedAt: new Date() };
+    o.markModified("lostReimbursed");
+    await o.save();
+    n++;
+  }
+  return { done: n };
+}
+
+module.exports = { report, toExcel, markReimbursed };
