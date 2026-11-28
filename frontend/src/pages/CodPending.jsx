@@ -336,7 +336,7 @@ export function CodPending() {
         </div>
       )}
       <p className="muted small" style={{ marginTop: 8 }}>
-        Counts COD and part-paid orders ordered on or after 1 April 2026. Delivered orders (also those returned after delivery) are pending until marked received here or marked paid in Shopify; RTO, cancelled and unshipped orders aren't
+        Counts COD and part-paid orders ordered on or after 1 April 2026. Delivered orders are pending until marked received here or marked paid in Shopify; RTO and returned orders (in OrdexaGo or Shopify, an "RTO" tag, or courier tracking showing RTO), cancelled and unshipped orders aren't
         counted. Remittance files need an AWB column; an amount column, date and UTR are read too if present.
       </p>
     </div>

@@ -3,8 +3,7 @@
  * and not yet paid us. Orders from 1 April 2026 only.
  *  - Delivered → the courier has the cash: pending until marked received (by hand or a remittance file).
  *  - In transit (shipped) → still to be collected.
- *  - Returned after delivery counts as delivered (the courier collected the COD); RTO / cancelled / not shipped
- *    don't count.
+ *  - RTO, returns (in OrdexaGo or Shopify), an "RTO" tag, cancelled or not shipped orders don't count.
  */
 const XLSX = require("xlsx");
 const ShopifyOrder = require("../../models/ShopifyOrder");
@@ -15,11 +14,20 @@ const START = new Date("2026-04-01T00:00:00+05:30");
 const ymd = (d) => (d ? new Date(new Date(d).getTime() + 5.5 * 3600000).toISOString().slice(0, 10) : "");
 const up = (s) => String(s || "").trim().toUpperCase();
 
-const FIELDS = { shopifyId: 1, financialStatus: 1, name: 1, orderNumber: 1, orderDate: 1, status: 1, paymentMode: 1, codAmount: 1, outstanding: 1, total: 1, prepaidAmount: 1, deliveredAt: 1, statusChangedAt: 1, shipment: 1, extraShipments: 1, codRemit: 1, customerName: 1, "shippingAddress.name": 1, "shippingAddress.city": 1 };
+const FIELDS = { shopifyId: 1, financialStatus: 1, returnStatus: 1, tags: 1, name: 1, orderNumber: 1, orderDate: 1, status: 1, paymentMode: 1, codAmount: 1, outstanding: 1, total: 1, prepaidAmount: 1, deliveredAt: 1, statusChangedAt: 1, shipment: 1, extraShipments: 1, codRemit: 1, customerName: 1, "shippingAddress.name": 1, "shippingAddress.city": 1 };
 
+// Not money the courier owes: RTO, a return / RTO in Shopify (return requested, in progress or received — apps
+// often record RTOs as returns), an "RTO" tag, or courier tracking that says RTO.
+const RETURN_IN_SHOPIFY = ["RETURN_REQUESTED", "IN_PROGRESS", "INSPECTION_COMPLETE", "RETURNED"];
+function returnedOrRto(o) {
+  if (["rto", "return_created", "returned", "cancelled"].includes(o.status)) return true;
+  if (RETURN_IN_SHOPIFY.includes(String(o.returnStatus || "").toUpperCase())) return true;
+  if ((o.tags || []).some((t) => /\brto\b|return to origin|rto[ _-]?(initiated|delivered|in[ _-]?transit)/i.test(String(t)))) return true;
+  return [o.shipment, ...(o.extraShipments || [])].some((x) => x && x.trackStatus === "rto");
+}
 function stageOf(o) {
+  if (returnedOrRto(o)) return null;
   if (o.status === "delivered") return "delivered";
-  if (["return_created", "returned"].includes(o.status) && o.deliveredAt) return "delivered";
   if (o.status === "shipped") return "in_transit";
   return null;
 }
