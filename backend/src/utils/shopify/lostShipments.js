@@ -3,13 +3,14 @@
  *  - In transit: shipped more than N days ago and still not delivered;
  *  - RTO not received: marked RTO more than N days ago and not back yet;
  *  - Return not closed: return created more than N days ago and not closed.
- * N defaults to 10 days. Each row shows the last tracking scan so you can raise a claim with the courier.
+ * Orders placed from 1 April 2026 only. N defaults to 10 days. Each row shows the last tracking scan so you can raise a claim with the courier.
  */
 const XLSX = require("xlsx");
 const ShopifyOrder = require("../../models/ShopifyOrder");
 const CourierAccount = require("../../models/CourierAccount");
 
 const DAY = 86400000;
+const START = new Date("2026-04-01T00:00:00+05:30"); // orders from 1 April 2026 only
 const ymd = (d) => (d ? new Date(new Date(d).getTime() + 5.5 * 3600000).toISOString().slice(0, 10) : "");
 const up = (s) => String(s || "").trim().toUpperCase();
 const KIND = { shipped: "in_transit", rto: "rto", return_created: "return_open" };
@@ -19,7 +20,7 @@ async function load(org, q) {
   const days = Math.min(Math.max(parseInt(q.days, 10) || 10, 1), 365);
   const cutoff = Date.now() - days * DAY;
   const list = await ShopifyOrder.find(
-    { organization: org, status: { $in: ["shipped", "rto", "return_created"] } },
+    { organization: org, status: { $in: ["shipped", "rto", "return_created"] }, orderDate: { $gte: START } },
     { name: 1, orderDate: 1, status: 1, statusChangedAt: 1, paymentMode: 1, total: 1, codAmount: 1, shipment: 1, extraShipments: 1, channel: 1, "shippingAddress.name": 1, "shippingAddress.city": 1, "shippingAddress.province": 1, returnStatus: 1, lostReimbursed: 1 },
   ).lean();
   const accs = new Map((await CourierAccount.find({ organization: org }, { name: 1 }).lean()).map((a) => [String(a._id), a.name]));
@@ -105,7 +106,7 @@ async function report(org, q) {
 function toExcel(rep) {
   const head = ["Order", "Order date", "Problem", "Since", "Days", "Last scan", "Last scan date", "No scan for (days)", "Courier account", "Courier", "AWB", "Payment", "Order value", "Customer", "City", "Channel", "Reimbursed on", "Reimbursed amount", "Reference"];
   const body = rep.rows.map((r) => [r.name, ymd(r.orderDate), r.label, ymd(r.since), r.days, r.lastScan, ymd(r.lastScanAt), r.quietDays ?? "", r.account, r.courier, r.awbs.join(", "), r.payment, r.value, r.customer, r.city, r.channel, r.reimbursed ? ymd(r.reimbursed.at) : "", r.reimbursed ? r.reimbursed.amount : "", r.reimbursed?.ref || ""]);
-  const ws = XLSX.utils.aoa_to_sheet([[`Probably lost shipments — stuck more than ${rep.days} days (${ymd(new Date())})`], [], head, ...body]);
+  const ws = XLSX.utils.aoa_to_sheet([[`Probably lost shipments — orders from 1 Apr 2026, stuck more than ${rep.days} days (${ymd(new Date())})`], [], head, ...body]);
   ws["!cols"] = [12, 11, 20, 11, 6, 34, 12, 10, 18, 18, 18, 9, 11, 20, 18, 9, 12, 12, 18].map((wch) => ({ wch }));
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, "Probably lost");

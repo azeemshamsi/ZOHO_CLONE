@@ -72,7 +72,7 @@ export function LostShipments() {
 
   return (
     <div>
-      <PageHeader title="Lost Shipments" subtitle={`Probably lost: stuck in transit, RTO not received or return not closed for more than ${d?.days || f.days} days.`}>
+      <PageHeader title="Lost Shipments" subtitle={`Orders from 1 April 2026 stuck in transit, RTO not received or return not closed for more than ${d?.days || f.days} days — probably lost.`}>
         <button className="btn btn-primary" onClick={download}>
           Download Excel
         </button>
@@ -134,9 +134,9 @@ export function LostShipments() {
           <option value="Prepaid">Prepaid</option>
         </select>
         <span className="small muted">Ordered</span>
-        <input type="date" value={f.from} onChange={set("from")} />
+        <input type="date" value={f.from} min="2026-04-01" onChange={set("from")} />
         <span className="muted">to</span>
-        <input type="date" value={f.to} onChange={set("to")} />
+        <input type="date" value={f.to} min="2026-04-01" onChange={set("to")} />
         <input value={f.q} onChange={set("q")} placeholder="Order no. / AWB / customer / city" style={{ width: 210 }} />
       </div>
 
