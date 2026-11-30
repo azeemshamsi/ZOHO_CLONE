@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import api, { errMsg } from "../lib/api";
 import { toast } from "./ui";
+import { readForUpload } from "../lib/upload";
 
 export const readB64 = (file) =>
   new Promise((resolve, reject) => {
@@ -14,10 +15,11 @@ export const readB64 = (file) =>
 export async function uploadProof(orderId, file, reference = "") {
   if (file.size > 10 * 1024 * 1024)
     throw new Error(`${file.name} is over 10 MB`);
+  const u = await readForUpload(file); // screenshots / photos shrunk before upload
   const { data } = await api.post(`/shopify/orders/${orderId}/payment-proofs`, {
-    name: file.name || "payment.png",
-    type: file.type,
-    data: await readB64(file),
+    name: u.name || "payment.png",
+    type: u.type,
+    data: u.data,
     reference,
   });
   return data;

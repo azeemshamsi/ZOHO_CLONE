@@ -2,14 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import api, { errMsg } from "../lib/api";
 import { toast } from "./ui";
 import Icon from "./Icon";
+import { readForUpload } from "../lib/upload";
 
-const readB64 = (file) =>
-  new Promise((resolve, reject) => {
-    const r = new FileReader();
-    r.onload = () => resolve(String(r.result));
-    r.onerror = () => reject(new Error("Couldn't read the file"));
-    r.readAsDataURL(file);
-  });
 const size = (n) => (n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
 
 // Files attached to a transaction: upload (or take a photo on a phone), view, remove.
@@ -29,7 +23,8 @@ export default function Attachments({ docType, docId, canEdit = true }) {
         continue;
       }
       try {
-        await api.post("/attachments", { docType, docId, name: f.name, type: f.type, data: await readB64(f) });
+        const u = await readForUpload(f); // photos shrunk before upload
+        await api.post("/attachments", { docType, docId, name: u.name, type: u.type, data: u.data });
       } catch (e) {
         toast(errMsg(e), "error");
       }

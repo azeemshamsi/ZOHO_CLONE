@@ -103,6 +103,7 @@ app.use(["/api/auth/forgot-password", "/api/auth/signup"], (req, res, next) => (
 app.use(["/api/auth/invite", "/api/auth/reset-password", "/api/auth/verify"], limits.links);
 app.use("/api/unsubscribe", limits.publicForm);
 app.use("/api", limits.api);
+app.use("/api", require("./utils/systemHealth").timing);
 
 app.get("/api/health", (req, res) => res.send({ ok: true }));
 app.use("/api", require("./utils/audit").trail);
@@ -399,6 +400,15 @@ app.use("/api/roles", auth, permit("settings"), require("./routes/roles"));
 app.use("/api/companies", auth, require("./routes/companies"));
 app.use("/api/security", auth, require("./routes/security"));
 app.use("/api/superadmin", auth, require("./routes/superadmin"));
+// Server / database health (Settings → System health): superadmin only.
+app.get("/api/system/health", auth, async (req, res, next) => {
+  try {
+    if (!req.user?.superadmin) return res.status(403).send({ message: "Only the superadmin can see system health" });
+    res.send(await require("./utils/systemHealth").report({ fresh: req.query.fresh === "1" }));
+  } catch (e) {
+    next(e);
+  }
+});
 app.use(
   "/api/seller-listings",
   auth,
@@ -477,8 +487,10 @@ if (fs.existsSync(dist)) {
   app.get("/sw.js", (req, res) =>
     res.set("Cache-Control", "no-cache").sendFile(path.join(dist, "sw.js")),
   );
+  // Built files have a content hash in their name: the browser keeps them a year (faster pages, less traffic).
+  app.use("/assets", express.static(path.join(dist, "assets"), { index: false, maxAge: "365d", immutable: true, fallthrough: false }));
   app.use(express.static(dist, { index: false, maxAge: "1h" }));
-  app.get("*", (req, res) => res.sendFile(path.join(dist, "index.html")));
+  app.get("*", (req, res) => res.set("Cache-Control", "no-cache").sendFile(path.join(dist, "index.html")));
 }
 
 app.use(errorHandler);

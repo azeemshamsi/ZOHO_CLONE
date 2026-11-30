@@ -22,6 +22,11 @@ if ! sudo grep -qE '^\s*server_tokens\s+off;' /etc/nginx/nginx.conf 2>/dev/null 
   sudo sed -i -E 's/^(\s*)#\s*server_tokens\s+off;/\1server_tokens off;/' /etc/nginx/nginx.conf
   if sudo nginx -t 2>/dev/null; then sudo systemctl reload nginx || true; else sudo sed -i -E 's/^(\s*)server_tokens off;/\1# server_tokens off;/' /etc/nginx/nginx.conf; fi
 fi
+# Compress text responses (pages, scripts, JSON) — faster on phones. Removed again if nginx rejects it.
+if [ ! -f /etc/nginx/conf.d/ordexago-gzip.conf ]; then
+  printf '%s\n' "gzip_comp_level 5;" "gzip_min_length 1024;" "gzip_proxied any;" "gzip_types text/plain text/css application/json application/javascript text/xml application/xml image/svg+xml;" | sudo tee /etc/nginx/conf.d/ordexago-gzip.conf >/dev/null
+  if sudo nginx -t 2>/dev/null; then sudo systemctl reload nginx || true; else sudo rm -f /etc/nginx/conf.d/ordexago-gzip.conf; fi
+fi
 # The app listens only on 127.0.0.1 (nginx is the only way in).
 if [ -f backend/.env ] && ! grep -qE '^HOST=' backend/.env; then
   [ -n "$(tail -c1 backend/.env)" ] && echo >> backend/.env   # the file may not end with a newline

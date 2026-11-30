@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import api, { errMsg } from "../lib/api";
 import { toast } from "./ui";
-import { readB64 } from "./PaymentProofs";
+import { readForUpload } from "../lib/upload";
 
 // Shared by the seller's Support tab and the team's ticket desk.
 
@@ -76,11 +76,10 @@ export function FilePicker({ files, setFiles }) {
 
 export const filesPayload = (files) =>
   Promise.all(
-    files.map(async (f) => ({
-      name: f.name || "screenshot.png",
-      type: f.type || "",
-      data: await readB64(f),
-    })),
+    files.map(async (f) => {
+      const u = await readForUpload(f); // photos / screenshots shrunk before upload
+      return { name: u.name || "screenshot.png", type: u.type || "", data: u.data };
+    }),
   );
 
 // The conversation. fileUrl(msgFile) → API path for that file.

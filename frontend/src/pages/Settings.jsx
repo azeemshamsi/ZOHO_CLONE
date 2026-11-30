@@ -4,9 +4,10 @@ import { useAuth } from "../lib/auth";
 import { Link } from "react-router-dom";
 import { STATES, PAYMENT_TERMS } from "../lib/constants";
 import { PageHeader, Field, toast, Spinner } from "../components/ui";
+import SystemHealth from "../components/SystemHealth";
 
 export default function Settings() {
-  const { organization, setOrganization } = useAuth();
+  const { organization, setOrganization, user } = useAuth();
   const [form, setForm] = useState(() =>
     organization
       ? {
@@ -72,6 +73,7 @@ export default function Settings() {
         title="Organization Profile"
         subtitle="These details appear on your invoices and receipts."
       />
+      {user?.superadmin && <SystemHealth />}
       <form className="card form" onSubmit={submit}>
         <div className="form-grid">
           <Field label="Organization Name" required>

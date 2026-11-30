@@ -20,6 +20,7 @@ connectDatabase()
       .catch((e) => console.error("Encrypting stored credentials failed:", e.message));
     console.log(`Startup: credentials checked in ${Math.round((Date.now() - t0) / 1000)}s`);
     require("./utils/recurring").startScheduler();
+    require("./utils/systemHealth").startWatch();
   })
   .catch((err) => {
     console.error("Could not start:", err.message);

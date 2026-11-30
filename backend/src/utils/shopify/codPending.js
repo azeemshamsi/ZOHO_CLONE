@@ -14,7 +14,7 @@ const START = new Date("2026-04-01T00:00:00+05:30");
 const ymd = (d) => (d ? new Date(new Date(d).getTime() + 5.5 * 3600000).toISOString().slice(0, 10) : "");
 const up = (s) => String(s || "").trim().toUpperCase();
 
-const FIELDS = { shopifyId: 1, financialStatus: 1, returnStatus: 1, tags: 1, name: 1, orderNumber: 1, orderDate: 1, status: 1, paymentMode: 1, codAmount: 1, outstanding: 1, total: 1, prepaidAmount: 1, deliveredAt: 1, statusChangedAt: 1, shipment: 1, extraShipments: 1, codRemit: 1, customerName: 1, "shippingAddress.name": 1, "shippingAddress.city": 1 };
+const FIELDS = { shopifyId: 1, financialStatus: 1, returnStatus: 1, tags: 1, name: 1, orderNumber: 1, orderDate: 1, status: 1, paymentMode: 1, codAmount: 1, outstanding: 1, total: 1, prepaidAmount: 1, deliveredAt: 1, statusChangedAt: 1, "shipment.awb": 1, "shipment.account": 1, "shipment.carrier": 1, "shipment.courierName": 1, "shipment.trackStatus": 1, "extraShipments.awb": 1, "extraShipments.trackStatus": 1, codRemit: 1, customerName: 1, "shippingAddress.name": 1, "shippingAddress.city": 1 };
 
 // Not money the courier owes: RTO, a return / RTO in Shopify (return requested, in progress or received — apps
 // often record RTOs as returns), an "RTO" tag, or courier tracking that says RTO.
