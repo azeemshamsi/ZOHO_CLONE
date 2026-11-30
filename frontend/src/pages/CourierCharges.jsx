@@ -136,7 +136,11 @@ export function CourierCharges() {
     setBusy(true);
     try {
       const { data } = await api.post("/shopify/courier-charges/charges-file", { name: file.name, data: await readB64(file) });
-      toast(`Booking charge set on ${data.set} AWB(s)${data.notFound.length ? ` · ${data.notFound.length} not found` : ""}`);
+      toast(
+        `Booking charge set on ${data.set} AWB(s)` +
+          (data.notFound.length ? ` · ${data.notFound.length} not in OrdexaGo: ${data.notFound.slice(0, 8).join(", ")}${data.notFound.length > 8 ? "…" : ""}` : ""),
+        data.set ? "success" : "error",
+      );
       reload();
     } catch (e) {
       toast(errMsg(e), "error");

@@ -239,8 +239,17 @@ function fromTable(rows) {
     return -1;
   };
   const cAwb = h.findIndex((c) => AWB.test(c));
-  const cAmt = find([/grand\s*total|total\s*amount|net\s*amount|invoice\s*amount|amount\s*payable|total\s*charges?|^total$/, /freight|shipping\s*charges?|charges?|amount|total/], /cod|weight|qty|count|tax\s*%|rate\s*%/);
+  let cAmt = find([/grand\s*total|total\s*amount|net\s*amount|invoice\s*amount|amount\s*payable|total\s*charges?|^total$/, /freight|shipping|courier\s*(charge|cost|fee)|charges?|amount|total|cost|fee|price|rate|value|^rs\.?$|inr|₹/], /\bcod\b|weight|qty|count|tax\s*%|rate\s*%|\border\b|\bpin(\s*code)?\b|pincode|zip|\bdate\b|\bid$/);
   const cW = find([/charged\s*weight|billed\s*weight|chargeable\s*weight/, /weight|wt/]);
+  if (cAmt === -1) {
+    // No recognisable heading: the right-most column (not the AWB / weight) that holds numbers in most rows.
+    const data = rows.slice(hi + 1, hi + 51).filter((r) => r[cAwb]);
+    for (let i = h.length - 1; i >= 0 && cAmt === -1; i--) {
+      if (i === cAwb || i === cW || /\border\b|\bpin(\s*code)?\b|pincode|zip|\bdate\b|phone|mobile/.test(h[i])) continue;
+      const n = data.filter((r) => num(r[i]) !== null && !/^\d{9,}$/.test(String(r[i]).trim())).length;
+      if (data.length && n >= data.length * 0.6) cAmt = i;
+    }
+  }
   const cType = find([/rto|return|direction|type|mode|remark|status|movement/], /payment|cod|pay\s*type/);
   const out = [];
   for (const r of rows.slice(hi + 1)) {
@@ -420,6 +429,7 @@ async function importCharges(org, buffer) {
   const rows = sheetRows(buffer);
   const items = fromTable(rows);
   if (!items) throw new Error("No AWB column found — the file needs AWB and charge columns");
+  if (!items.length) throw new Error("No charge found next to the AWBs — name the charge column e.g. \"Shipping\", \"Charge\" or \"Amount\"");
   let set = 0;
   const notFound = [];
   for (const it of items) {
