@@ -175,7 +175,10 @@ async function importRemittance(org, user, buffer, fileName) {
   const wb = XLSX.read(buffer, { type: "buffer", cellDates: true });
   let rows = [];
   for (const n of wb.SheetNames) {
-    const r = XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: false, defval: "" });
+    // raw values: long numeric AWBs would otherwise come out as "5.09412E+13".
+    const r = XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: true, defval: "" }).map((row) =>
+      row.map((v) => (typeof v === "number" && Number.isInteger(v) ? v.toLocaleString("fullwide", { useGrouping: false }) : v instanceof Date ? v : String(v ?? ""))),
+    );
     if (r.length > rows.length) rows = r;
   }
   const hi = rows.findIndex((r) => r.some((c) => /awb|waybill|airway|tracking|docket|cn\s*no|consignment/i.test(String(c))));

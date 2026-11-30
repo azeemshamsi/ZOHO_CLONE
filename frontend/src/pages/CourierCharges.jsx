@@ -32,7 +32,7 @@ const STATES = [
 export function CourierCharges() {
   const { user } = useAuth();
   const canEdit = can(user, "store_shipping", "full");
-  const [f, setF] = useState({ from: daysAgo(30), to: today(), state: "all", account: "", courier: "", q: "", gst: "" });
+  const [f, setF] = useState({ from: daysAgo(30), to: today(), state: "all", account: "", courier: "", q: "", gst: "", bill: "" });
   const [d, setD] = useState(null);
   const [version, setVersion] = useState(0);
   const [upload, setUpload] = useState(null); // { billNo, billDate, file }
@@ -172,6 +172,9 @@ export function CourierCharges() {
                 Undo this bill
               </button>
             )}{" "}
+            <button className="btn btn-sm" onClick={() => setF((x) => ({ ...x, bill: result.billNo, state: "all" }))}>
+              Show this bill's AWBs
+            </button>{" "}
             <button className="link-btn" onClick={() => setResult(null)}>
               Close
             </button>
@@ -210,9 +213,9 @@ export function CourierCharges() {
 
       <div className="card" style={{ padding: 12, marginBottom: 12, display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
         <span className="small muted">Booked</span>
-        <input type="date" value={f.from} onChange={set("from")} />
+        <input type="date" value={f.from} onChange={set("from")} disabled={!!f.bill} />
         <span className="muted">to</span>
-        <input type="date" value={f.to} onChange={set("to")} />
+        <input type="date" value={f.to} onChange={set("to")} disabled={!!f.bill} />
         <select value={f.state} onChange={set("state")}>
           {STATES.map(([k, l]) => (
             <option key={k} value={k}>
@@ -233,6 +236,17 @@ export function CourierCharges() {
           ))}
         </select>
         <input value={f.q} onChange={set("q")} placeholder="Order no. / AWB" style={{ width: 160 }} />
+        <input list="cc-bills" value={f.bill} onChange={set("bill")} placeholder="Courier bill no." style={{ width: 150 }} title="Only the AWBs on this courier bill (any booking date)" />
+        <datalist id="cc-bills">
+          {(d?.billNos || []).map((b) => (
+            <option key={b} value={b} />
+          ))}
+        </datalist>
+        {f.bill && (
+          <button className="link-btn" onClick={() => setF((x) => ({ ...x, bill: "" }))}>
+            Clear bill
+          </button>
+        )}
         <label className="small" style={{ display: "flex", gap: 4, alignItems: "center" }} title="Tick if booking charges are before GST and the courier's bill includes 18% GST">
           <input type="checkbox" checked={f.gst === "add"} onChange={set("gst")} /> Add 18% GST to booking charges
         </label>

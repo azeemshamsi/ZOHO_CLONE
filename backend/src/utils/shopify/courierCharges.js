@@ -67,8 +67,10 @@ async function accountNames(org) {
 }
 
 async function report(org, q = {}) {
-  const to = /^\d{4}-\d{2}-\d{2}$/.test(q.to || "") ? new Date(`${q.to}T23:59:59.999+05:30`) : new Date();
-  const from = /^\d{4}-\d{2}-\d{2}$/.test(q.from || "") ? new Date(`${q.from}T00:00:00+05:30`) : new Date(to.getTime() - 30 * DAY);
+  const to = /^\d{4}-\d{2}-\d{2}$/.test(q.to || "") && !String(q.bill || "").trim() ? new Date(`${q.to}T23:59:59.999+05:30`) : new Date();
+  const bill = String(q.bill || "").trim();
+  // Looking at one courier bill: its AWBs whatever their booking date (up to 400 days back).
+  const from = bill ? new Date(Date.now() - 400 * DAY) : /^\d{4}-\d{2}-\d{2}$/.test(q.from || "") ? new Date(`${q.from}T00:00:00+05:30`) : new Date(to.getTime() - 30 * DAY);
   // Booked orders: pick by order date with a margin, then by booking date in the app.
   const list = await ShopifyOrder.find({ organization: org, orderDate: { $gte: new Date(from.getTime() - 60 * DAY), $lte: to } }, PROJ).lean();
   const accs = await accountNames(org);
@@ -82,6 +84,7 @@ async function report(org, q = {}) {
   });
   const all = rows;
   rows = rows.filter((r) => {
+    if (bill && !r.bills.some((b) => String(b.billNo).toUpperCase() === bill.toUpperCase())) return false;
     if (q.account && r.account !== q.account) return false;
     if (q.courier && r.courier !== q.courier) return false;
     if (term && !(up(r.name).replace(/^#/, "") === term || up(r.awb).includes(term.replace(/R$/, "")))) return false;
@@ -113,6 +116,7 @@ async function report(org, q = {}) {
       total: all.length,
     },
     accounts: [...new Set(all.map((r) => r.account))].sort(),
+    billNos: [...new Set(all.flatMap((r) => r.bills.map((b) => b.billNo)))].sort(),
     couriers: [...new Set(all.map((r) => r.courier).filter(Boolean))].sort(),
     from: ymd(from),
     to: ymd(to),
@@ -150,11 +154,18 @@ const num = (v) => {
 };
 const isRtoText = (s) => /\brto\b|return to origin|\breturn\b|\brev(erse)?\b|\brt\b/i.test(String(s || ""));
 
+const cellText = (v) => {
+  if (typeof v === "number") return Number.isInteger(v) ? v.toLocaleString("fullwide", { useGrouping: false }) : String(v);
+  if (v instanceof Date) return v.toISOString().slice(0, 10);
+  return String(v ?? "");
+};
+
 function sheetRows(buffer) {
   const wb = XLSX.read(buffer, { type: "buffer", cellDates: true });
   let best = [];
   for (const n of wb.SheetNames) {
-    const r = XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: false, defval: "" });
+    // raw values: long numeric AWBs (12–15 digits) would otherwise come out as "5.09412E+13".
+    const r = XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: true, defval: "" }).map((row) => row.map(cellText));
     if (r.length > best.length) best = r;
   }
   return best;
