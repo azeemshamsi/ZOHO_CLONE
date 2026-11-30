@@ -40,7 +40,7 @@ function amountAfter(lines, rx, { pick = "last" } = {}) {
   return found;
 }
 
-function parseBill(lines, { ownGstins = [] } = {}) {
+function parseBill(lines, { ownGstins = [], fileName = "" } = {}) {
   const text = lines.join("\n");
   const notes = [];
   const gstins = [...new Set(text.match(GSTIN_RX) || [])];
@@ -62,12 +62,40 @@ function parseBill(lines, { ownGstins = [] } = {}) {
   supplierName = supplierName.replace(/\s*(private limited|pvt\.? ltd\.?|llp|limited)\b.*$/i, (m) => m.split(/\s{2,}/)[0]).slice(0, 120).trim();
 
   // Bill number and date
+  // "Invoice No: …" — a whole word (not "Waybill No"), and the value must contain a digit (not "ORIGIN").
   let billNumber = "";
   for (const l of lines) {
-    const m = l.match(/(?:invoice|inv|bill|document)\s*(?:no\.?|number|num|#)\s*[:.\-]?\s*([A-Z0-9][A-Z0-9\/\-_.]{1,30})/i);
-    if (m && !/date/i.test(m[1])) {
+    const m = l.match(/\b(?:tax\s+)?(?:invoice|inv|bill|document)\s*(?:no\.?|number|num|#)\s*[:.\-]?\s*([A-Z0-9][A-Z0-9\/\-_.]{1,30})/i);
+    if (m && !/date/i.test(m[1]) && /\d/.test(m[1])) {
       billNumber = m[1].replace(/[.,]$/, "");
       break;
+    }
+  }
+  // No label (some courier / e-invoice PDFs print the number alone): a number in the file name that also
+  // appears in the bill, e.g. "270611039150-11-2026.pdf".
+  if (!billNumber && fileName) {
+    const text = lines.join(" ");
+    const cand = (String(fileName).replace(/\.[a-z0-9]+$/i, "").match(/[A-Z0-9][A-Z0-9\/_-]{3,30}/gi) || [])
+      .flatMap((t) => [t, ...t.split(/[-_]/)])
+      .filter((t) => /\d/.test(t) && t.length >= 5 && !/^\d{1,2}[-_]\d{4}$|^(19|20)\d{2}$/.test(t))
+      .sort((a, b) => b.length - a.length);
+    billNumber = cand.find((t) => new RegExp(`(^|[^A-Z0-9])${t.replace(/[/-]/g, "\\$&")}($|[^A-Z0-9])`, "i").test(text)) || "";
+  }
+  // Still nothing: a long number standing alone near the top (before the amounts), not a GSTIN / phone / PIN.
+  if (!billNumber) {
+    for (const l of lines.slice(0, 20)) {
+      const m = l.match(/(?:^|\s)([A-Z]{0,4}\d[A-Z0-9\/-]{5,20})\s*$/i);
+      const v = m && m[1];
+      if (
+        v &&
+        (v.match(/\d/g) || []).length >= 5 &&
+        !/gstin|phone|mob|tel|pin|a\/c|ifsc|pan|date/i.test(l) &&
+        !/^\d{6}$|^[6-9]\d{9}$|^\d{2}[A-Z]{5}\d{4}[A-Z]/i.test(v) &&
+        !/^\d{1,4}[-\/.](\d{1,2}|[A-Z]{3,9})[-\/.]\d{2,4}$/i.test(v)
+      ) {
+        billNumber = m[1];
+        break;
+      }
     }
   }
   let date = null;

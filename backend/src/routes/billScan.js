@@ -38,7 +38,7 @@ router.post(
       }
     }
     const hasText = lines.join("").replace(/\s/g, "").length >= 40;
-    let p = hasText ? parseBill(lines, { ownGstins }) : null;
+    let p = hasText ? parseBill(lines, { ownGstins, fileName: d.name }) : null;
     // Use Gemini for photos and scans, when asked, or when the text reader missed the essentials.
     const weak = !p || !p.taxable || !p.billNumber || (!p.supplierGstin && !p.supplierName);
     if (hasAi && (d.ai || weak)) {
