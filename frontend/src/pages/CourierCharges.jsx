@@ -77,7 +77,7 @@ export function CourierCharges() {
       setUpload(null);
       reload();
     } catch (e) {
-      toast(errMsg(e), "error");
+      setUpload((u) => (u ? { ...u, error: errMsg(e) } : u)); // stays on screen, not just a toast
     }
     setBusy(false);
   };
@@ -150,7 +150,7 @@ export function CourierCharges() {
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
             <input value={upload.billNo} onChange={(e) => setUpload({ ...upload, billNo: e.target.value })} placeholder="Courier bill / invoice no." style={{ width: 190 }} />
             <input type="date" value={upload.billDate} onChange={(e) => setUpload({ ...upload, billDate: e.target.value })} title="Bill date" />
-            <input ref={billFile} type="file" accept=".pdf,.csv,.xls,.xlsx" onChange={(e) => setUpload({ ...upload, file: e.target.files[0] || null })} />
+            <input ref={billFile} type="file" accept=".pdf,.csv,.xls,.xlsx" onChange={(e) => setUpload({ ...upload, file: e.target.files[0] || null, error: "" })} />
             <button className="btn btn-primary" disabled={busy || !upload.file} onClick={sendBill}>
               {busy ? "Matching…" : "Match bill"}
             </button>
@@ -158,6 +158,11 @@ export function CourierCharges() {
               Cancel
             </button>
           </div>
+          {upload.error && (
+            <p className="small" style={{ color: "#b91c1c", margin: "10px 0 0" }}>
+              ⚠ {upload.error}
+            </p>
+          )}
         </div>
       )}
 
