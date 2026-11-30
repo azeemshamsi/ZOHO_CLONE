@@ -162,4 +162,7 @@ async function sendSystemMail(to, subject, text) {
   }
 }
 
-module.exports = { sendOrgMail, sendSystemMail, canEmail, serverAccount, explain };
+// Can system emails (password reset, invites…) go out — server settings or a company's email account?
+const systemMailReady = async () => Boolean(serverAccount("OrdexaGo") || (await companyAccount()));
+
+module.exports = { sendOrgMail, sendSystemMail, systemMailReady, canEmail, serverAccount, explain };

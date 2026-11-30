@@ -164,7 +164,8 @@ router.post(
 router.post(
   "/login",
   ah(async (req, res) => {
-    const data = validate(Joi.object({ email: Joi.string().email().required().label("Email"), password: Joi.string().required() }), req.body);
+    // Phones often add a space or a capital letter to the email: trimmed and lower-cased.
+    const data = validate(Joi.object({ email: Joi.string().trim().email().required().label("Email"), password: Joi.string().required() }), req.body);
     const email = data.email.toLowerCase();
     const user = await User.findOne({ email });
     if (user) {
@@ -177,13 +178,13 @@ router.post(
     if (!user || !user.password || !(await bcrypt.compare(data.password, user.password))) {
       if (user && user.password) await failed(req, user, "login_failed", "wrong_password");
       else audit.log(req, "login_failed", { user: user?._id || null, organization: user?.organization || null, email, meta: { reason: user ? "no_password_yet" : "unknown_email" } });
-      throw new HttpError(401, "Invalid email or password");
+      throw new HttpError(401, "Invalid email or password. If you haven't set a password yet, open the link in your invitation email or use “Forgot password”.");
     }
     if (user.status === "inactive" && !(await require("../models/Membership").exists({ user: user._id, status: "active" }))) throw new HttpError(403, "Your access has been turned off. Contact your admin.");
     if (!user.verified) {
       const t = await createToken(user._id, "verify");
-      await sendEmail(user.email, "Verify your OrdexaGo account", `Verify your email: ${env.APP_URL}/verify/${user._id}/${t.token}`);
-      throw new HttpError(403, "Please verify your email. We sent you a new link.");
+      const sent = await sendEmail(user.email, "Verify your OrdexaGo account", `Verify your email: ${env.APP_URL}/verify/${user._id}/${t.token}`).catch(() => false);
+      throw new HttpError(403, sent ? "Please verify your email. We sent you a new link." : "Please verify your email — we couldn't send the link just now. Ask your administrator, or try again in a few minutes.");
     }
     res.send(await nextStep(req, user, req.get("x-org")));
   })
@@ -385,15 +386,20 @@ router.get(
 router.post(
   "/forgot-password",
   ah(async (req, res) => {
-    const { email } = validate(Joi.object({ email: Joi.string().email().required().label("Email") }), req.body);
-    if (!env.emailEnabled) {
+    const { email } = validate(Joi.object({ email: Joi.string().trim().email().required().label("Email") }), req.body);
+    // Server email settings, or else the company's own email account (Settings → Email) sends it.
+    if (!(await require("../utils/mailer").systemMailReady())) {
       throw new HttpError(503, "Email is not set up on this server yet. Ask your administrator to reset your password.");
     }
     const user = await User.findOne({ email: email.toLowerCase() });
     if (user) {
       audit.log(req, "password_reset_requested", { user: user._id, organization: user.organization, email: user.email });
       const t = await createToken(user._id, "reset");
-      await sendEmail(user.email, "Reset your OrdexaGo password", `Reset your password: ${env.APP_URL}/reset-password/${user._id}/${t.token}`);
+      try {
+        await sendEmail(user.email, "Reset your OrdexaGo password", `Hello ${user.name || ""},\n\nReset your OrdexaGo password (the link works for 1 hour):\n${env.APP_URL}/reset-password/${user._id}/${t.token}\n\nIf you didn't ask for this, ignore this email.`);
+      } catch {
+        throw new HttpError(502, "We couldn't send the email just now. Please try again in a few minutes.");
+      }
     }
     // Same answer whether or not the account exists, so emails can't be probed.
     res.send({ message: "If that email has an account, a reset link is on its way." });
@@ -410,7 +416,15 @@ router.post(
     if (!user) throw new HttpError(400, "This link is invalid or has expired");
     await P.setPassword(user, data.password);
     user.verified = true;
+    // An invited user who never opened the invitation: the reset link proves the email too, so the invitation is
+    // accepted now (otherwise they couldn't sign in).
+    const wasInvited = user.status === "invited";
+    if (wasInvited) {
+      user.status = "active";
+      user.inviteToken = "";
+    }
     await user.save();
+    if (wasInvited) await require("../models/Membership").updateMany({ user: user._id, status: "invited" }, { status: "active" });
     await token.deleteOne();
     audit.log(req, "password_reset", { user: user._id, organization: user.organization, email: user.email });
     res.send({ message: "Password updated. You can log in now." });

@@ -260,10 +260,10 @@ export function Login() {
     >
       <form onSubmit={submit} className="stack">
         <Field label="Email">
-          <input type="email" required autoFocus value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
+          <input type="email" required autoFocus autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck={false} value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value.trim() })} />
         </Field>
         <Field label="Password">
-          <input type="password" required value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
+          <input type="password" required autoComplete="current-password" autoCapitalize="none" autoCorrect="off" spellCheck={false} value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
         </Field>
         <div className="right">
           <Link to="/forgot-password" className="small">
@@ -379,7 +379,7 @@ export function ForgotPassword() {
     >
       <form onSubmit={submit} className="stack">
         <Field label="Email">
-          <input type="email" required autoFocus value={email} onChange={(e) => setEmail(e.target.value)} />
+          <input type="email" required autoFocus autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck={false} value={email} onChange={(e) => setEmail(e.target.value.trim())} />
         </Field>
         {msg && <div className={`alert ${msg.ok ? "alert-success" : "alert-error"}`}>{msg.text}</div>}
         <button className="btn btn-primary btn-block" disabled={busy}>
