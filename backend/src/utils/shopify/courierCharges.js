@@ -402,6 +402,31 @@ async function acceptDifference(org, user, ids, undo = false) {
   return { done: n };
 }
 
+// Packed weight of an order's products: package type × quantity, else the item weight (kg). Size from a single box.
+const itemCache = new Map();
+async function itemsWeight(org, lines) {
+  const Item = require("../../models/Item");
+  const PackageType = require("../../models/PackageType");
+  let weight = 0;
+  let dims = {};
+  for (const l of lines) {
+    const sku = String(l.sku || "").trim();
+    if (!sku) continue;
+    const k = `${org}|${sku}`;
+    if (!itemCache.has(k)) {
+      const it = await Item.findOne({ organization: org, sku }, { weight: 1, packageType: 1 }).lean();
+      const pt = it?.packageType ? await PackageType.findById(it.packageType).lean() : null;
+      itemCache.set(k, { w: pt?.weight || it?.weight || 0, pt });
+      if (itemCache.size > 5000) itemCache.clear();
+    }
+    const { w, pt } = itemCache.get(k);
+    const q = Number(l.quantity) || 1;
+    weight += w * q;
+    if (pt && lines.length === 1 && q === 1) dims = { length: pt.length, breadth: pt.breadth, height: pt.height };
+  }
+  return { weight: Math.round(weight * 1000) / 1000, dims };
+}
+
 // Charge from the courier's rate card for AWBs booked without one (outside OrdexaGo, or before rate cards):
 // the courier account is found by name (DTDC → an account named / of carrier DTDC with a rate card), the weight
 // from the courier's bill when it has one, else the booking weight.
@@ -426,7 +451,14 @@ async function estimateCharges(org, ids) {
       continue;
     }
     const billW = (sh.bill?.lines || []).map((l) => l.weight).filter((w) => w > 0).pop();
-    const weight = billW || sh.weight;
+    let weight = billW || sh.weight;
+    let dims = {};
+    if (!weight) {
+      // From the products: their package type (packed weight and size), else the item's own weight.
+      const fromItems = await itemsWeight(org, o.lines || []);
+      weight = fromItems.weight;
+      dims = fromItems.dims;
+    }
     if (!weight) {
       out.noWeight++;
       continue;
@@ -434,7 +466,7 @@ async function estimateCharges(org, ids) {
     try {
       const to = String(o.shippingAddress?.zip || "").replace(/\D/g, "");
       const rc = acc.rateCard;
-      const cw = chargeableWeight({ weight, length: sh.length, breadth: sh.breadth, height: sh.height }, rc).weight;
+      const cw = chargeableWeight({ weight, length: sh.length || dims.length, breadth: sh.breadth || dims.breadth, height: sh.height || dims.height }, rc).weight;
       let zone = rc.default_zone;
       const zl = await CourierPincode.findOne({ account: acc._id, kind: "zone", pincode: to }).lean();
       if (zl) zone = zl.zone;
