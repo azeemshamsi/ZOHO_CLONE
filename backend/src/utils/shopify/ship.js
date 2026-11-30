@@ -474,6 +474,8 @@ async function bookBoxes({
 }
 
 // Carriers that take several packages on one docket (Shiprocket Cargo): every box in one booking.
+// A courier charge typed at booking (manual AWBs, self-booked couriers) wins over the rate card / API quote.
+const typedCharge = (manual) => (manual && manual.charge !== undefined && manual.charge !== null && manual.charge !== "" && Number.isFinite(Number(manual.charge)) ? Number(manual.charge) : null);
 async function bookOneDocket({ ctx, order, acc, seller, store, org, items, boxes, manual, skipCheck, codTotal, base, rest = false, restLeft = false }) {
   const merged = new Map();
   for (const b of boxes)
@@ -500,7 +502,8 @@ async function bookOneDocket({ ctx, order, acc, seller, store, org, items, boxes
   const q = await quoteAccount(acc, s);
   if (q.serviceable === false && !skipCheck) throw new Error(`Not serviceable: ${q.note || s.consignee.pincode}`);
   const opt = manual.courierId && (q.options || []).find((o) => o.courierId === String(manual.courierId));
-  const charge = opt ? opt.charge : q.charge;
+  const typed = typedCharge(manual);
+  const charge = typed ?? (opt ? opt.charge : q.charge);
   const out = await CARRIERS[acc.carrier].book(acc, s, manual);
   const sh = {
     account: acc._id,
@@ -516,7 +519,7 @@ async function bookOneDocket({ ctx, order, acc, seller, store, org, items, boxes
     height: s.height,
     packageName: `${boxes.length} boxes`,
     charge: charge ?? undefined,
-    chargeSource: charge != null ? (opt ? "api" : q.source) : "",
+    chargeSource: charge != null ? (typed != null ? "manual" : opt ? "api" : q.source) : "",
     codAmount: s.cod ? s.codAmount : 0,
     bookedAt: new Date(),
     trackStatus: "pending",
@@ -913,6 +916,7 @@ async function bookOrder(
     throw new Error(
       `Not serviceable: ${q.note || `${acc.name} doesn't deliver to ${s.consignee.pincode}`}. Choose another courier.`,
     );
+  if (typedCharge(manual) != null) [charge, chargeSource] = [typedCharge(manual), "manual"];
   const out = await CARRIERS[acc.carrier].book(acc, s, manual);
   order.shipment = {
     account: acc._id,

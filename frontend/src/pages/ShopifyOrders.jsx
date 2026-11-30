@@ -1353,6 +1353,15 @@ function ShipModal({ ids, couriers, onClose, onDone }) {
                     }
                   />
                 </Field>
+                <Field label="Courier charge ₹ (optional)" hint="What this courier charges for the parcel — checked later against their bill in Courier Charges">
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={manual.charge ?? ""}
+                    onChange={(e) => setManual({ ...manual, charge: e.target.value })}
+                  />
+                </Field>
               </div>
             ) : (
               <p className="alert alert-warn">

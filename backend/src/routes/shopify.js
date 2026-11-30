@@ -1111,6 +1111,61 @@ router.get(
   }),
 );
 
+/* ---------------- courier charges: booking vs courier bill ---------------- */
+const CC = () => require("../utils/shopify/courierCharges");
+router.get(
+  "/courier-charges",
+  ah(async (req, res) => res.send(await CC().report(req.storeOrg, req.query))),
+);
+router.get(
+  "/courier-charges/export",
+  ah(async (req, res) => {
+    const rep = await CC().report(req.storeOrg, req.query);
+    res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    res.setHeader("Content-Disposition", `attachment; filename="courier-charges-${rep.from}-to-${rep.to}.xlsx"`);
+    res.send(CC().toExcel(rep));
+  }),
+);
+router.post(
+  "/courier-charges/charge",
+  ah(async (req, res) => {
+    const d = validate(Joi.object({ awb: Joi.string().trim().max(60).required(), charge: Joi.number().min(0).max(1000000).allow(null, "").required(), weight: Joi.number().min(0).max(10000).allow(null, "") }), req.body);
+    if (!(await CC().setCharge(req.storeOrg, d))) throw new HttpError(404, `AWB ${d.awb} not found`);
+    res.send({ ok: true });
+  }),
+);
+const fileJoi = Joi.object({ name: Joi.string().max(200).required(), data: Joi.string().max(30000000).required(), billNo: Joi.string().allow("").max(60).default(""), billDate: Joi.string().pattern(/^\d{4}-\d{2}-\d{2}$/).allow("") });
+router.post(
+  "/courier-charges/bill",
+  ah(async (req, res) => {
+    const d = validate(fileJoi, req.body);
+    try {
+      res.send(await CC().importBill(req.storeOrg, req.user, { buffer: Buffer.from(d.data.replace(/^data:.*?;base64,/, ""), "base64"), fileName: d.name, billNo: d.billNo, billDate: d.billDate }));
+    } catch (e) {
+      throw new HttpError(400, e.message);
+    }
+  }),
+);
+router.delete(
+  "/courier-charges/bill",
+  ah(async (req, res) => {
+    const billNo = String(req.query.billNo || "").trim();
+    if (!billNo) throw new HttpError(400, "Which bill?");
+    res.send(await CC().removeBill(req.storeOrg, billNo));
+  }),
+);
+router.post(
+  "/courier-charges/charges-file",
+  ah(async (req, res) => {
+    const d = validate(fileJoi, req.body);
+    try {
+      res.send(await CC().importCharges(req.storeOrg, Buffer.from(d.data.replace(/^data:.*?;base64,/, ""), "base64")));
+    } catch (e) {
+      throw new HttpError(400, e.message);
+    }
+  }),
+);
+
 /* ---------------- probably lost shipments ---------------- */
 router.get(
   "/lost",
@@ -1715,6 +1770,7 @@ router.post(
           courierId: Joi.string().allow(""),
           ewayBill: Joi.string().trim().allow("").max(20),
           trackingUrl: Joi.string().trim().allow("").max(500),
+          charge: Joi.number().min(0).max(1000000).allow(null, ""), // courier charge typed at booking (manual AWB / self-booked)
         }).default({}),
         invoiceFirst: Joi.boolean().default(false),
         skipCheck: Joi.boolean().default(false),
@@ -3149,6 +3205,7 @@ router.moduleOf = function (req) {
   // Handover scan: shipping, or the scan-only permission (AWB Scan role).
   if (/^\/cod(\/|$)/.test(p)) return "store_cod";
   if (/^\/lost(\/|$)/.test(p)) return ["store_shipping", "store_cod"];
+  if (/^\/courier-charges(\/|$)/.test(p)) return "store_shipping";
   if (/^\/manifests/.test(p)) return ["store_shipping", "store_shipping.manifest"];
   if (p === "/orders/awb-scan" || p === "/orders/awb-scans") return ["store_shipping", "store_shipping.awb_scan"];
   if (p === "/orders/awb-scan-channels") return ["store_shipping", "store_shipping.awb_scan", "store_shipping.manifest"];

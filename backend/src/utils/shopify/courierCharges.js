@@ -1,0 +1,339 @@
+/**
+ * Courier Charges (Store → Courier Charges): what each booked AWB should cost (charge at booking, with weight and
+ * size) against what the courier billed. Upload the courier's bill (PDF / CSV / Excel): each AWB is matched, the
+ * difference shown, and the AWB marked billed. RTO doubles the expected charge (forward + return); an AWB written
+ * with "R" at the end ("12345678R") or a line saying RTO / return is the return leg. An AWB billed again for a leg
+ * that's already billed is flagged "Billed twice".
+ */
+const XLSX = require("xlsx");
+const ShopifyOrder = require("../../models/ShopifyOrder");
+const CourierAccount = require("../../models/CourierAccount");
+const { round2 } = require("../http");
+
+const DAY = 86400000;
+const up = (s) => String(s || "").trim().toUpperCase();
+const ymd = (d) => (d ? new Date(new Date(d).getTime() + 5.5 * 3600000).toISOString().slice(0, 10) : "");
+const RTO_STATUS = new Set(["rto"]);
+const PROJ = { name: 1, orderDate: 1, status: 1, paymentMode: 1, total: 1, shipment: 1, extraShipments: 1 };
+
+// Every box of an order with an AWB: [{ sh, path }] — path = "shipment" or "extraShipments.<i>".
+function boxes(o) {
+  const out = [];
+  if (o.shipment?.awb) out.push({ sh: o.shipment, path: "shipment" });
+  (o.extraShipments || []).forEach((x, i) => x?.awb && out.push({ sh: x, path: `extraShipments.${i}` }));
+  return out;
+}
+
+function rowOf(o, { sh, path }, accs, factor = 1) {
+  const lines = (sh.bill?.lines || []).filter(Boolean);
+  const real = lines.filter((l) => !l.dup);
+  const billed = round2(real.reduce((s, l) => s + (Number(l.amount) || 0), 0));
+  const rto = RTO_STATUS.has(o.status) || real.some((l) => l.kind === "rto");
+  const charge = sh.charge === undefined || sh.charge === null ? null : Number(sh.charge);
+  // factor 1.18 when booking charges are before GST and the courier bills with GST.
+  const expected = charge === null ? null : round2(charge * factor * (rto ? 2 : 1));
+  const diff = real.length && expected !== null ? round2(billed - expected) : null;
+  const off = diff !== null && Math.abs(diff) > Math.max(2, (expected || 0) * 0.03);
+  return {
+    id: `${o._id}|${path}`,
+    order: o._id,
+    path,
+    name: o.name,
+    orderDate: o.orderDate,
+    status: o.status,
+    payment: o.paymentMode === "cod" ? "COD" : o.paymentMode === "partial" ? "Part-paid" : "Prepaid",
+    bookedAt: sh.bookedAt || o.orderDate,
+    account: (sh.account && accs.get(String(sh.account))) || sh.carrier || "—",
+    courier: sh.courierName || sh.carrier || "",
+    awb: sh.awb,
+    rto,
+    box: sh.of > 1 ? `${sh.box || 1}/${sh.of}` : "",
+    packageName: sh.packageName || "",
+    weight: sh.weight ?? null,
+    dims: [sh.length, sh.breadth, sh.height].every((x) => x) ? `${sh.length}×${sh.breadth}×${sh.height}` : "",
+    charge,
+    chargeSource: sh.chargeSource || "",
+    expected,
+    billed: real.length ? billed : null,
+    diff,
+    off,
+    twice: lines.some((l) => l.dup),
+    bills: lines.map((l) => ({ billNo: l.billNo, billDate: l.billDate, amount: l.amount, kind: l.kind, weight: l.weight ?? null, dup: !!l.dup, dupOf: l.dupOf || "" })),
+  };
+}
+
+async function accountNames(org) {
+  return new Map((await CourierAccount.find({ organization: org }, { name: 1 }).lean()).map((a) => [String(a._id), a.name]));
+}
+
+async function report(org, q = {}) {
+  const to = /^\d{4}-\d{2}-\d{2}$/.test(q.to || "") ? new Date(`${q.to}T23:59:59.999+05:30`) : new Date();
+  const from = /^\d{4}-\d{2}-\d{2}$/.test(q.from || "") ? new Date(`${q.from}T00:00:00+05:30`) : new Date(to.getTime() - 30 * DAY);
+  // Booked orders: pick by order date with a margin, then by booking date in the app.
+  const list = await ShopifyOrder.find({ organization: org, orderDate: { $gte: new Date(from.getTime() - 60 * DAY), $lte: to } }, PROJ).lean();
+  const accs = await accountNames(org);
+  const term = up(q.q).replace(/^#/, "");
+  let rows = [];
+  const factor = q.gst === "add" ? 1.18 : 1;
+  for (const o of list) for (const b of boxes(o)) rows.push(rowOf(o, b, accs, factor));
+  rows = rows.filter((r) => {
+    const t = new Date(r.bookedAt);
+    return t >= from && t <= to;
+  });
+  const all = rows;
+  rows = rows.filter((r) => {
+    if (q.account && r.account !== q.account) return false;
+    if (q.courier && r.courier !== q.courier) return false;
+    if (term && !(up(r.name).replace(/^#/, "") === term || up(r.awb).includes(term.replace(/R$/, "")))) return false;
+    switch (q.state || "all") {
+      case "not_billed": return r.billed === null;
+      case "billed": return r.billed !== null;
+      case "difference": return r.off;
+      case "twice": return r.twice;
+      case "no_charge": return r.charge === null;
+      case "rto": return r.rto;
+      default: return true;
+    }
+  });
+  rows.sort((a, b) => new Date(b.bookedAt) - new Date(a.bookedAt));
+  const sum = (l, k) => round2(l.reduce((s, r) => s + (Number(r[k]) || 0), 0));
+  return {
+    rows: rows.slice(0, 3000),
+    more: rows.length > 3000 ? rows.length - 3000 : 0,
+    summary: {
+      shown: rows.length,
+      expected: sum(rows, "expected"),
+      billed: sum(rows.filter((r) => r.billed !== null), "billed"),
+      expectedOfBilled: sum(rows.filter((r) => r.billed !== null), "expected"),
+      notBilled: all.filter((r) => r.billed === null).length,
+      difference: all.filter((r) => r.off).length,
+      twice: all.filter((r) => r.twice).length,
+      noCharge: all.filter((r) => r.charge === null).length,
+      rto: all.filter((r) => r.rto).length,
+      total: all.length,
+    },
+    accounts: [...new Set(all.map((r) => r.account))].sort(),
+    couriers: [...new Set(all.map((r) => r.courier).filter(Boolean))].sort(),
+    from: ymd(from),
+    to: ymd(to),
+  };
+}
+
+// Find the order + box for an AWB (also "…R" for the return leg).
+async function findBox(org, awb) {
+  const a = up(awb);
+  const tries = [a, a.toLowerCase()];
+  const o = await ShopifyOrder.findOne({ organization: org, $or: [{ "shipment.awb": { $in: tries } }, { "extraShipments.awb": { $in: tries } }] });
+  if (!o) return null;
+  const b = boxes(o).find((x) => up(x.sh.awb) === a);
+  return b ? { o, ...b } : null;
+}
+
+// Charge at booking typed in (or from an Excel of AWB + charge).
+async function setCharge(org, { awb, charge, weight }) {
+  const f = await findBox(org, awb);
+  if (!f) return false;
+  const sh = f.path === "shipment" ? f.o.shipment : f.o.extraShipments[Number(f.path.split(".")[1])];
+  sh.charge = charge === null || charge === "" ? undefined : round2(Number(charge));
+  sh.chargeSource = sh.charge === undefined ? "" : "manual";
+  if (weight !== undefined && weight !== null && weight !== "") sh.weight = Number(weight);
+  if (f.path === "shipment") f.o.markModified("shipment");
+  else f.o.markModified("extraShipments");
+  await f.o.save();
+  return true;
+}
+
+/* ---------- reading a courier's bill ---------- */
+const num = (v) => {
+  const n = Number(String(v ?? "").replace(/[₹,\s]/g, "").replace(/^rs\.?/i, ""));
+  return Number.isFinite(n) ? n : null;
+};
+const isRtoText = (s) => /\brto\b|return to origin|\breturn\b|\brev(erse)?\b|\brt\b/i.test(String(s || ""));
+
+function sheetRows(buffer) {
+  const wb = XLSX.read(buffer, { type: "buffer", cellDates: true });
+  let best = [];
+  for (const n of wb.SheetNames) {
+    const r = XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, raw: false, defval: "" });
+    if (r.length > best.length) best = r;
+  }
+  return best;
+}
+
+// CSV / Excel: AWB column + amount (total / net / freight…) + optional weight and type / remarks.
+function fromTable(rows) {
+  const AWB = /awb|waybill|way bill|airway|docket|tracking|cn\s*no|consignment|shipment\s*(no|id)/i;
+  const hi = rows.findIndex((r) => r.some((c) => AWB.test(String(c))));
+  if (hi === -1) return null;
+  const h = rows[hi].map((c) => String(c).toLowerCase().trim());
+  const find = (res, not) => {
+    for (const re of res) {
+      const i = h.findIndex((c) => re.test(c) && !(not && not.test(c)));
+      if (i !== -1) return i;
+    }
+    return -1;
+  };
+  const cAwb = h.findIndex((c) => AWB.test(c));
+  const cAmt = find([/grand\s*total|total\s*amount|net\s*amount|invoice\s*amount|amount\s*payable|total\s*charges?|^total$/, /freight|shipping\s*charges?|charges?|amount|total/], /cod|weight|qty|count|tax\s*%|rate\s*%/);
+  const cW = find([/charged\s*weight|billed\s*weight|chargeable\s*weight/, /weight|wt/]);
+  const cType = find([/rto|return|direction|type|mode|remark|status|movement/], /payment|cod|pay\s*type/);
+  const out = [];
+  for (const r of rows.slice(hi + 1)) {
+    const raw = up(r[cAwb]).replace(/[^A-Z0-9]/g, "");
+    if (!raw || raw.length < 6) continue;
+    const amount = cAmt >= 0 ? num(r[cAmt]) : null;
+    if (amount === null) continue;
+    out.push({ awb: raw, amount, weight: cW >= 0 ? num(r[cW]) : null, rtoHint: cType >= 0 && isRtoText(r[cType]) });
+  }
+  return out;
+}
+
+// PDF: lines that contain one of our AWBs; the last money figure on the line is the charge.
+function fromPdfLines(lines, known) {
+  const out = [];
+  for (const l of lines) {
+    const toks = up(l).match(/[A-Z0-9]{6,}/g) || [];
+    const t = toks.find((x) => known.has(x) || (x.endsWith("R") && known.has(x.slice(0, -1))));
+    if (!t) continue;
+    const money = (l.match(/\d[\d,]*\.\d{2}\b/g) || []).map(num).filter((x) => x !== null);
+    if (!money.length) continue;
+    const w = l.match(/(\d+(?:\.\d+)?)\s*(kg|kgs)\b/i);
+    out.push({ awb: t, amount: money[money.length - 1], weight: w ? Number(w[1]) : null, rtoHint: isRtoText(l.replace(t, "")) });
+  }
+  return out;
+}
+
+async function importBill(org, user, { buffer, fileName, billNo, billDate }) {
+  billNo = String(billNo || "").trim() || String(fileName || "").replace(/\.[a-z0-9]+$/i, "");
+  const at = billDate ? new Date(`${billDate}T12:00:00+05:30`) : new Date();
+  let items;
+  const isPdf = /\.pdf$/i.test(fileName || "") || buffer.slice(0, 4).toString() === "%PDF";
+  if (isPdf) {
+    const { pdfText } = require("../billparse");
+    const lines = await pdfText(buffer);
+    // AWBs booked in the last 200 days
+    const recent = await ShopifyOrder.find({ organization: org, orderDate: { $gte: new Date(Date.now() - 200 * DAY) } }, { "shipment.awb": 1, "extraShipments.awb": 1 }).lean();
+    const known = new Set(recent.flatMap((o) => boxes(o).map((b) => up(b.sh.awb))));
+    items = fromPdfLines(lines, known);
+    if (!items.length) throw new Error("No AWBs of yours found in this PDF — if it's a scan, ask the courier for the bill's Excel / CSV annexure");
+  } else {
+    items = fromTable(sheetRows(buffer));
+    if (!items) throw new Error("No AWB column found — the file needs a column named AWB / Waybill / Docket / Tracking number, and an amount column");
+  }
+  const res = { billNo, lines: items.length, matched: 0, rto: 0, alreadyImported: 0, billedTwice: [], notFound: [], differences: [] };
+  const touched = new Map(); // order id → { o, paths }
+  for (const it of items) {
+    let f = await findBox(org, it.awb);
+    let kind = it.rtoHint ? "rto" : "forward";
+    if (!f && it.awb.endsWith("R")) {
+      f = await findBox(org, it.awb.slice(0, -1));
+      if (f) kind = "rto";
+    }
+    if (!f) {
+      res.notFound.push(it.awb);
+      continue;
+    }
+    const key = String(f.o._id);
+    const cur = touched.get(key)?.o || f.o;
+    const sh = f.path === "shipment" ? cur.shipment : cur.extraShipments[Number(f.path.split(".")[1])];
+    sh.bill = sh.bill || { lines: [] };
+    sh.bill.lines = sh.bill.lines || [];
+    // Same bill uploaded again: skip. A leg already billed on another bill: billed twice.
+    if (sh.bill.lines.some((l) => l.billNo === billNo && l.kind === kind && Number(l.amount) === it.amount)) {
+      res.alreadyImported++;
+      continue;
+    }
+    const prior = sh.bill.lines.find((l) => !l.dup && l.kind === kind && l.billNo !== billNo);
+    const line = { billNo, billDate: at, amount: round2(it.amount), kind, weight: it.weight ?? null, file: String(fileName || "").slice(0, 200), at: new Date(), byName: user?.name || "" };
+    if (prior) {
+      line.dup = true;
+      line.dupOf = prior.billNo;
+      res.billedTwice.push({ awb: sh.awb, order: cur.name, kind, amount: line.amount, earlierBill: prior.billNo });
+    }
+    sh.bill.lines.push(line);
+    res.matched++;
+    if (kind === "rto") res.rto++;
+    touched.set(key, { o: cur, paths: new Set([...(touched.get(key)?.paths || []), f.path]) });
+  }
+  const accs = await accountNames(org);
+  for (const { o, paths } of touched.values()) {
+    if ([...paths].some((p) => p === "shipment")) o.markModified("shipment");
+    if ([...paths].some((p) => p !== "shipment")) o.markModified("extraShipments");
+    await o.save();
+    for (const p of paths) {
+      const sh = p === "shipment" ? o.shipment : o.extraShipments[Number(p.split(".")[1])];
+      const r = rowOf(o.toObject(), { sh: sh.toObject ? sh.toObject() : sh, path: p }, accs);
+      if (r.off) res.differences.push({ awb: r.awb, order: r.name, expected: r.expected, billed: r.billed, diff: r.diff });
+    }
+  }
+  res.notFound = res.notFound.slice(0, 200);
+  return res;
+}
+
+// Take one bill back out (uploaded by mistake).
+async function removeBill(org, billNo) {
+  let list;
+  try {
+    list = await ShopifyOrder.find({ organization: org, $or: [{ "shipment.bill.lines.billNo": billNo }, { "extraShipments.bill.lines.billNo": billNo }] });
+  } catch {
+    list = (await ShopifyOrder.find({ organization: org, orderDate: { $gte: new Date(Date.now() - 400 * DAY) } })).filter((o) => boxes(o).some(({ sh }) => (sh.bill?.lines || []).some((l) => l.billNo === billNo)));
+  }
+  let n = 0;
+  for (const o of list) {
+    for (const { sh, path } of boxes(o)) {
+      const before = sh.bill?.lines?.length || 0;
+      if (!before) continue;
+      sh.bill.lines = sh.bill.lines.filter((l) => l.billNo !== billNo);
+      if (sh.bill.lines.length !== before) {
+        n += before - sh.bill.lines.length;
+        o.markModified(path === "shipment" ? "shipment" : "extraShipments");
+      }
+    }
+    await o.save();
+  }
+  return { removed: n };
+}
+
+// Excel of booking charges: AWB + charge (+ weight).
+async function importCharges(org, buffer) {
+  const rows = sheetRows(buffer);
+  const items = fromTable(rows);
+  if (!items) throw new Error("No AWB column found — the file needs AWB and charge columns");
+  let set = 0;
+  const notFound = [];
+  for (const it of items) {
+    if (await setCharge(org, { awb: it.awb, charge: it.amount, weight: it.weight })) set++;
+    else notFound.push(it.awb);
+  }
+  return { set, notFound: notFound.slice(0, 200) };
+}
+
+function toExcel(rep) {
+  const head = ["Order", "Booked", "Status", "Courier account", "Courier", "AWB", "Box", "Package", "Weight (kg)", "Size (cm)", "Charge at booking", "Charge source", "Expected (RTO ×2)", "Billed", "Difference", "Bill no(s)", "Flags"];
+  const body = rep.rows.map((r) => [
+    r.name,
+    ymd(r.bookedAt),
+    r.status,
+    r.account,
+    r.courier,
+    r.rto ? `${r.awb} R` : r.awb,
+    r.box,
+    r.packageName,
+    r.weight ?? "",
+    r.dims,
+    r.charge ?? "",
+    r.chargeSource,
+    r.expected ?? "",
+    r.billed ?? "",
+    r.diff ?? "",
+    [...new Set(r.bills.map((b) => b.billNo))].join(", "),
+    [r.off && "Difference", r.twice && "Billed twice", r.charge === null && "No booking charge", r.rto && "RTO"].filter(Boolean).join(", "),
+  ]);
+  const ws = XLSX.utils.aoa_to_sheet([[`Courier charges — booked ${rep.from} to ${rep.to}`], [], head, ...body]);
+  ws["!cols"] = [12, 11, 12, 18, 18, 18, 6, 14, 10, 14, 12, 10, 14, 10, 10, 18, 26].map((wch) => ({ wch }));
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, "Courier charges");
+  return XLSX.write(wb, { type: "buffer", bookType: "xlsx" });
+}
+
+module.exports = { report, setCharge, importBill, removeBill, importCharges, toExcel, _fromTable: fromTable, _fromPdfLines: fromPdfLines };

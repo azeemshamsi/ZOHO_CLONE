@@ -1,0 +1,342 @@
+import { useEffect, useRef, useState } from "react";
+import api, { errMsg } from "../lib/api";
+import { useAuth } from "../lib/auth";
+import { can } from "../components/Layout";
+import { money } from "../lib/format";
+import { PageHeader, Spinner, toast } from "../components/ui";
+
+// Store → Courier Charges: charge at booking (with weight and size) for each AWB against the courier's bill.
+// Upload the bill (PDF / CSV / Excel) → each AWB matched, difference highlighted, AWB marked billed. RTO = forward
+// + return (about double); "R" after the AWB marks the return leg. AWBs billed again are flagged "Billed twice".
+const fmt = (d) => (d ? new Date(d).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "2-digit" }) : "");
+const today = () => new Date(Date.now() + 19800000).toISOString().slice(0, 10);
+const daysAgo = (n) => new Date(Date.now() + 19800000 - n * 86400000).toISOString().slice(0, 10);
+const readB64 = (file) =>
+  new Promise((res, rej) => {
+    const r = new FileReader();
+    r.onload = () => res(String(r.result));
+    r.onerror = () => rej(new Error("Couldn't read the file"));
+    r.readAsDataURL(file);
+  });
+
+const STATES = [
+  ["all", "All AWBs"],
+  ["not_billed", "Not billed yet"],
+  ["billed", "Billed (paid)"],
+  ["difference", "Difference"],
+  ["twice", "Billed twice"],
+  ["no_charge", "No booking charge"],
+  ["rto", "RTO"],
+];
+
+export function CourierCharges() {
+  const { user } = useAuth();
+  const canEdit = can(user, "store_shipping", "full");
+  const [f, setF] = useState({ from: daysAgo(30), to: today(), state: "all", account: "", courier: "", q: "", gst: "" });
+  const [d, setD] = useState(null);
+  const [version, setVersion] = useState(0);
+  const [upload, setUpload] = useState(null); // { billNo, billDate, file }
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState(null);
+  const [edit, setEdit] = useState(null); // { awb, charge, weight }
+  const billFile = useRef();
+  const chargeFile = useRef();
+  const params = () => Object.fromEntries(Object.entries(f).filter(([, v]) => v !== "" && v !== "all"));
+
+  useEffect(() => {
+    const t = setTimeout(
+      () =>
+        api
+          .get("/shopify/courier-charges", { params: params() })
+          .then((r) => setD(r.data))
+          .catch((e) => toast(errMsg(e), "error")),
+      f.q ? 300 : 0,
+    );
+    return () => clearTimeout(t);
+  }, [JSON.stringify(f), version]); // eslint-disable-line react-hooks/exhaustive-deps
+  const set = (k) => (e) => setF((x) => ({ ...x, [k]: e.target.type === "checkbox" ? (e.target.checked ? "add" : "") : e.target.value }));
+  const reload = () => setVersion((v) => v + 1);
+
+  const download = async () => {
+    try {
+      const r = await api.get("/shopify/courier-charges/export", { params: params(), responseType: "blob" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(r.data);
+      a.download = `courier-charges-${f.from}-to-${f.to}.xlsx`;
+      a.click();
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+  };
+  const sendBill = async () => {
+    if (!upload?.file) return toast("Choose the courier's bill file", "error");
+    setBusy(true);
+    try {
+      const { data } = await api.post("/shopify/courier-charges/bill", { name: upload.file.name, data: await readB64(upload.file), billNo: upload.billNo, billDate: upload.billDate });
+      setResult(data);
+      setUpload(null);
+      reload();
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+    setBusy(false);
+  };
+  const sendCharges = async (file) => {
+    if (!file) return;
+    setBusy(true);
+    try {
+      const { data } = await api.post("/shopify/courier-charges/charges-file", { name: file.name, data: await readB64(file) });
+      toast(`Booking charge set on ${data.set} AWB(s)${data.notFound.length ? ` · ${data.notFound.length} not found` : ""}`);
+      reload();
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+    setBusy(false);
+    if (chargeFile.current) chargeFile.current.value = "";
+  };
+  const saveCharge = async () => {
+    try {
+      await api.post("/shopify/courier-charges/charge", { awb: edit.awb, charge: edit.charge === "" ? null : Number(edit.charge), weight: edit.weight === "" ? null : Number(edit.weight) });
+      setEdit(null);
+      reload();
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+  };
+  const removeBill = async (billNo) => {
+    if (!window.confirm(`Take bill ${billNo} out? Its AWBs go back to "not billed" (for that bill).`)) return;
+    try {
+      const { data } = await api.delete("/shopify/courier-charges/bill", { params: { billNo } });
+      toast(`${data.removed} line(s) of bill ${billNo} removed`);
+      setResult(null);
+      reload();
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+  };
+
+  const s = d?.summary;
+  return (
+    <div>
+      <PageHeader title="Courier Charges" subtitle="Charge at booking for every AWB, checked against the courier's bill.">
+        {canEdit && (
+          <>
+            <input ref={chargeFile} type="file" accept=".csv,.xls,.xlsx" style={{ display: "none" }} onChange={(e) => sendCharges(e.target.files[0])} />
+            <button className="btn" disabled={busy} onClick={() => chargeFile.current?.click()} title="Excel / CSV with AWB and charge columns (and weight): sets the booking charge where none was stored">
+              Upload booking charges
+            </button>
+            <button className="btn btn-primary" disabled={busy} onClick={() => setUpload({ billNo: "", billDate: today(), file: null })}>
+              Upload courier bill
+            </button>
+          </>
+        )}
+        <button className="btn" onClick={download}>
+          Download Excel
+        </button>
+      </PageHeader>
+
+      {upload && (
+        <div className="card" style={{ padding: 16, marginBottom: 16 }}>
+          <strong>Upload the courier's bill</strong>
+          <p className="muted small" style={{ margin: "4px 0 10px" }}>
+            PDF, CSV or Excel with the AWB-wise charges. Each AWB is matched to its booking; "R" after an AWB, or a line saying RTO / return, is the return leg. Uploading the same bill again changes nothing; an AWB already billed on another bill is flagged "Billed twice".
+          </p>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+            <input value={upload.billNo} onChange={(e) => setUpload({ ...upload, billNo: e.target.value })} placeholder="Courier bill / invoice no." style={{ width: 190 }} />
+            <input type="date" value={upload.billDate} onChange={(e) => setUpload({ ...upload, billDate: e.target.value })} title="Bill date" />
+            <input ref={billFile} type="file" accept=".pdf,.csv,.xls,.xlsx" onChange={(e) => setUpload({ ...upload, file: e.target.files[0] || null })} />
+            <button className="btn btn-primary" disabled={busy || !upload.file} onClick={sendBill}>
+              {busy ? "Matching…" : "Match bill"}
+            </button>
+            <button className="link-btn" onClick={() => setUpload(null)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+
+      {result && (
+        <div className="alert" style={{ marginBottom: 16, background: "#f8fafc" }}>
+          <div>
+            <strong>Bill {result.billNo}:</strong> {result.lines} line(s) read · <strong>{result.matched}</strong> matched{result.rto ? ` (${result.rto} RTO)` : ""}
+            {result.alreadyImported ? ` · ${result.alreadyImported} already imported` : ""}
+            {result.notFound.length ? ` · ${result.notFound.length} AWB(s) not found` : ""}{" "}
+            {canEdit && (
+              <button className="link-btn" onClick={() => removeBill(result.billNo)}>
+                Undo this bill
+              </button>
+            )}{" "}
+            <button className="link-btn" onClick={() => setResult(null)}>
+              Close
+            </button>
+          </div>
+          {result.billedTwice.length > 0 && (
+            <div className="small" style={{ color: "#b91c1c", marginTop: 4 }}>
+              ⚠ Billed twice: {result.billedTwice.slice(0, 15).map((x) => `${x.awb}${x.kind === "rto" ? " R" : ""} (${x.order}, already in bill ${x.earlierBill})`).join(" · ")}
+            </div>
+          )}
+          {result.differences.length > 0 && (
+            <div className="small" style={{ color: "#b45309", marginTop: 4 }}>
+              ⚠ Different from booking: {result.differences.slice(0, 15).map((x) => `${x.order} ${x.awb}: expected ${money(x.expected)}, billed ${money(x.billed)}`).join(" · ")}
+            </div>
+          )}
+          {result.notFound.length > 0 && <div className="small muted" style={{ marginTop: 4 }}>Not found: {result.notFound.slice(0, 20).join(", ")}{result.notFound.length > 20 ? "…" : ""}</div>}
+        </div>
+      )}
+
+      {s && (
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 12, marginBottom: 16 }}>
+          {[
+            ["all", "AWBs booked", s.total],
+            ["not_billed", "Not billed yet", s.notBilled],
+            ["difference", "Difference", s.difference, "#b45309"],
+            ["twice", "Billed twice", s.twice, "#b91c1c"],
+            ["no_charge", "No booking charge", s.noCharge, "#6b7280"],
+            ["rto", "RTO", s.rto, "#6d28d9"],
+          ].map(([k, label, n, color]) => (
+            <button key={k} className="card" onClick={() => setF((x) => ({ ...x, state: k }))} style={{ padding: 12, textAlign: "left", cursor: "pointer", border: f.state === k ? "2px solid var(--brand, #1d4ed8)" : undefined }}>
+              <div className="muted small">{label}</div>
+              <div style={{ fontSize: 20, fontWeight: 700, color }}>{n}</div>
+            </button>
+          ))}
+        </div>
+      )}
+
+      <div className="card" style={{ padding: 12, marginBottom: 12, display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+        <span className="small muted">Booked</span>
+        <input type="date" value={f.from} onChange={set("from")} />
+        <span className="muted">to</span>
+        <input type="date" value={f.to} onChange={set("to")} />
+        <select value={f.state} onChange={set("state")}>
+          {STATES.map(([k, l]) => (
+            <option key={k} value={k}>
+              {l}
+            </option>
+          ))}
+        </select>
+        <select value={f.account} onChange={set("account")}>
+          <option value="">All courier accounts</option>
+          {(d?.accounts || []).map((a) => (
+            <option key={a}>{a}</option>
+          ))}
+        </select>
+        <select value={f.courier} onChange={set("courier")}>
+          <option value="">All couriers</option>
+          {(d?.couriers || []).map((a) => (
+            <option key={a}>{a}</option>
+          ))}
+        </select>
+        <input value={f.q} onChange={set("q")} placeholder="Order no. / AWB" style={{ width: 160 }} />
+        <label className="small" style={{ display: "flex", gap: 4, alignItems: "center" }} title="Tick if booking charges are before GST and the courier's bill includes 18% GST">
+          <input type="checkbox" checked={f.gst === "add"} onChange={set("gst")} /> Add 18% GST to booking charges
+        </label>
+      </div>
+
+      {s && (
+        <p className="small muted" style={{ margin: "0 0 6px" }}>
+          {s.shown} AWB(s) · expected {money(s.expected)} · billed {money(s.billed)} (expected for those {money(s.expectedOfBilled)}, difference {money(s.billed - s.expectedOfBilled)})
+        </p>
+      )}
+
+      {!d ? (
+        <Spinner />
+      ) : !d.rows.length ? (
+        <div className="card" style={{ padding: 24 }}>
+          <p className="muted" style={{ margin: 0 }}>No AWBs for these filters.</p>
+        </div>
+      ) : (
+        <div className="card flush" style={{ overflowX: "auto" }}>
+          <table className="table">
+            <thead>
+              <tr>
+                <th>Order</th>
+                <th>Courier</th>
+                <th>AWB</th>
+                <th>Package</th>
+                <th className="num">At booking</th>
+                <th className="num">Expected</th>
+                <th className="num">Billed</th>
+                <th className="num">Difference</th>
+                <th>Bill</th>
+              </tr>
+            </thead>
+            <tbody>
+              {d.rows.map((r) => (
+                <tr key={r.id} style={{ background: r.twice ? "#fef2f2" : r.off ? "#fffbeb" : undefined }}>
+                  <td>
+                    <strong>{r.name}</strong>
+                    <div className="muted small">
+                      {fmt(r.bookedAt)} · {r.status.replace(/_/g, " ")}
+                    </div>
+                  </td>
+                  <td className="small">
+                    {r.account}
+                    {r.courier && r.courier !== r.account && <div className="muted">{r.courier}</div>}
+                  </td>
+                  <td className="mono small">
+                    {r.awb}
+                    {r.rto && (
+                      <strong style={{ color: "#6d28d9" }} title="RTO — forward + return charge">
+                        {" "}
+                        R
+                      </strong>
+                    )}
+                    {r.box && <div className="muted">box {r.box}</div>}
+                  </td>
+                  <td className="small">
+                    {r.packageName}
+                    <div className="muted">
+                      {r.weight !== null ? `${r.weight} kg` : ""}
+                      {r.dims ? ` · ${r.dims} cm` : ""}
+                    </div>
+                  </td>
+                  <td className="num">
+                    {edit?.awb === r.awb ? (
+                      <span style={{ display: "inline-flex", gap: 4 }}>
+                        <input type="number" min="0" step="0.01" value={edit.charge} onChange={(e) => setEdit({ ...edit, charge: e.target.value })} style={{ width: 80 }} placeholder="₹" autoFocus />
+                        <input type="number" min="0" step="0.01" value={edit.weight} onChange={(e) => setEdit({ ...edit, weight: e.target.value })} style={{ width: 60 }} placeholder="kg" />
+                        <button className="btn btn-sm btn-primary" onClick={saveCharge}>
+                          ✓
+                        </button>
+                        <button className="btn btn-sm" onClick={() => setEdit(null)}>
+                          ✕
+                        </button>
+                      </span>
+                    ) : (
+                      <>
+                        {r.charge !== null ? money(r.charge) : <span className="muted">—</span>}
+                        {canEdit && (
+                          <button className="link-btn small" style={{ marginLeft: 6 }} onClick={() => setEdit({ awb: r.awb, charge: r.charge ?? "", weight: r.weight ?? "" })} title="Enter / change the booking charge">
+                            {r.charge === null ? "Add" : "Edit"}
+                          </button>
+                        )}
+                        {r.chargeSource && <div className="muted small">{r.chargeSource}</div>}
+                      </>
+                    )}
+                  </td>
+                  <td className="num">{r.expected !== null ? money(r.expected) : <span className="muted">—</span>}</td>
+                  <td className="num">{r.billed !== null ? <strong>{money(r.billed)}</strong> : <span className="muted">not billed</span>}</td>
+                  <td className="num" style={{ color: r.off ? (r.diff > 0 ? "#b91c1c" : "#15803d") : undefined, fontWeight: r.off ? 700 : undefined }}>
+                    {r.diff !== null ? `${r.diff > 0 ? "+" : ""}${money(r.diff)}` : ""}
+                  </td>
+                  <td className="small">
+                    {r.bills.map((b, i) => (
+                      <div key={i} style={{ color: b.dup ? "#b91c1c" : undefined }}>
+                        {b.billNo}
+                        {b.kind === "rto" ? " (RTO)" : ""} · {money(b.amount)}
+                        {b.weight ? ` · ${b.weight} kg` : ""}
+                        {b.dup && <strong> — billed twice (already in {b.dupOf})</strong>}
+                      </div>
+                    ))}
+                    {r.billed !== null && !r.twice && <span className="tag" style={{ color: "#15803d", borderColor: "#15803d" }}>Paid</span>}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {d.more > 0 && <p className="small muted" style={{ padding: 8 }}>{d.more} more — narrow the dates or download the Excel.</p>}
+        </div>
+      )}
+    </div>
+  );
+}
