@@ -149,6 +149,8 @@ function startWatch() {
   const check = async () => {
     try {
       const r = await report({ fresh: true });
+      const db = r.database || {};
+      console.log(`[health] db ${db.sizeGB ?? "?"} GB of ${db.limitGB} (${db.error || `${(db.collections || []).length} collections, sizes ${(db.collections || []).some((c) => c.mb !== null) ? "reported" : "not reported"}`}), files ${db.files?.mb ?? "?"} MB · memory ${r.server.memory.percent}% · disk ${r.server.disk?.percent}% · app ${r.server.app.memoryMB} MB`);
       if (r.warnings.length) {
         console.warn(`[health] ${r.warnings.join("; ")}`);
         await require("./audit").alert(null, "Server needs attention", `OrdexaGo's server is close to a limit:\n\n- ${r.warnings.join("\n- ")}\n\nOpen Settings → System health for details.`, "health");
@@ -157,7 +159,7 @@ function startWatch() {
       console.error(`[health] check failed: ${e.message}`);
     }
   };
-  setTimeout(check, 5 * 60000).unref();
+  setTimeout(check, 60000).unref();
   setInterval(check, 60 * 60000).unref();
 }
 
