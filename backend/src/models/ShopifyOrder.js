@@ -145,6 +145,8 @@ const shopifyOrderSchema = new mongoose.Schema(
       breadth: Number,
       height: Number,
       packageName: String,
+      sizeSource: String, // "manual" when the box size was set in Courier Charges (not at booking)
+      weightSource: String, // "manual" when the weight was typed in Courier Charges
       charge: Number, // expected courier charge at booking
       chargeSource: String, // "api", "rate card" or "manual" (typed at booking / in Courier Charges)
       // The courier's own bill for this AWB (Store → Courier Charges): { lines: [{ billNo, billDate, amount, kind:

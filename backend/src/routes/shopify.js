@@ -1136,6 +1136,31 @@ router.post(
     res.send({ ok: true });
   }),
 );
+// Box size for an AWB: a package type, or L × B × H (cm) typed in, with an optional weight (kg).
+router.post(
+  "/courier-charges/package",
+  ah(async (req, res) => {
+    const d = validate(
+      Joi.object({
+        awb: Joi.string().trim().max(60).required(),
+        packageType: Joi.string().hex().length(24).allow("", null),
+        length: Joi.number().min(0).max(1000).allow(null, ""),
+        breadth: Joi.number().min(0).max(1000).allow(null, ""),
+        height: Joi.number().min(0).max(1000).allow(null, ""),
+        weight: Joi.number().min(0).max(10000).allow(null, ""),
+      }),
+      req.body,
+    );
+    let out;
+    try {
+      out = await CC().setPackage(req.storeOrg, d);
+    } catch (e) {
+      throw new HttpError(400, e.message);
+    }
+    if (!out) throw new HttpError(404, `AWB ${d.awb} not found`);
+    res.send(out);
+  }),
+);
 const fileJoi = Joi.object({ name: Joi.string().max(200).required(), data: Joi.string().max(30000000).required(), billNo: Joi.string().allow("").max(60).default(""), billDate: Joi.string().pattern(/^\d{4}-\d{2}-\d{2}$/).allow("") });
 router.post(
   "/courier-charges/bill",

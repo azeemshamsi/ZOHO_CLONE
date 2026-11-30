@@ -55,6 +55,10 @@ function rowOf(o, { sh, path }, accs, factor = 1, freightOnly = false) {
     packageName: sh.packageName || "",
     weight: sh.weight ?? null,
     dims: [sh.length, sh.breadth, sh.height].every((x) => x) ? `${sh.length}×${sh.breadth}×${sh.height}` : "",
+    sizeSource: sh.sizeSource || "",
+    weightSource: sh.weightSource || "",
+    // Size known: from the booking / typed in, or the package type used for the rate-card estimate.
+    sized: [sh.length, sh.breadth, sh.height].every((x) => x) || !!sh.chargeBasis?.dims,
     charge,
     chargeSource: sh.chargeSource || "",
     chargeBasis: sh.chargeBasis || null,
@@ -102,6 +106,7 @@ async function report(org, q = {}) {
       case "accepted": return !!r.accepted;
       case "twice": return r.twice;
       case "no_charge": return r.charge === null;
+      case "no_size": return !r.sized;
       case "rto": return r.rto;
       default: return true;
     }
@@ -120,6 +125,7 @@ async function report(org, q = {}) {
       difference: all.filter((r) => r.off).length,
       twice: all.filter((r) => r.twice).length,
       noCharge: all.filter((r) => r.charge === null).length,
+      noSize: all.filter((r) => !r.sized).length,
       rto: all.filter((r) => r.rto).length,
       total: all.length,
     },
@@ -153,6 +159,46 @@ async function setCharge(org, { awb, charge, weight }) {
   else f.o.markModified("extraShipments");
   await f.o.save();
   return true;
+}
+
+// Box size (and weight) for an AWB booked outside OrdexaGo or without a size: a package type, or L × B × H typed
+// in. Charges worked out from the rate card are then recalculated with the volumetric weight; charges from the
+// courier at booking or typed in are kept.
+async function setPackage(org, { awb, packageType, length, breadth, height, weight }) {
+  const f = await findBox(org, awb);
+  if (!f) return null;
+  const sh = f.path === "shipment" ? f.o.shipment : f.o.extraShipments[Number(f.path.split(".")[1])];
+  let pt = null;
+  if (packageType) {
+    const PackageType = require("../../models/PackageType");
+    pt = await PackageType.findOne({ _id: packageType, organization: { $in: await itemOrgsOf(org) } }).lean();
+    if (!pt) throw new Error("Package type not found");
+  }
+  const L = Number(length) || pt?.length || 0;
+  const B = Number(breadth) || pt?.breadth || 0;
+  const H = Number(height) || pt?.height || 0;
+  if (!(L > 0 && B > 0 && H > 0)) throw new Error("Enter length, breadth and height (cm), or pick a package type");
+  sh.length = L;
+  sh.breadth = B;
+  sh.height = H;
+  sh.packageName = pt?.name || "";
+  sh.sizeSource = "manual";
+  const w = Number(weight) || 0;
+  if (w > 0) {
+    sh.weight = w;
+    sh.weightSource = "manual";
+  } else if (pt?.weight && !sh.weight) {
+    sh.weight = pt.weight;
+    sh.weightSource = "manual";
+  }
+  f.o.markModified(f.path === "shipment" ? "shipment" : "extraShipments");
+  await f.o.save();
+  const id = `${f.o._id}|${f.path}`;
+  const estimated = sh.charge === undefined || sh.charge === null || /^rate card \(estimated\)/.test(sh.chargeSource || "");
+  const est = estimated ? await estimateCharges(org, [id], { recalc: true }) : null;
+  const fresh = await ShopifyOrder.findById(f.o._id).lean();
+  const b = boxes(fresh).find((x) => x.path === f.path);
+  return { recalculated: !!est?.set, kept: !estimated ? sh.chargeSource || "booking" : "", estimate: est, row: b ? rowOf(fresh, b, await accountNames(org)) : null };
 }
 
 /* ---------- reading a courier's bill ---------- */
@@ -403,19 +449,29 @@ async function acceptDifference(org, user, ids, undo = false) {
   return { done: n };
 }
 
-// Packed weight of an order's products: package type × quantity, else the item weight (kg). Size from a single box.
+// Packed weight of an order's products: package type × quantity, else the item weight (kg). Size: the package
+// type of the box — one product line with quantity 1, or several lines that all ship in the same package type
+// (the biggest box then, as the courier measures the parcel). Items are looked up in the store's company and the
+// companies sharing its Shopify store.
 const itemCache = new Map();
-async function itemsWeight(org, lines) {
+async function itemOrgsOf(org) {
+  const ShopifyStore = require("../../models/ShopifyStore");
+  const st = await ShopifyStore.findOne({ organization: org }, { sharedWith: 1 }).lean().catch(() => null);
+  return [org, ...((st?.sharedWith || []).filter(Boolean))];
+}
+async function itemsWeight(org, lines, orgs) {
   const Item = require("../../models/Item");
   const PackageType = require("../../models/PackageType");
+  orgs = orgs || (await itemOrgsOf(org));
   let weight = 0;
-  let dims = {};
+  const pts = [];
+  let units = 0;
   for (const l of lines) {
     const sku = String(l.sku || "").trim();
     if (!sku) continue;
     const k = `${org}|${sku}`;
     if (!itemCache.has(k)) {
-      const it = await Item.findOne({ organization: org, sku }, { weight: 1, packageType: 1 }).lean();
+      const it = await Item.findOne({ organization: { $in: orgs }, sku }, { weight: 1, packageType: 1 }).lean();
       const pt = it?.packageType ? await PackageType.findById(it.packageType).lean() : null;
       itemCache.set(k, { w: pt?.weight || it?.weight || 0, pt });
       if (itemCache.size > 5000) itemCache.clear();
@@ -423,10 +479,22 @@ async function itemsWeight(org, lines) {
     const { w, pt } = itemCache.get(k);
     const q = Number(l.quantity) || 1;
     weight += w * q;
-    if (pt && lines.length === 1 && q === 1) dims = { length: pt.length, breadth: pt.breadth, height: pt.height };
+    units += q;
+    pts.push(pt || null);
   }
-  return { weight: Math.round(weight * 1000) / 1000, dims };
+  let dims = {};
+  let packageName = "";
+  const withSize = pts.filter((pt) => pt && pt.length && pt.breadth && pt.height);
+  // One box: a single unit, or every line has a size (then the biggest box).
+  if (withSize.length && (units === 1 || withSize.length === pts.length)) {
+    const big = withSize.sort((a, b) => b.length * b.breadth * b.height - a.length * a.breadth * a.height)[0];
+    dims = { length: big.length, breadth: big.breadth, height: big.height };
+    packageName = big.name || "";
+  }
+  return { weight: Math.round(weight * 1000) / 1000, dims, packageName };
 }
+
+const clearItemCache = () => itemCache.clear();
 
 // Charge from the courier's rate card for AWBs booked without one (outside OrdexaGo, or before rate cards):
 // the courier account is found by name (DTDC → an account named / of carrier DTDC with a rate card), the weight
@@ -439,7 +507,8 @@ async function estimateCharges(org, ids, { recalc = false } = {}) {
     const c = String(courier || "").toLowerCase();
     return accounts.find((a) => c && (a.name.toLowerCase().includes(c) || c.includes(a.name.toLowerCase()) || c.includes(a.carrier))) || accounts.find((a) => a.carrier === carrier) || null;
   };
-  const out = { set: 0, noRateCard: new Set(), noWeight: 0, notListed: 0, failed: 0 };
+  const out = { set: 0, noRateCard: new Set(), noWeight: 0, noSize: 0, notListed: 0, failed: 0 };
+  const orgs = await itemOrgsOf(org);
   for (const id of ids) {
     const [orderId, path] = String(id).split("|");
     const o = await ShopifyOrder.findOne({ _id: orderId, organization: org });
@@ -454,23 +523,33 @@ async function estimateCharges(org, ids, { recalc = false } = {}) {
       continue;
     }
     const billW = (sh.bill?.lines || []).map((l) => l.weight).filter((w) => w > 0).pop();
-    let weight = billW || sh.weight;
-    const from = billW ? "bill" : sh.weight ? "booking" : "products";
+    // Dead weight: typed in here, else the courier's bill, else the booking, else the products.
+    const manualW = sh.weightSource === "manual" && sh.weight > 0 ? sh.weight : 0;
+    let weight = manualW || billW || sh.weight;
+    const from = manualW ? "entered" : billW ? "bill" : sh.weight ? "booking" : "products";
+    // Box size: from the booking (or typed in here), else the package type of the order's SKU(s) — couriers
+    // charge the volumetric weight when it is more than the dead weight.
+    const fromItems = !weight || !(sh.length && sh.breadth && sh.height) ? await itemsWeight(org, o.lines || [], orgs) : { weight: 0, dims: {} };
+    if (!weight) weight = fromItems.weight;
     let dims = {};
-    if (!weight) {
-      // From the products: their package type (packed weight and size), else the item's own weight.
-      const fromItems = await itemsWeight(org, o.lines || []);
-      weight = fromItems.weight;
+    let dimsFrom = "";
+    if (sh.length && sh.breadth && sh.height) {
+      dims = { length: sh.length, breadth: sh.breadth, height: sh.height };
+      dimsFrom = sh.sizeSource === "manual" ? `entered${sh.packageName ? ` (${sh.packageName})` : ""}` : "booking";
+    } else if (fromItems.dims.length) {
       dims = fromItems.dims;
+      dimsFrom = `package type${fromItems.packageName ? ` ${fromItems.packageName}` : ""}`;
     }
     if (!weight) {
       out.noWeight++;
       continue;
     }
+    if (!dimsFrom) out.noSize++;
     try {
       const to = String(o.shippingAddress?.zip || "").replace(/\D/g, "");
       const rc = acc.rateCard;
-      const cw = chargeableWeight({ weight, length: sh.length || dims.length, breadth: sh.breadth || dims.breadth, height: sh.height || dims.height }, rc).weight;
+      const cwt = chargeableWeight({ weight, ...dims }, rc);
+      const cw = cwt.weight;
       let zone = rc.default_zone;
       const zl = await CourierPincode.findOne({ account: acc._id, kind: "zone", pincode: to }).lean();
       if (zl) zone = zl.zone;
@@ -488,7 +567,7 @@ async function estimateCharges(org, ids, { recalc = false } = {}) {
       }
       sh.charge = round2(r.total);
       sh.chargeSource = "rate card (estimated)";
-      sh.chargeBasis = { weight, cw, zone, from, account: acc.name };
+      sh.chargeBasis = { weight, cw, volumetric: cwt.volumetric || 0, dims: dimsFrom ? `${dims.length}×${dims.breadth}×${dims.height}` : "", dimsFrom, zone, from, account: acc.name };
       o.markModified(path === "shipment" ? "shipment" : "extraShipments");
       await o.save();
       out.set++;
@@ -575,4 +654,4 @@ function toExcel(rep) {
   return XLSX.write(wb, { type: "buffer", bookType: "xlsx" });
 }
 
-module.exports = { _fromPdfTable: fromPdfTable, acceptDifference, estimateCharges, refreshStatuses, report, setCharge, importBill, removeBill, importCharges, toExcel, _fromTable: fromTable, _fromPdfLines: fromPdfLines };
+module.exports = { _itemsWeight: itemsWeight, clearItemCache, setPackage, _fromPdfTable: fromPdfTable, acceptDifference, estimateCharges, refreshStatuses, report, setCharge, importBill, removeBill, importCharges, toExcel, _fromTable: fromTable, _fromPdfLines: fromPdfLines };

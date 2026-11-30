@@ -28,6 +28,7 @@ const STATES = [
   ["accepted", "Difference accepted"],
   ["twice", "Billed twice"],
   ["no_charge", "No booking charge"],
+  ["no_size", "No box size"],
   ["rto", "RTO"],
 ];
 
@@ -62,6 +63,27 @@ export function CourierCharges() {
     } catch {}
   };
   const [edit, setEdit] = useState(null); // { awb, charge, weight }
+  const [pack, setPack] = useState(null); // { awb, packageType, length, breadth, height, weight } — box size form
+  const [packTypes, setPackTypes] = useState(null);
+  const openPack = (r) => {
+    const [l, b, h] = (r.dims || r.chargeBasis?.dims || "").split("×");
+    setPack({ awb: r.awb, packageType: "", length: l || "", breadth: b || "", height: h || "", weight: r.weightSource === "manual" ? r.weight ?? "" : "" });
+    if (!packTypes)
+      api
+        .get("/shopify/package-types")
+        .then((x) => setPackTypes(x.data?.rows || x.data || []))
+        .catch(() => setPackTypes([]));
+  };
+  const savePack = async () => {
+    try {
+      const { data } = await api.post("/shopify/courier-charges/package", pack);
+      toast(data.recalculated ? `Box size saved · charge recalculated from the rate card` : data.kept ? `Box size saved · the ${data.kept} charge is kept` : "Box size saved");
+      setPack(null);
+      reload();
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+  };
   const [sel, setSel] = useState(new Set());
   const billFile = useRef();
   const chargeFile = useRef();
@@ -149,6 +171,7 @@ export function CourierCharges() {
         `Rate card charge worked out for ${data.set} of ${data.tried} AWB(s)` +
           (data.noRateCard.length ? ` · no rate card for: ${data.noRateCard.join(", ")}` : "") +
           (data.noWeight ? ` · ${data.noWeight} without weight` : "") +
+          (data.noSize ? ` · ${data.noSize} without a box size (dead weight only — set the package)` : "") +
           (data.notListed ? ` · ${data.notListed} pincode(s) not in the zone list` : ""),
         data.set ? "success" : "error",
       );
@@ -273,6 +296,7 @@ export function CourierCharges() {
             ["difference", "Difference", s.difference, "#b45309"],
             ["twice", "Billed twice", s.twice, "#b91c1c"],
             ["no_charge", "No booking charge", s.noCharge, "#6b7280"],
+            ["no_size", "No box size", s.noSize, "#6b7280"],
             ["rto", "RTO", s.rto, "#6d28d9"],
           ].map(([k, label, n, color]) => (
             <button key={k} className="card" onClick={() => setF((x) => ({ ...x, state: k }))} style={{ padding: 12, textAlign: "left", cursor: "pointer", border: f.state === k ? "2px solid var(--brand, #1d4ed8)" : undefined }}>
@@ -422,12 +446,58 @@ export function CourierCharges() {
                     {r.box && <div className="muted">box {r.box}</div>}
                   </td>
                   <td className="small">
-                    {r.packageName}
-                    <div className="muted">
-                      {r.weight !== null ? `${r.weight} kg` : ""}
-                      {r.dims ? ` · ${r.dims} cm` : ""}
-                      {r.billedWeight && r.billedWeight !== r.weight ? <div style={{ color: "#b45309" }}>billed {r.billedWeight} kg</div> : null}
-                    </div>
+                    {pack?.awb === r.awb ? (
+                      <div style={{ display: "grid", gap: 4, minWidth: 200 }}>
+                        <select
+                          value={pack.packageType}
+                          onChange={(e) => {
+                            const pt = (packTypes || []).find((x) => x._id === e.target.value);
+                            setPack({ ...pack, packageType: e.target.value, ...(pt ? { length: pt.length || "", breadth: pt.breadth || "", height: pt.height || "" } : {}) });
+                          }}
+                        >
+                          <option value="">{packTypes === null ? "Loading package types…" : "Package type (or type the size)"}</option>
+                          {(packTypes || []).map((pt) => (
+                            <option key={pt._id} value={pt._id}>
+                              {pt.name} · {pt.length}×{pt.breadth}×{pt.height} cm{pt.weight ? ` · ${pt.weight} kg` : ""}
+                            </option>
+                          ))}
+                        </select>
+                        <span style={{ display: "inline-flex", gap: 3, alignItems: "center" }}>
+                          {["length", "breadth", "height"].map((k) => (
+                            <input key={k} type="number" min="0" step="0.1" value={pack[k]} onChange={(e) => setPack({ ...pack, [k]: e.target.value, packageType: "" })} placeholder={k[0].toUpperCase()} title={`${k} (cm)`} style={{ width: 48 }} />
+                          ))}
+                          <span className="muted">cm</span>
+                        </span>
+                        <span style={{ display: "inline-flex", gap: 3, alignItems: "center" }}>
+                          <input type="number" min="0" step="0.01" value={pack.weight} onChange={(e) => setPack({ ...pack, weight: e.target.value })} placeholder="kg" title="Dead weight (kg) — leave empty to keep the bill / booking weight" style={{ width: 60 }} />
+                          <span className="muted">kg (optional)</span>
+                        </span>
+                        <span style={{ display: "inline-flex", gap: 4 }}>
+                          <button className="btn btn-sm btn-primary" onClick={savePack}>
+                            Save size
+                          </button>
+                          <button className="btn btn-sm" onClick={() => setPack(null)}>
+                            Cancel
+                          </button>
+                        </span>
+                      </div>
+                    ) : (
+                      <>
+                        {r.packageName}
+                        <div className="muted">
+                          {r.weight !== null ? `${r.weight} kg` : ""}
+                          {r.dims ? ` · ${r.dims} cm` : r.chargeBasis?.dims ? ` · ${r.chargeBasis.dims} cm` : ""}
+                          {r.dims && r.sizeSource === "manual" ? " (entered)" : !r.dims && r.chargeBasis?.dims ? ` (${r.chargeBasis.dimsFrom || "package type"})` : ""}
+                          {r.billedWeight && r.billedWeight !== r.weight ? <div style={{ color: "#b45309" }}>billed {r.billedWeight} kg</div> : null}
+                        </div>
+                        {!r.sized && <div style={{ color: "#b45309" }}>No box size</div>}
+                        {canEdit && (
+                          <button className="link-btn small" onClick={() => openPack(r)} title="Pick a package type or type L × B × H — couriers charge the volumetric weight when it is more">
+                            {r.sized ? "Change size" : "Set package / size"}
+                          </button>
+                        )}
+                      </>
+                    )}
                   </td>
                   <td className="num">
                     {edit?.awb === r.awb ? (
@@ -451,8 +521,12 @@ export function CourierCharges() {
                         )}
                         {r.chargeSource && <div className="muted small">{r.chargeSource}</div>}
                         {r.chargeBasis && (
-                          <div className="muted small" title={`${r.chargeBasis.account || ""}: weight from the ${r.chargeBasis.from}`}>
-                            {r.chargeBasis.cw ?? r.chargeBasis.weight} kg ({r.chargeBasis.from}) · zone {r.chargeBasis.zone}
+                          <div
+                            className="muted small"
+                            title={`${r.chargeBasis.account || ""}: dead weight ${r.chargeBasis.weight} kg from the ${r.chargeBasis.from}${r.chargeBasis.dims ? `; volumetric ${r.chargeBasis.volumetric} kg from ${r.chargeBasis.dims} cm (${r.chargeBasis.dimsFrom})` : "; no box size, so dead weight only"}; charged on the higher`}
+                          >
+                            {r.chargeBasis.cw ?? r.chargeBasis.weight} kg
+                            {r.chargeBasis.volumetric > r.chargeBasis.weight ? " (volumetric)" : ` (${r.chargeBasis.from})`} · zone {r.chargeBasis.zone}
                           </div>
                         )}
                       </>
