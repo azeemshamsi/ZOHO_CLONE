@@ -35,7 +35,9 @@ function rowOf(o, { sh, path }, accs, factor = 1, freightOnly = false) {
   // factor 1.18 when booking charges are before GST and the courier bills with GST.
   const expected = charge === null ? null : round2(charge * factor * (rto ? 2 : 1));
   const diff = real.length && expected !== null ? round2(billed - expected) : null;
-  const off = diff !== null && Math.abs(diff) > Math.max(2, (expected || 0) * 0.03);
+  // More than ₹5 apart is a difference — unless an admin accepted it.
+  const accepted = sh.bill?.accepted || null;
+  const off = diff !== null && Math.abs(diff) > 5 && !accepted;
   return {
     id: `${o._id}|${path}`,
     order: o._id,
@@ -60,6 +62,8 @@ function rowOf(o, { sh, path }, accs, factor = 1, freightOnly = false) {
     diff,
     off,
     twice: lines.some((l) => l.dup),
+    accepted: accepted ? { diff: accepted.diff, at: accepted.at, byName: accepted.byName || "" } : null,
+    billedWeight: real.map((l) => l.weight).filter((w) => w).pop() ?? null,
     bills: lines.map((l) => ({ billNo: l.billNo, billDate: l.billDate, amount: amt(l), freight: l.amount, kind: l.kind, weight: l.weight ?? null, dup: !!l.dup, dupOf: l.dupOf || "" })),
   };
 }
@@ -94,6 +98,7 @@ async function report(org, q = {}) {
       case "not_billed": return r.billed === null;
       case "billed": return r.billed !== null;
       case "difference": return r.off;
+      case "accepted": return !!r.accepted;
       case "twice": return r.twice;
       case "no_charge": return r.charge === null;
       case "rto": return r.rto;
@@ -225,7 +230,10 @@ function fromPdfTable(lines) {
     if (!m || !/\d/.test(m[1])) continue;
     const money = (m[2].match(/\d[\d,]*\.\d{2}\b/g) || []).map(num).filter((x) => x !== null);
     if (!money.length) continue;
-    out.push({ awb: up(m[1]).replace(/-/g, ""), amount: money[money.length - 1], weight: null, rtoHint: isRtoText(m[2]) });
+    // "… D71  54.330  0.00  783.47": weight, other charges, amount — the weight is the third figure from the end.
+    const figs = (m[2].match(/\b\d+\.\d{2,3}\b/g) || []).map(Number);
+    const weight = figs.length >= 3 ? figs[figs.length - 3] : null;
+    out.push({ awb: up(m[1]).replace(/-/g, ""), amount: money[money.length - 1], weight: weight && weight < 1000 ? weight : null, rtoHint: isRtoText(m[2]) });
   }
   return out;
 }
@@ -285,8 +293,13 @@ async function importBill(org, user, { buffer, fileName, billNo, billDate }) {
     sh.bill = sh.bill || { lines: [] };
     sh.bill.lines = sh.bill.lines || [];
     // Same bill uploaded again: skip. A leg already billed on another bill: billed twice.
-    if (sh.bill.lines.some((l) => l.billNo === billNo && l.kind === kind && Number(l.amount) === it.amount)) {
+    const same = sh.bill.lines.find((l) => l.billNo === billNo && l.kind === kind && Number(l.amount) === it.amount);
+    if (same) {
+      // Same bill again: only fill in what an earlier reading missed (weight, amount with fuel & GST).
+      if (same.weight == null && it.weight) same.weight = it.weight;
+      if (same.gross == null && it.gross) same.gross = it.gross;
       res.alreadyImported++;
+      touched.set(key, { o: cur, paths: new Set([...(touched.get(key)?.paths || []), f.path]) });
       continue;
     }
     const prior = sh.bill.lines.find((l) => !l.dup && l.kind === kind && l.billNo !== billNo);
@@ -312,6 +325,19 @@ async function importBill(org, user, { buffer, fileName, billNo, billDate }) {
       if (r.off) res.differences.push({ awb: r.awb, order: r.name, expected: r.expected, billed: r.billed, diff: r.diff });
     }
   }
+  // Rate-card charge where the booking had none, then statuses (in the background).
+  const ids = [];
+  for (const { o, paths } of touched.values()) for (const p of paths) ids.push(`${o._id}|${p}`);
+  try {
+    const est = await estimateCharges(org, ids);
+    res.estimated = est.set;
+    res.noRateCard = est.noRateCard;
+  } catch (e) {
+    console.warn(`[courier bill] estimate: ${e.message}`);
+  }
+  const orderIds = [...touched.keys()];
+  setImmediate(() => refreshStatuses(org, orderIds).catch(() => {}));
+  res.statusCheck = orderIds.length;
   res.notFoundCount = res.notFound.length;
   res.notFound = res.notFound.slice(0, 200);
   res.billTotal = round2(items.reduce((t, x) => t + (x.gross ?? x.amount), 0));
@@ -356,6 +382,135 @@ async function importCharges(org, buffer) {
   return { set, notFound: notFound.slice(0, 200) };
 }
 
+// Accept the courier's billed amount for these AWBs (ids "orderId|path"): no longer flagged as a difference.
+async function acceptDifference(org, user, ids, undo = false) {
+  let n = 0;
+  for (const id of ids) {
+    const [orderId, path] = String(id).split("|");
+    const o = await ShopifyOrder.findOne({ _id: orderId, organization: org });
+    if (!o) continue;
+    const sh = path === "shipment" ? o.shipment : o.extraShipments?.[Number(String(path).split(".")[1])];
+    if (!sh?.bill) continue;
+    const accs = await accountNames(org);
+    const r = rowOf(o.toObject(), { sh: sh.toObject ? sh.toObject() : sh, path }, accs);
+    sh.bill = { ...sh.bill, accepted: undo ? undefined : { diff: r.diff, at: new Date(), byName: user?.name || "" } };
+    if (undo) delete sh.bill.accepted;
+    o.markModified(path === "shipment" ? "shipment" : "extraShipments");
+    await o.save();
+    n++;
+  }
+  return { done: n };
+}
+
+// Charge from the courier's rate card for AWBs booked without one (outside OrdexaGo, or before rate cards):
+// the courier account is found by name (DTDC → an account named / of carrier DTDC with a rate card), the weight
+// from the courier's bill when it has one, else the booking weight.
+async function estimateCharges(org, ids) {
+  const { computeRateCard, chargeableWeight, locatePincode, rateCardOn } = require("../couriers/rates");
+  const CourierPincode = require("../../models/CourierPincode");
+  const accounts = (await CourierAccount.find({ organization: org })).filter(rateCardOn);
+  const pick = (courier, carrier) => {
+    const c = String(courier || "").toLowerCase();
+    return accounts.find((a) => c && (a.name.toLowerCase().includes(c) || c.includes(a.name.toLowerCase()) || c.includes(a.carrier))) || accounts.find((a) => a.carrier === carrier) || null;
+  };
+  const out = { set: 0, noRateCard: new Set(), noWeight: 0, notListed: 0, failed: 0 };
+  for (const id of ids) {
+    const [orderId, path] = String(id).split("|");
+    const o = await ShopifyOrder.findOne({ _id: orderId, organization: org });
+    if (!o) continue;
+    const sh = path === "shipment" ? o.shipment : o.extraShipments?.[Number(String(path).split(".")[1])];
+    if (!sh || (sh.charge !== undefined && sh.charge !== null)) continue;
+    const acc = pick(sh.courierName, sh.carrier);
+    if (!acc) {
+      out.noRateCard.add(sh.courierName || sh.carrier || "?");
+      continue;
+    }
+    const billW = (sh.bill?.lines || []).map((l) => l.weight).filter((w) => w > 0).pop();
+    const weight = billW || sh.weight;
+    if (!weight) {
+      out.noWeight++;
+      continue;
+    }
+    try {
+      const to = String(o.shippingAddress?.zip || "").replace(/\D/g, "");
+      const rc = acc.rateCard;
+      const cw = chargeableWeight({ weight, length: sh.length, breadth: sh.breadth, height: sh.height }, rc).weight;
+      let zone = rc.default_zone;
+      const zl = await CourierPincode.findOne({ account: acc._id, kind: "zone", pincode: to }).lean();
+      if (zl) zone = zl.zone;
+      if (!zone) {
+        out.notListed++;
+        continue;
+      }
+      const loc = await locatePincode(to);
+      const ecc = await CourierPincode.findOne({ account: acc._id, kind: "ecc", pincode: to }).lean();
+      const eccConfigured = !!(await CourierPincode.exists({ account: acc._id, kind: "ecc" }));
+      const r = computeRateCard(rc, { zone, cw, orderValue: o.total || 0, isCod: o.paymentMode === "cod", destState: loc.state, destDistrict: loc.district, eccListed: !!ecc, eccListConfigured: eccConfigured });
+      if (!(r.total > 0)) {
+        out.failed++;
+        continue;
+      }
+      sh.charge = round2(r.total);
+      sh.chargeSource = "rate card (estimated)";
+      if (!sh.weight) sh.weight = weight;
+      o.markModified(path === "shipment" ? "shipment" : "extraShipments");
+      await o.save();
+      out.set++;
+    } catch {
+      out.failed++;
+    }
+  }
+  return { ...out, noRateCard: [...out.noRateCard] };
+}
+
+// After a bill: bring the AWBs' delivery status up to date (RTO legs on the bill mark RTO; the rest are tracked
+// with the courier where OrdexaGo has an account for it). Runs in the background.
+async function refreshStatuses(org, orderIds) {
+  const { trackOrder, pushManualStatus } = require("./ship");
+  const { CARRIERS } = require("../couriers");
+  const accounts = await CourierAccount.find({ organization: org });
+  let changed = 0;
+  for (const id of orderIds) {
+    try {
+      const o = await ShopifyOrder.findOne({ _id: id, organization: org });
+      if (!o || ["delivered", "rto", "returned", "cancelled"].includes(o.status)) continue;
+      const before = o.status;
+      const rtoBilled = boxes(o).some(({ sh }) => (sh.bill?.lines || []).some((l) => l.kind === "rto" && !l.dup));
+      if (o.shipment?.account) await trackOrder(o);
+      else {
+        const c = String(o.shipment?.courierName || "").toLowerCase();
+        const acc = accounts.find((a) => a.carrier !== "custom" && c && (c.includes(a.carrier) || a.name.toLowerCase().includes(c)));
+        if (acc && CARRIERS[acc.carrier]?.track) {
+          const t = await CARRIERS[acc.carrier].track(acc, o.shipment);
+          o.shipment.trackStatus = t.status;
+          o.shipment.trackedAt = new Date();
+          if (t.events?.length) o.shipment.events = t.events.filter((e) => e.at).slice(0, 50);
+          if (t.status === "delivered" && ["shipped", "ready_to_ship"].includes(o.status)) {
+            o.status = "delivered";
+            o.deliveredAt = o.deliveredAt || new Date();
+          } else if (t.status === "rto" && ["shipped", "ready_to_ship"].includes(o.status)) o.status = "rto";
+          if (o.status !== before) o.statusChangedAt = new Date();
+          o.markModified("shipment");
+          await o.save();
+        }
+      }
+      if (rtoBilled && ["shipped", "ready_to_ship"].includes(o.status)) {
+        o.status = "rto";
+        o.statusChangedAt = new Date();
+        await o.save();
+      }
+      if (o.status !== before) {
+        changed++;
+        if (["rto", "delivered"].includes(o.status)) await pushManualStatus(o, o.status).catch(() => {});
+      }
+    } catch (e) {
+      console.warn(`[courier bill] status of order ${id}: ${e.message}`);
+    }
+  }
+  if (orderIds.length) console.log(`[courier bill] statuses checked for ${orderIds.length} order(s), ${changed} updated`);
+  return changed;
+}
+
 function toExcel(rep) {
   const head = ["Order", "Booked", "Status", "Courier account", "Courier", "AWB", "Box", "Package", "Weight (kg)", "Size (cm)", "Charge at booking", "Charge source", "Expected (RTO ×2)", "Billed", "Difference", "Bill no(s)", "Flags"];
   const body = rep.rows.map((r) => [
@@ -384,4 +539,4 @@ function toExcel(rep) {
   return XLSX.write(wb, { type: "buffer", bookType: "xlsx" });
 }
 
-module.exports = { _fromPdfTable: fromPdfTable, report, setCharge, importBill, removeBill, importCharges, toExcel, _fromTable: fromTable, _fromPdfLines: fromPdfLines };
+module.exports = { _fromPdfTable: fromPdfTable, acceptDifference, estimateCharges, refreshStatuses, report, setCharge, importBill, removeBill, importCharges, toExcel, _fromTable: fromTable, _fromPdfLines: fromPdfLines };

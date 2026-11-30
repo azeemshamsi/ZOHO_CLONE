@@ -23,7 +23,8 @@ const STATES = [
   ["all", "All AWBs"],
   ["not_billed", "Not billed yet"],
   ["billed", "Billed (paid)"],
-  ["difference", "Difference"],
+  ["difference", "Difference over ₹5"],
+  ["accepted", "Difference accepted"],
   ["twice", "Billed twice"],
   ["no_charge", "No booking charge"],
   ["rto", "RTO"],
@@ -39,6 +40,7 @@ export function CourierCharges() {
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState(null);
   const [edit, setEdit] = useState(null); // { awb, charge, weight }
+  const [sel, setSel] = useState(new Set());
   const billFile = useRef();
   const chargeFile = useRef();
   const params = () => Object.fromEntries(Object.entries(f).filter(([, v]) => v !== "" && v !== "all"));
@@ -48,7 +50,10 @@ export function CourierCharges() {
       () =>
         api
           .get("/shopify/courier-charges", { params: params() })
-          .then((r) => setD(r.data))
+          .then((r) => {
+            setD(r.data);
+            setSel(new Set());
+          })
           .catch((e) => toast(errMsg(e), "error")),
       f.q ? 300 : 0,
     );
@@ -103,6 +108,33 @@ export function CourierCharges() {
       toast(errMsg(e), "error");
     }
   };
+  const accept = async (ids, undo = false) => {
+    try {
+      const { data } = await api.post("/shopify/courier-charges/accept", { ids, undo });
+      toast(undo ? `${data.done} acceptance(s) undone` : `Difference accepted on ${data.done} AWB(s)`);
+      setSel(new Set());
+      reload();
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+  };
+  const estimate = async () => {
+    setBusy(true);
+    try {
+      const { data } = await api.post("/shopify/courier-charges/estimate", params());
+      toast(
+        `Rate card charge set on ${data.set} of ${data.tried} AWB(s)` +
+          (data.noRateCard.length ? ` · no rate card for: ${data.noRateCard.join(", ")}` : "") +
+          (data.noWeight ? ` · ${data.noWeight} without weight` : "") +
+          (data.notListed ? ` · ${data.notListed} pincode(s) not in the zone list` : ""),
+        data.set ? "success" : "error",
+      );
+      reload();
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+    setBusy(false);
+  };
   const removeBill = async (billNo) => {
     if (!window.confirm(`Take bill ${billNo} out? Its AWBs go back to "not billed" (for that bill).`)) return;
     try {
@@ -130,6 +162,9 @@ export function CourierCharges() {
             <input ref={chargeFile} type="file" accept=".csv,.xls,.xlsx" style={{ display: "none" }} onChange={(e) => sendCharges(e.target.files[0])} />
             <button className="btn" disabled={busy} onClick={() => chargeFile.current?.click()} title="Excel / CSV with AWB and charge columns (and weight): sets the booking charge where none was stored">
               Upload booking charges
+            </button>
+            <button className="btn" disabled={busy} onClick={estimate} title="For AWBs with no booking charge: the charge from that courier's rate card (Store Settings → Couriers), using the billed or booked weight">
+              Charges from rate card
             </button>
             <button className="btn btn-primary" disabled={busy} onClick={() => setUpload({ billNo: "", billDate: today(), file: null })}>
               Upload courier bill
@@ -172,7 +207,10 @@ export function CourierCharges() {
             <strong>Bill {result.billNo}:</strong> {result.lines} line(s) read · <strong>{result.matched}</strong> matched{result.rto ? ` (${result.rto} RTO)` : ""}
             {result.alreadyImported ? ` · ${result.alreadyImported} already imported` : ""}
             {result.notFoundCount ? ` · ${result.notFoundCount} AWB(s) not in OrdexaGo (${money(result.notFoundAmount || 0)})` : ""}
-            {result.billTotal ? ` · bill total ${money(result.billTotal)}` : ""}{" "}
+            {result.billTotal ? ` · bill total ${money(result.billTotal)}` : ""}
+            {result.estimated ? ` · ${result.estimated} booking charge(s) worked out from the rate card` : ""}
+            {result.noRateCard?.length ? ` · no rate card for ${result.noRateCard.join(", ")}` : ""}
+            {result.statusCheck ? ` · checking delivery status of ${result.statusCheck} order(s) — refresh in a minute` : ""}{" "}
             {canEdit && (
               <button className="link-btn" onClick={() => removeBill(result.billNo)}>
                 Undo this bill
@@ -273,6 +311,21 @@ export function CourierCharges() {
         </p>
       )}
 
+      {canEdit && sel.size > 0 && (
+        <div className="bulk-bar" style={{ marginBottom: 8, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+          <strong>{sel.size} selected</strong>
+          <button className="btn btn-sm btn-primary" onClick={() => accept([...sel])}>
+            Accept bill difference
+          </button>
+          <button className="btn btn-sm" onClick={() => accept([...sel], true)}>
+            Undo accept
+          </button>
+          <button className="link-btn" onClick={() => setSel(new Set())}>
+            Clear
+          </button>
+        </div>
+      )}
+
       {!d ? (
         <Spinner />
       ) : !d.rows.length ? (
@@ -284,6 +337,16 @@ export function CourierCharges() {
           <table className="table">
             <thead>
               <tr>
+                {canEdit && (
+                  <th style={{ width: 34 }}>
+                    <input
+                      type="checkbox"
+                      checked={d.rows.length > 0 && d.rows.every((r) => sel.has(r.id))}
+                      onChange={(e) => setSel(e.target.checked ? new Set(d.rows.map((r) => r.id)) : new Set())}
+                      aria-label="Select all"
+                    />
+                  </th>
+                )}
                 <th>Order</th>
                 <th>Courier</th>
                 <th>AWB</th>
@@ -298,6 +361,21 @@ export function CourierCharges() {
             <tbody>
               {d.rows.map((r) => (
                 <tr key={r.id} style={{ background: r.twice ? "#fef2f2" : r.off ? "#fffbeb" : undefined }}>
+                  {canEdit && (
+                    <td>
+                      <input
+                        type="checkbox"
+                        checked={sel.has(r.id)}
+                        onChange={() =>
+                          setSel((x) => {
+                            const n = new Set(x);
+                            n.has(r.id) ? n.delete(r.id) : n.add(r.id);
+                            return n;
+                          })
+                        }
+                      />
+                    </td>
+                  )}
                   <td>
                     <strong>{r.name}</strong>
                     <div className="muted small">
@@ -323,6 +401,7 @@ export function CourierCharges() {
                     <div className="muted">
                       {r.weight !== null ? `${r.weight} kg` : ""}
                       {r.dims ? ` · ${r.dims} cm` : ""}
+                      {r.billedWeight && r.billedWeight !== r.weight ? <div style={{ color: "#b45309" }}>billed {r.billedWeight} kg</div> : null}
                     </div>
                   </td>
                   <td className="num">
@@ -353,6 +432,18 @@ export function CourierCharges() {
                   <td className="num">{r.billed !== null ? <strong>{money(r.billed)}</strong> : <span className="muted">not billed</span>}</td>
                   <td className="num" style={{ color: r.off ? (r.diff > 0 ? "#b91c1c" : "#15803d") : undefined, fontWeight: r.off ? 700 : undefined }}>
                     {r.diff !== null ? `${r.diff > 0 ? "+" : ""}${money(r.diff)}` : ""}
+                    {r.accepted && (
+                      <div className="small" style={{ color: "#15803d", fontWeight: 400 }} title={r.accepted.byName ? `by ${r.accepted.byName}` : ""}>
+                        accepted
+                      </div>
+                    )}
+                    {r.off && canEdit && (
+                      <div>
+                        <button className="link-btn small" onClick={() => accept([r.id])}>
+                          Accept
+                        </button>
+                      </div>
+                    )}
                   </td>
                   <td className="small">
                     {r.bills.map((b, i) => (

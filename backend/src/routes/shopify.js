@@ -1148,6 +1148,22 @@ router.post(
     }
   }),
 );
+router.post(
+  "/courier-charges/accept",
+  ah(async (req, res) => {
+    const d = validate(Joi.object({ ids: Joi.array().items(Joi.string().max(80)).min(1).max(3000).required(), undo: Joi.boolean().default(false) }), req.body);
+    res.send(await CC().acceptDifference(req.storeOrg, req.user, d.ids, d.undo));
+  }),
+);
+// Rate-card charges for the listed AWBs that have none (same filters as the list).
+router.post(
+  "/courier-charges/estimate",
+  ah(async (req, res) => {
+    const rep = await CC().report(req.storeOrg, { ...(req.body || {}), state: "no_charge" });
+    const out = await CC().estimateCharges(req.storeOrg, rep.rows.map((r) => r.id).slice(0, 3000));
+    res.send({ ...out, tried: Math.min(rep.rows.length, 3000) });
+  }),
+);
 router.delete(
   "/courier-charges/bill",
   ah(async (req, res) => {
