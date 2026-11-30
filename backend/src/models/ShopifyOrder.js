@@ -150,6 +150,7 @@ const shopifyOrderSchema = new mongoose.Schema(
       // The courier's own bill for this AWB (Store → Courier Charges): { lines: [{ billNo, billDate, amount, kind:
       // forward|rto|other, weight, file, at, byName, dup, dupOf }] } — dup = billed again for something already billed.
       bill: { type: mongoose.Schema.Types.Mixed },
+      chargeBasis: { type: mongoose.Schema.Types.Mixed }, // how an estimated charge was worked out: { weight, cw, zone, from }
       bookedAt: Date,
       trackStatus: String,
       shopifyEvent: String, // last tracking status sent to Shopify (IN_TRANSIT, DELIVERED…)

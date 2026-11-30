@@ -57,6 +57,7 @@ function rowOf(o, { sh, path }, accs, factor = 1, freightOnly = false) {
     dims: [sh.length, sh.breadth, sh.height].every((x) => x) ? `${sh.length}×${sh.breadth}×${sh.height}` : "",
     charge,
     chargeSource: sh.chargeSource || "",
+    chargeBasis: sh.chargeBasis || null,
     expected,
     billed: real.length ? billed : null,
     diff,
@@ -430,7 +431,7 @@ async function itemsWeight(org, lines) {
 // Charge from the courier's rate card for AWBs booked without one (outside OrdexaGo, or before rate cards):
 // the courier account is found by name (DTDC → an account named / of carrier DTDC with a rate card), the weight
 // from the courier's bill when it has one, else the booking weight.
-async function estimateCharges(org, ids) {
+async function estimateCharges(org, ids, { recalc = false } = {}) {
   const { computeRateCard, chargeableWeight, locatePincode, rateCardOn } = require("../couriers/rates");
   const CourierPincode = require("../../models/CourierPincode");
   const accounts = (await CourierAccount.find({ organization: org })).filter(rateCardOn);
@@ -444,7 +445,9 @@ async function estimateCharges(org, ids) {
     const o = await ShopifyOrder.findOne({ _id: orderId, organization: org });
     if (!o) continue;
     const sh = path === "shipment" ? o.shipment : o.extraShipments?.[Number(String(path).split(".")[1])];
-    if (!sh || (sh.charge !== undefined && sh.charge !== null)) continue;
+    // Only AWBs with no charge — or, recalculating, those whose charge was itself worked out from the rate card.
+    const estimated = /^rate card \(estimated\)/.test(sh?.chargeSource || "");
+    if (!sh || (sh.charge !== undefined && sh.charge !== null && !(recalc && estimated))) continue;
     const acc = pick(sh.courierName, sh.carrier);
     if (!acc) {
       out.noRateCard.add(sh.courierName || sh.carrier || "?");
@@ -452,6 +455,7 @@ async function estimateCharges(org, ids) {
     }
     const billW = (sh.bill?.lines || []).map((l) => l.weight).filter((w) => w > 0).pop();
     let weight = billW || sh.weight;
+    const from = billW ? "bill" : sh.weight ? "booking" : "products";
     let dims = {};
     if (!weight) {
       // From the products: their package type (packed weight and size), else the item's own weight.
@@ -484,7 +488,7 @@ async function estimateCharges(org, ids) {
       }
       sh.charge = round2(r.total);
       sh.chargeSource = "rate card (estimated)";
-      if (!sh.weight) sh.weight = weight;
+      sh.chargeBasis = { weight, cw, zone, from, account: acc.name };
       o.markModified(path === "shipment" ? "shipment" : "extraShipments");
       await o.save();
       out.set++;

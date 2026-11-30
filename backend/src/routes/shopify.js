@@ -1159,9 +1159,12 @@ router.post(
 router.post(
   "/courier-charges/estimate",
   ah(async (req, res) => {
-    const rep = await CC().report(req.storeOrg, { ...(req.body || {}), state: "no_charge" });
-    const out = await CC().estimateCharges(req.storeOrg, rep.rows.map((r) => r.id).slice(0, 3000));
-    res.send({ ...out, tried: Math.min(rep.rows.length, 3000) });
+    // No charge yet, plus (recalculating) charges that were themselves estimated from the rate card — after the
+    // rate card changed, or the bill's weights came in.
+    const rep = await CC().report(req.storeOrg, { ...(req.body || {}), state: "all" });
+    const rows = rep.rows.filter((r) => r.charge === null || /^rate card \(estimated\)/.test(r.chargeSource));
+    const out = await CC().estimateCharges(req.storeOrg, rows.map((r) => r.id).slice(0, 3000), { recalc: true });
+    res.send({ ...out, tried: Math.min(rows.length, 3000) });
   }),
 );
 router.delete(

@@ -146,7 +146,7 @@ export function CourierCharges() {
     try {
       const { data } = await api.post("/shopify/courier-charges/estimate", params());
       toast(
-        `Rate card charge set on ${data.set} of ${data.tried} AWB(s)` +
+        `Rate card charge worked out for ${data.set} of ${data.tried} AWB(s)` +
           (data.noRateCard.length ? ` · no rate card for: ${data.noRateCard.join(", ")}` : "") +
           (data.noWeight ? ` · ${data.noWeight} without weight` : "") +
           (data.notListed ? ` · ${data.notListed} pincode(s) not in the zone list` : ""),
@@ -186,7 +186,7 @@ export function CourierCharges() {
             <button className="btn" disabled={busy} onClick={() => chargeFile.current?.click()} title="Excel / CSV with AWB and charge columns (and weight): sets the booking charge where none was stored">
               Upload booking charges
             </button>
-            <button className="btn" disabled={busy} onClick={estimate} title="For AWBs with no booking charge: the charge from that courier's rate card (Store Settings → Couriers), using the billed or booked weight">
+            <button className="btn" disabled={busy} onClick={estimate} title="AWBs with no booking charge — and charges worked out earlier from the rate card — get the charge from that courier's rate card as it is now (Store Settings → Couriers), using the billed weight, else the booked or product weight">
               Charges from rate card
             </button>
             <button className="btn btn-primary" disabled={busy} onClick={() => setUpload({ billNo: "", billDate: today(), file: null })}>
@@ -450,6 +450,11 @@ export function CourierCharges() {
                           </button>
                         )}
                         {r.chargeSource && <div className="muted small">{r.chargeSource}</div>}
+                        {r.chargeBasis && (
+                          <div className="muted small" title={`${r.chargeBasis.account || ""}: weight from the ${r.chargeBasis.from}`}>
+                            {r.chargeBasis.cw ?? r.chargeBasis.weight} kg ({r.chargeBasis.from}) · zone {r.chargeBasis.zone}
+                          </div>
+                        )}
                       </>
                     )}
                   </td>
