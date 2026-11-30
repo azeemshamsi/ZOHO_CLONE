@@ -5,11 +5,11 @@
  */
 const { date: parseDate, snapRate, round2 } = require("./import/common");
 
-async function pdfText(buf) {
+async function pdfText(buf, { maxPages = 6 } = {}) {
   const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
   const doc = await pdfjs.getDocument({ data: new Uint8Array(buf), useSystemFonts: true, isEvalSupported: false, disableFontFace: true, verbosity: 0 }).promise;
   const lines = [];
-  for (let p = 1; p <= Math.min(doc.numPages, 6); p++) {
+  for (let p = 1; p <= Math.min(doc.numPages, maxPages); p++) {
     const page = await doc.getPage(p);
     const tc = await page.getTextContent();
     // Group text pieces into lines by their y position.

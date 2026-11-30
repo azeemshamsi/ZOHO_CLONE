@@ -24,10 +24,12 @@ function boxes(o) {
   return out;
 }
 
-function rowOf(o, { sh, path }, accs, factor = 1) {
+function rowOf(o, { sh, path }, accs, factor = 1, freightOnly = false) {
   const lines = (sh.bill?.lines || []).filter(Boolean);
   const real = lines.filter((l) => !l.dup);
-  const billed = round2(real.reduce((s, l) => s + (Number(l.amount) || 0), 0));
+  // Amount paid per AWB: with fuel surcharge and GST (gross) unless comparing freight only.
+  const amt = (l) => Number(freightOnly ? l.amount : l.gross ?? l.amount) || 0;
+  const billed = round2(real.reduce((s, l) => s + amt(l), 0));
   const rto = RTO_STATUS.has(o.status) || real.some((l) => l.kind === "rto");
   const charge = sh.charge === undefined || sh.charge === null ? null : Number(sh.charge);
   // factor 1.18 when booking charges are before GST and the courier bills with GST.
@@ -58,7 +60,7 @@ function rowOf(o, { sh, path }, accs, factor = 1) {
     diff,
     off,
     twice: lines.some((l) => l.dup),
-    bills: lines.map((l) => ({ billNo: l.billNo, billDate: l.billDate, amount: l.amount, kind: l.kind, weight: l.weight ?? null, dup: !!l.dup, dupOf: l.dupOf || "" })),
+    bills: lines.map((l) => ({ billNo: l.billNo, billDate: l.billDate, amount: amt(l), freight: l.amount, kind: l.kind, weight: l.weight ?? null, dup: !!l.dup, dupOf: l.dupOf || "" })),
   };
 }
 
@@ -77,7 +79,7 @@ async function report(org, q = {}) {
   const term = up(q.q).replace(/^#/, "");
   let rows = [];
   const factor = q.gst === "add" ? 1.18 : 1;
-  for (const o of list) for (const b of boxes(o)) rows.push(rowOf(o, b, accs, factor));
+  for (const o of list) for (const b of boxes(o)) rows.push(rowOf(o, b, accs, factor, q.billed === "freight"));
   rows = rows.filter((r) => {
     const t = new Date(r.bookedAt);
     return t >= from && t <= to;
@@ -214,6 +216,20 @@ function fromPdfLines(lines, known) {
   return out;
 }
 
+// A courier bill's AWB table: a line starting with a serial number, then the AWB (letters / digits, 8+ with a digit),
+// ending with the amount.
+function fromPdfTable(lines) {
+  const out = [];
+  for (const l of lines) {
+    const m = String(l).match(/^\s*\d{1,5}[.)]?\s+([A-Z0-9-]{8,20}R?)\s+(.*)$/i);
+    if (!m || !/\d/.test(m[1])) continue;
+    const money = (m[2].match(/\d[\d,]*\.\d{2}\b/g) || []).map(num).filter((x) => x !== null);
+    if (!money.length) continue;
+    out.push({ awb: up(m[1]).replace(/-/g, ""), amount: money[money.length - 1], weight: null, rtoHint: isRtoText(m[2]) });
+  }
+  return out;
+}
+
 async function importBill(org, user, { buffer, fileName, billNo, billDate }) {
   billNo = String(billNo || "").trim() || String(fileName || "").replace(/\.[a-z0-9]+$/i, "");
   const at = billDate ? new Date(`${billDate}T12:00:00+05:30`) : new Date();
@@ -221,12 +237,30 @@ async function importBill(org, user, { buffer, fileName, billNo, billDate }) {
   const isPdf = /\.pdf$/i.test(fileName || "") || buffer.slice(0, 4).toString() === "%PDF";
   if (isPdf) {
     const { pdfText } = require("../billparse");
-    const lines = await pdfText(buffer);
+    const lines = await pdfText(buffer, { maxPages: 300 }); // courier bills run to many pages
     // AWBs booked in the last 200 days
     const recent = await ShopifyOrder.find({ organization: org, orderDate: { $gte: new Date(Date.now() - 200 * DAY) } }, { "shipment.awb": 1, "extraShipments.awb": 1 }).lean();
     const known = new Set(recent.flatMap((o) => boxes(o).map((b) => up(b.sh.awb))));
     items = fromPdfLines(lines, known);
-    if (!items.length) throw new Error("No AWBs of yours found in this PDF — if it's a scan, ask the courier for the bill's Excel / CSV annexure");
+    // Also read the bill's AWB table on its own ("1  7D138941310  01-10-2026 … 783.47"), so AWBs that aren't in
+    // OrdexaGo are listed as not found instead of the whole bill failing.
+    const seen = new Set(items.map((i) => i.awb));
+    for (const it of fromPdfTable(lines)) if (!seen.has(it.awb)) (seen.add(it.awb), items.push(it));
+    if (!items.length) throw new Error("No AWB-wise lines found in this PDF — if it's a scan, ask the courier for the bill's Excel / CSV annexure");
+    // Lines are often freight only; fuel surcharge and GST come on the summary. Spread them proportionally so each
+    // AWB also has the amount actually paid (gross).
+    const grand = (() => {
+      for (const l of lines) {
+        const m = String(l).match(/\b(grand\s*total|net\s*amount|invoice\s*amount|total\s*amount\s*payable)\b[^0-9]*([\d,]+\.\d{2})/i);
+        if (m) return num(m[2]);
+      }
+      return null;
+    })();
+    const sumLines = items.reduce((t, x) => t + x.amount, 0);
+    if (grand && sumLines && grand > sumLines * 1.005 && grand < sumLines * 1.6) {
+      const f = grand / sumLines;
+      for (const it of items) it.gross = round2(it.amount * f);
+    }
   } else {
     items = fromTable(sheetRows(buffer));
     if (!items) throw new Error("No AWB column found — the file needs a column named AWB / Waybill / Docket / Tracking number, and an amount column");
@@ -242,6 +276,7 @@ async function importBill(org, user, { buffer, fileName, billNo, billDate }) {
     }
     if (!f) {
       res.notFound.push(it.awb);
+      res.notFoundAmount = round2((res.notFoundAmount || 0) + (it.gross ?? it.amount));
       continue;
     }
     const key = String(f.o._id);
@@ -255,7 +290,7 @@ async function importBill(org, user, { buffer, fileName, billNo, billDate }) {
       continue;
     }
     const prior = sh.bill.lines.find((l) => !l.dup && l.kind === kind && l.billNo !== billNo);
-    const line = { billNo, billDate: at, amount: round2(it.amount), kind, weight: it.weight ?? null, file: String(fileName || "").slice(0, 200), at: new Date(), byName: user?.name || "" };
+    const line = { billNo, billDate: at, amount: round2(it.amount), ...(it.gross ? { gross: it.gross } : {}), kind, weight: it.weight ?? null, file: String(fileName || "").slice(0, 200), at: new Date(), byName: user?.name || "" };
     if (prior) {
       line.dup = true;
       line.dupOf = prior.billNo;
@@ -277,7 +312,9 @@ async function importBill(org, user, { buffer, fileName, billNo, billDate }) {
       if (r.off) res.differences.push({ awb: r.awb, order: r.name, expected: r.expected, billed: r.billed, diff: r.diff });
     }
   }
+  res.notFoundCount = res.notFound.length;
   res.notFound = res.notFound.slice(0, 200);
+  res.billTotal = round2(items.reduce((t, x) => t + (x.gross ?? x.amount), 0));
   return res;
 }
 
@@ -347,4 +384,4 @@ function toExcel(rep) {
   return XLSX.write(wb, { type: "buffer", bookType: "xlsx" });
 }
 
-module.exports = { report, setCharge, importBill, removeBill, importCharges, toExcel, _fromTable: fromTable, _fromPdfLines: fromPdfLines };
+module.exports = { _fromPdfTable: fromPdfTable, report, setCharge, importBill, removeBill, importCharges, toExcel, _fromTable: fromTable, _fromPdfLines: fromPdfLines };

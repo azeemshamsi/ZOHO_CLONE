@@ -32,7 +32,7 @@ const STATES = [
 export function CourierCharges() {
   const { user } = useAuth();
   const canEdit = can(user, "store_shipping", "full");
-  const [f, setF] = useState({ from: daysAgo(30), to: today(), state: "all", account: "", courier: "", q: "", gst: "", bill: "" });
+  const [f, setF] = useState({ from: daysAgo(30), to: today(), state: "all", account: "", courier: "", q: "", gst: "", bill: "", billed: "" });
   const [d, setD] = useState(null);
   const [version, setVersion] = useState(0);
   const [upload, setUpload] = useState(null); // { billNo, billDate, file }
@@ -171,7 +171,8 @@ export function CourierCharges() {
           <div>
             <strong>Bill {result.billNo}:</strong> {result.lines} line(s) read · <strong>{result.matched}</strong> matched{result.rto ? ` (${result.rto} RTO)` : ""}
             {result.alreadyImported ? ` · ${result.alreadyImported} already imported` : ""}
-            {result.notFound.length ? ` · ${result.notFound.length} AWB(s) not found` : ""}{" "}
+            {result.notFoundCount ? ` · ${result.notFoundCount} AWB(s) not in OrdexaGo (${money(result.notFoundAmount || 0)})` : ""}
+            {result.billTotal ? ` · bill total ${money(result.billTotal)}` : ""}{" "}
             {canEdit && (
               <button className="link-btn" onClick={() => removeBill(result.billNo)}>
                 Undo this bill
@@ -194,7 +195,12 @@ export function CourierCharges() {
               ⚠ Different from booking: {result.differences.slice(0, 15).map((x) => `${x.order} ${x.awb}: expected ${money(x.expected)}, billed ${money(x.billed)}`).join(" · ")}
             </div>
           )}
-          {result.notFound.length > 0 && <div className="small muted" style={{ marginTop: 4 }}>Not found: {result.notFound.slice(0, 20).join(", ")}{result.notFound.length > 20 ? "…" : ""}</div>}
+          {result.notFound.length > 0 && (
+            <div className="small muted" style={{ marginTop: 4 }}>
+              Not booked through OrdexaGo (or booked in the other company): {result.notFound.slice(0, 20).join(", ")}
+              {result.notFoundCount > 20 ? ` … and ${result.notFoundCount - 20} more` : ""}
+            </div>
+          )}
         </div>
       )}
 
@@ -252,6 +258,10 @@ export function CourierCharges() {
             Clear bill
           </button>
         )}
+        <select value={f.billed} onChange={set("billed")} title="Courier bills often list freight per AWB and add fuel surcharge and GST on the summary">
+          <option value="">Billed: with fuel & GST (as paid)</option>
+          <option value="freight">Billed: freight only</option>
+        </select>
         <label className="small" style={{ display: "flex", gap: 4, alignItems: "center" }} title="Tick if booking charges are before GST and the courier's bill includes 18% GST">
           <input type="checkbox" checked={f.gst === "add"} onChange={set("gst")} /> Add 18% GST to booking charges
         </label>
