@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import api, { errMsg } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { can } from "../components/Layout";
@@ -33,12 +34,33 @@ const STATES = [
 export function CourierCharges() {
   const { user } = useAuth();
   const canEdit = can(user, "store_shipping", "full");
-  const [f, setF] = useState({ from: daysAgo(30), to: today(), state: "all", account: "", courier: "", q: "", gst: "", bill: "", billed: "" });
+  // Filters live in the page address, so going to an order and coming Back shows the same list.
+  const [sp, setSp] = useSearchParams();
+  const DEF = { from: daysAgo(30), to: today(), state: "all", account: "", courier: "", q: "", gst: "", bill: "", billed: "" };
+  const [f, setF] = useState(() => Object.fromEntries(Object.entries(DEF).map(([k, v]) => [k, sp.get(k) ?? v])));
+  useEffect(() => {
+    const p = Object.fromEntries(Object.entries(f).filter(([k, v]) => v !== "" && v !== DEF[k]));
+    setSp(p, { replace: true });
+  }, [JSON.stringify(f)]); // eslint-disable-line react-hooks/exhaustive-deps
   const [d, setD] = useState(null);
   const [version, setVersion] = useState(0);
   const [upload, setUpload] = useState(null); // { billNo, billDate, file }
   const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState(null);
+  // The last bill upload's summary stays until closed (also after going to an order and back).
+  const [result, setResultState] = useState(() => {
+    try {
+      return JSON.parse(sessionStorage.getItem("cc-last-bill") || "null");
+    } catch {
+      return null;
+    }
+  });
+  const setResult = (r) => {
+    setResultState(r);
+    try {
+      if (r) sessionStorage.setItem("cc-last-bill", JSON.stringify(r));
+      else sessionStorage.removeItem("cc-last-bill");
+    } catch {}
+  };
   const [edit, setEdit] = useState(null); // { awb, charge, weight }
   const [sel, setSel] = useState(new Set());
   const billFile = useRef();
@@ -79,6 +101,7 @@ export function CourierCharges() {
     try {
       const { data } = await api.post("/shopify/courier-charges/bill", { name: upload.file.name, data: await readB64(upload.file), billNo: upload.billNo, billDate: upload.billDate });
       setResult(data);
+      setF((x) => ({ ...x, bill: data.billNo, state: "all" })); // show this bill's AWBs straight away
       setUpload(null);
       reload();
     } catch (e) {
@@ -377,7 +400,9 @@ export function CourierCharges() {
                     </td>
                   )}
                   <td>
-                    <strong>{r.name}</strong>
+                    <a href={`/shopify-orders?tab=all&q=${encodeURIComponent(r.name)}`}>
+                      <strong>{r.name}</strong>
+                    </a>
                     <div className="muted small">
                       {fmt(r.bookedAt)} · {r.status.replace(/_/g, " ")}
                     </div>
