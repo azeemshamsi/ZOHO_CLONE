@@ -116,6 +116,12 @@ export function CourierCharges() {
   };
 
   const s = d?.summary;
+  if (!(user?.superadmin || user?.role === "admin"))
+    return (
+      <div className="card" style={{ padding: 24 }}>
+        <p style={{ margin: 0 }}>Courier Charges is for admins only.</p>
+      </div>
+    );
   return (
     <div>
       <PageHeader title="Courier Charges" subtitle="Charge at booking for every AWB, checked against the courier's bill.">

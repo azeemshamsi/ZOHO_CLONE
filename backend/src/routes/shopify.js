@@ -1113,6 +1113,8 @@ router.get(
 
 /* ---------------- courier charges: booking vs courier bill ---------------- */
 const CC = () => require("../utils/shopify/courierCharges");
+// Courier Charges is for admins only.
+router.use("/courier-charges", (req, res, next) => (req.user?.superadmin || req.user?.role === "admin" ? next() : res.status(403).send({ message: "Courier Charges is for admins only" })));
 router.get(
   "/courier-charges",
   ah(async (req, res) => res.send(await CC().report(req.storeOrg, req.query))),

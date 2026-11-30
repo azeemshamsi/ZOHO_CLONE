@@ -71,7 +71,7 @@ const NAV = [
       { to: "/returns-scan", label: "Scan Returns", mod: "store_returns" },
       { to: "/cod-pending", label: "COD Pending", mod: "store_cod" },
       { to: "/lost-shipments", label: "Lost Shipments", mod: ["store_shipping", "store_cod"] },
-      { to: "/courier-charges", label: "Courier Charges", mod: "store_shipping" },
+      { to: "/courier-charges", label: "Courier Charges", mod: "store_shipping", admin: true },
       { to: "/package-types", label: "Package Types", mod: ["store_shipping", "store_settings", "store_orders"] },
       { to: "/shipping-calculator", label: "Shipping Calculator", mod: ["store_shipping", "store_settings", "store_orders"] },
       { to: "/sellers", label: "Sellers", mod: "store_sellers" },
@@ -237,7 +237,7 @@ function Group({ group, onNavigate }) {
       </button>
       {open && (
         <div className="nav-children">
-          {group.children.filter((c) => !c.mod || can(user, c.mod)).map((c) => (
+          {group.children.filter((c) => (!c.mod || can(user, c.mod)) && (!c.admin || user?.superadmin || user?.role === "admin")).map((c) => (
             <NavLink key={c.to} to={c.to} className="nav-child" onClick={onNavigate}>
               {c.label}
               {c.soon && <Soon />}
