@@ -7,7 +7,8 @@ import { money } from "../lib/format";
 import { Modal, toast } from "./ui";
 
 // Inventory → Import stock: an export from another inventory app (SKU, Warehouse, Rack, Actual Inventory).
-// Rack rows → that rack; VIRTUAL / Unassigned rows → virtual stock. Preview first; nothing changes until Import.
+// Rack rows → that rack, the stock the books lack added as opening stock at a % (default 30%) of the selling
+// price; VIRTUAL / Unassigned rows → virtual stock. Preview first; nothing changes until Import.
 const readB64 = (file) =>
   new Promise((res, rej) => {
     const r = new FileReader();
@@ -29,12 +30,14 @@ export default function StockImport({ open, onClose, onDone }) {
   const [done, setDone] = useState(null);
   const [busy, setBusy] = useState(false);
   const [ok, setOk] = useState(false);
-  const run = async (f, real) => {
+  const [opt, setOpt] = useState({ percent: "30", date: new Date(Date.now() + 19800000).toISOString().slice(0, 10) });
+  const run = async (f, real, o = opt) => {
     setBusy(true);
     try {
-      const body = { name: f.name, data: await readB64(f) };
+      const body = { name: f.name, data: await readB64(f), percent: Number(o.percent) || 30, date: o.date };
       const { data } = await api.post(real ? "/stock/import" : "/stock/import/preview", body);
       if (real) {
+        setOk(false);
         setDone(data);
         toast("Stock imported");
         onDone?.();
@@ -58,8 +61,10 @@ export default function StockImport({ open, onClose, onDone }) {
         <div style={{ display: "grid", gap: 10 }}>
           <p className="small muted" style={{ margin: 0 }}>
             Excel with <strong>SKU</strong>, <strong>Warehouse</strong>, <strong>Rack</strong> and <strong>Actual Inventory</strong>. Stock on a rack goes to the same rack here (racks are created if missing).
-            Rows on rack <strong>VIRTUAL</strong> or <strong>Unassigned</strong> become the item's virtual stock. You'll see a preview first — nothing changes until you click Import.
+            Stock the books don't have yet is added as the item's <strong>opening stock</strong>, valued at a % of the selling price. Rows on rack <strong>VIRTUAL</strong> or{" "}
+            <strong>Unassigned</strong> become the item's virtual stock (not in the accounts). You'll see a preview first — nothing changes until you click Import.
           </p>
+          <Opts opt={opt} setOpt={setOpt} />
           <input
             type="file"
             accept=".xlsx,.xls,.csv"
@@ -76,12 +81,17 @@ export default function StockImport({ open, onClose, onDone }) {
         <div style={{ display: "grid", gap: 12 }} className="small">
           {done && (
             <div className="card" style={{ padding: 10, borderColor: "#15803d" }}>
-              <strong style={{ color: "#15803d" }}>Imported.</strong> Virtual stock set on {done.done.virtualSet} item(s) · {done.done.racksCreated} rack(s) created · {done.done.rackMoves} rack put-away(s).
-              {done.done.drafts.map((d) => (
-                <div key={d._id}>
-                  Draft adjustment <Link to={`/inventory-adjustments/${d._id}`}>{d.number}</Link> ({d.warehouseName}): {d.qty} units, {money(d.value)} — open it, check the cost, then save it as <em>Adjusted</em> to add the rack stock to the books.
-                </div>
-              ))}
+              <strong style={{ color: "#15803d" }}>Imported.</strong> Opening stock added on {done.done.openingSet} item(s), worth {money(done.done.openingValue)} · virtual stock set on {done.done.virtualSet} item(s) ·{" "}
+              {done.done.racksCreated} rack(s) created · {done.done.rackMoves} rack put-away(s).
+              {done.done.draftsRemoved?.length > 0 && <div>Draft adjustment(s) {done.done.draftsRemoved.join(", ")} from the earlier import were replaced by the opening stock.</div>}
+            </div>
+          )}
+          {!done && file && (
+            <div style={{ display: "flex", gap: 8, alignItems: "end", flexWrap: "wrap" }}>
+              <Opts opt={opt} setOpt={setOpt} />
+              <button className="btn btn-sm" disabled={busy} onClick={() => run(file, false)}>
+                {busy ? "Working…" : "Recalculate"}
+              </button>
             </div>
           )}
           <div>
@@ -113,7 +123,7 @@ export default function StockImport({ open, onClose, onDone }) {
                     <th className="num">On rack now</th>
                     <th className="num">After</th>
                     <th className="num">From stock not on a rack</th>
-                    <th className="num">New stock (draft adjustment)</th>
+                    <th className="num">New stock (opening)</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -135,10 +145,61 @@ export default function StockImport({ open, onClose, onDone }) {
             ) : (
               <div className="muted">Racks already match the file.</div>
             )}
-            {r.adjustments.length > 0 && !done && (
-              <div style={{ marginTop: 6 }}>
-                Stock that isn't in OrdexaGo's books yet goes on a <strong>draft</strong> inventory adjustment ({r.adjustments.map((a) => `${a.warehouseName}: ${a.qty} units, ${money(a.value)} at the items' purchase price`).join("; ")}). A draft changes nothing in the accounts — you check it and save it as Adjusted. Until then those racks show only the stock the books have.
-              </div>
+          </div>
+
+          <div className="card" style={{ padding: 10, borderColor: "#1d4ed8" }}>
+            <strong>Opening stock (accounts)</strong>: {r.opening.qty} unit(s) on {r.opening.rows.length} item(s), at {r.percent}% of the selling price.
+            <div style={{ fontSize: 15, margin: "6px 0" }}>
+              Your accounts will increase by <strong>{money(r.accounts.inventory)}</strong>: Inventory (asset) +{money(r.accounts.inventory)} and Opening Balance Equity +{money(r.accounts.openingEquity)}.
+            </div>
+            {r.opening.noPrice > 0 && <div style={{ color: "#b91c1c" }}>{r.opening.noPrice} item(s) have no selling price — valued at ₹0. Set their price first, or they go in at zero value.</div>}
+            {r.oldDrafts?.length > 0 && <div style={{ color: "#b45309" }}>The earlier import's draft adjustment(s) {r.oldDrafts.join(", ")} will be deleted and replaced by this opening stock.</div>}
+            {r.opening.rows.length > 0 && (
+              <>
+                <table className="table" style={{ marginTop: 6 }}>
+                  <thead>
+                    <tr>
+                      <th>SKU</th>
+                      <th>Warehouse</th>
+                      <th className="num">Qty added</th>
+                      <th className="num">Selling price</th>
+                      <th className="num">Cost ({r.percent}%)</th>
+                      <th className="num">Value</th>
+                      <th className="num">Opening after</th>
+                      <th>Date</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {r.opening.rows.map((o) => (
+                      <tr key={o.item}>
+                        <td>
+                          {o.sku}
+                          <div className="muted">{o.name}</div>
+                          {o.sold > 0 && <div style={{ color: "#b45309" }}>incl. {o.sold} already sold in OrdexaGo (stock was negative)</div>}
+                        </td>
+                        <td>{o.warehouseName}</td>
+                        <td className="num">{o.addQty}</td>
+                        <td className="num">
+                          {money(o.price)}
+                          <div className="muted">{o.priceFrom === "file" ? "from file" : "OrdexaGo price"}</div>
+                        </td>
+                        <td className="num">{money(o.cost)}</td>
+                        <td className="num">
+                          <strong>{money(o.value)}</strong>
+                        </td>
+                        <td className="num">
+                          {o.newOpening}
+                          {o.existing > 0 && <div className="muted">had {o.existing} @ {money(o.existingRate)}</div>}
+                        </td>
+                        <td>{o.date}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                <button className="link-btn small" onClick={() => saveXlsx("opening-stock.xlsx", [["SKU", "Item", "Warehouse", "Qty added", "Selling price", `Cost (${r.percent}%)`, "Value", "Opening qty after", "Opening rate after", "Date"], ...r.opening.rows.map((o) => [o.sku, o.name, o.warehouseName, o.addQty, o.price, o.cost, o.value, o.newOpening, o.newRate, o.date])])}>
+                  Download the list
+                </button>
+              </>
             )}
           </div>
 
@@ -190,5 +251,20 @@ export default function StockImport({ open, onClose, onDone }) {
         </div>
       )}
     </Modal>
+  );
+}
+
+function Opts({ opt, setOpt }) {
+  return (
+    <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }} className="small">
+      <label>
+        Cost = % of selling price
+        <input type="number" min="1" max="100" step="0.5" value={opt.percent} onChange={(e) => setOpt({ ...opt, percent: e.target.value })} style={{ display: "block", width: 90 }} />
+      </label>
+      <label>
+        Opening stock date
+        <input type="date" value={opt.date} onChange={(e) => setOpt({ ...opt, date: e.target.value })} style={{ display: "block" }} />
+      </label>
+    </div>
   );
 }

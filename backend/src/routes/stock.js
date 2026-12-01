@@ -127,14 +127,14 @@ router.put(
 );
 
 /* ---------------- import from another inventory app (racks + virtual stock) ---------------- */
-const importJoi = Joi.object({ name: Joi.string().max(200).required(), data: Joi.string().max(20000000).required() });
+const importJoi = Joi.object({ name: Joi.string().max(200).required(), data: Joi.string().max(20000000).required(), percent: Joi.number().greater(0).max(100).default(30), date: Joi.string().pattern(/^\d{4}-\d{2}-\d{2}$/).allow("") });
 const fileBuf = (d) => Buffer.from(String(d.data).replace(/^data:.*?;base64,/, ""), "base64");
 router.post(
   "/import/preview",
   ah(async (req, res) => {
     const d = validate(importJoi, req.body);
     try {
-      res.send(await require("../utils/stockImport").preview(req.org, fileBuf(d)));
+      res.send(await require("../utils/stockImport").preview(req.org, fileBuf(d), { percent: d.percent, date: d.date }));
     } catch (e) {
       throw new HttpError(400, e.message);
     }
@@ -147,11 +147,11 @@ router.post(
     const d = validate(importJoi, req.body);
     let out;
     try {
-      out = await require("../utils/stockImport").apply(req.org, req.user, fileBuf(d));
+      out = await require("../utils/stockImport").apply(req.org, req.user, fileBuf(d), { percent: d.percent, date: d.date });
     } catch (e) {
       throw new HttpError(400, e.message);
     }
-    await require("../utils/audit").log(req, "stock_import", { target: d.name, meta: { virtualSet: out.done.virtualSet, rackMoves: out.done.rackMoves, drafts: out.done.drafts.map((x) => x.number) } });
+    await require("../utils/audit").log(req, "stock_import", { target: d.name, meta: { virtualSet: out.done.virtualSet, rackMoves: out.done.rackMoves, openingItems: out.done.openingSet, openingValue: out.done.openingValue, percent: d.percent, date: d.date } });
     res.send(out);
   })
 );
