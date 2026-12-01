@@ -18,7 +18,11 @@ stub("models/Rack.js", { find: () => q([{ _id: "r1", code: "T11", warehouse: nul
 stub("models/RackMove.js", { find: () => q([{ item: "i1", to: "r1", qty: 1 }]), create: async (d) => created.moves.push(d) });
 stub("models/Warehouse.js", { find: () => q([{ _id: "w1", name: "Main", primary: true }]) });
 stub("models/InventoryAdjustment.js", { find: () => q([]), deleteOne: async () => created.adj.push("del") });
-stub("models/ShopifyStore.js", { findOne: () => q({ inventorySync: true }) });
+stub("models/ShopifyStore.js", { findOne: () => ({ lean: async () => ({ inventorySync: true }), then: (res) => res({ connected: true, organization: "org" }) }) });
+stub("utils/marketing/match.js", { storeOrgFor: async (o) => o });
+stub("utils/shopify/client.js", { gql: async () => ({ productVariants: { nodes: [{ id: "gid://shopify/ProductVariant/9", sku: "afr9", title: "Default Title", price: "999", product: { title: "Missing" }, inventoryItem: { id: "inv9" } }] } }) });
+const madeFromShopify = [];
+stub("utils/shopify/catalog.js", { itemFor: async (org, line) => (madeFromShopify.push(line.sku), { item: { _id: "i9" }, created: true }) });
 stub("models/Counter.js", { nextNumber: async () => "IA-99" });
 stub("utils/stockview.js", { stockView: async () => ({ rows: [{ _id: "i1", unassigned: [{ warehouse: "w1", qty: 1 }] }, { _id: "i2", unassigned: [{ warehouse: "w1", qty: -1 }] }] }) });
 const S = require("../src/utils/stockImport");
@@ -40,8 +44,11 @@ const file = () => {
 
 test("preview: unassigned + VIRTUAL → virtual stock, racks → rack stock, missing SKUs listed", async () => {
   const p = await S.preview("org", file());
-  assert.deepStrictEqual(p.missing.map((m) => [m.sku, m.qty]), [["AFR9", 7]]);
-  assert.deepStrictEqual(p.virtual.changes, [{ item: "i1", sku: "AFR1", name: "Chair", from: 5, to: 13 }]);
+  // AFR9 isn't in OrdexaGo but is on Shopify: it will be created, not skipped.
+  assert.deepStrictEqual(p.missing, []);
+  assert.deepStrictEqual(p.fromShopify.map((m) => [m.sku, m.qty]), [["afr9", 7]]);
+  assert.ok(p.virtual.changes.some((v) => v.item === "new:AFR9" && v.to === 7)); // counted in the preview
+  assert.deepStrictEqual(p.virtual.changes[0], { item: "i1", sku: "AFR1", name: "Chair", from: 5, to: 13 });
   const t11 = p.racks.moves.find((m) => m.rack === "T11");
   assert.deepStrictEqual([t11.now, t11.target, t11.move, t11.fromFree, t11.added], [1, 4, 3, 1, 2]);
   assert.deepStrictEqual(p.racks.create.map((r) => r.code), ["GATE"]);
@@ -61,6 +68,7 @@ test("apply: opening stock, rack put-away, virtual replaced", async () => {
   assert.strictEqual(created.items[1][1].openingStock, 4);
   assert.strictEqual(created.items[2][1].openingStock, 3);
   assert.strictEqual(r.done.openingValue, 1050);
+  assert.deepStrictEqual(madeFromShopify, ["afr9"]);
   assert.strictEqual(created.racks[0].code, "GATE");
   assert.strictEqual(r.done.rackMoves, 1); // GATE id only known after create in the real DB; T11 moved
 });

@@ -81,7 +81,7 @@ export default function StockImport({ open, onClose, onDone }) {
         <div style={{ display: "grid", gap: 12 }} className="small">
           {done && (
             <div className="card" style={{ padding: 10, borderColor: "#15803d" }}>
-              <strong style={{ color: "#15803d" }}>Imported.</strong> ZC set on {done.done.zakatSet} item(s) · opening stock added on {done.done.openingSet} item(s), worth {money(done.done.openingValue)} · virtual stock set on {done.done.virtualSet} item(s) ·{" "}
+              <strong style={{ color: "#15803d" }}>Imported.</strong> {done.done.itemsCreated ? `${done.done.itemsCreated} item(s) created from Shopify · ` : ""}ZC set on {done.done.zakatSet} item(s) · opening stock added on {done.done.openingSet} item(s), worth {money(done.done.openingValue)} · virtual stock set on {done.done.virtualSet} item(s) ·{" "}
               {done.done.racksCreated} rack(s) created · {done.done.rackMoves} rack put-away(s).
               {done.done.draftsRemoved?.length > 0 && <div>Draft adjustment(s) {done.done.draftsRemoved.join(", ")} from the earlier import were replaced by the opening stock.</div>}
             </div>
@@ -96,7 +96,13 @@ export default function StockImport({ open, onClose, onDone }) {
           )}
           <div>
             <strong>{r.rows}</strong> rows · <strong>{r.skus}</strong> SKUs · <strong>{r.matched}</strong> found in OrdexaGo ·{" "}
-            <strong style={{ color: r.missing.length ? "#b91c1c" : undefined }}>{r.missing.length}</strong> not in OrdexaGo
+            {r.fromShopify?.length > 0 && (
+              <>
+                <strong style={{ color: "#1d4ed8" }}>{r.fromShopify.length}</strong> to create from Shopify ·{" "}
+              </>
+            )}
+            <strong style={{ color: r.missing.length ? "#b91c1c" : undefined }}>{r.missing.length}</strong> neither in OrdexaGo nor on Shopify
+            {r.shopifyError && <div style={{ color: "#b45309" }}>{r.shopifyError}</div>}
             {r.warehouses.length > 0 && <div className="muted">Warehouses: {r.warehouses.map((w) => `${w.from} → ${w.to}`).join(" · ")}</div>}
           </div>
 
@@ -216,9 +222,20 @@ export default function StockImport({ open, onClose, onDone }) {
             )}
           </div>
 
+          {r.fromShopify?.length > 0 && (
+            <div className="card" style={{ padding: 10, borderColor: "#1d4ed8" }}>
+              <strong style={{ color: "#1d4ed8" }}>{r.fromShopify.length} SKUs are on Shopify but not in OrdexaGo</strong> ({r.fromShopify.reduce((s, m) => s + m.qty, 0)} units) — {done ? "created from Shopify and imported" : "Import creates them from their Shopify products (name, SKU, price, HSN, image) and imports their stock — already counted in the figures above."}
+              <div>
+                <button className="link-btn small" onClick={() => saveXlsx("skus-from-shopify.xlsx", [["SKU", "Name in file", "Shopify product", "Quantity", "Racks"], ...r.fromShopify.map((m) => [m.sku, m.name, m.shopifyTitle, m.qty, m.racks.join(", ")])])}>
+                  Download the list
+                </button>
+              </div>
+            </div>
+          )}
+
           {r.missing.length > 0 && (
             <div className="card" style={{ padding: 10, borderColor: "#b91c1c" }}>
-              <strong style={{ color: "#b91c1c" }}>{r.missing.length} SKUs are not in OrdexaGo</strong> ({r.missingQty} units) — skipped. Create the items you want, then import the same file again (what's already imported isn't repeated).
+              <strong style={{ color: "#b91c1c" }}>⚠ {r.missing.length} SKUs are neither in OrdexaGo nor on Shopify</strong> ({r.missingQty} units) — skipped. Check these SKUs; once the items exist, import the same file again (what's already imported isn't repeated).
               <div>
                 <button className="link-btn small" onClick={() => saveXlsx("skus-not-in-ordexago.xlsx", [["SKU", "Product name", "Quantity", "Racks"], ...r.missing.map((m) => [m.sku, m.name, m.qty, m.racks.join(", ")])])}>
                   Download the list

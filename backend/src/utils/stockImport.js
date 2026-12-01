@@ -57,6 +57,40 @@ function readRows(buffer) {
   return out;
 }
 
+// SKUs not in OrdexaGo: look them up on Shopify (the company's store, or the one it shares). → Map SKU → line.
+async function shopifyStoreOf(org) {
+  const { storeOrgFor } = require("./marketing/match");
+  const st = await ShopifyStore.findOne({ organization: await storeOrgFor(org) });
+  return st?.connected ? st : null;
+}
+async function findOnShopify(store, skus) {
+  const { gql } = require("./shopify/client");
+  const found = new Map();
+  const list = [...new Set(skus.map((x) => String(x).trim()).filter(Boolean))];
+  for (let i = 0; i < list.length; i += 40) {
+    const part = list.slice(i, i + 40);
+    const query = part.map((x) => `sku:"${x.replace(/["\\]/g, "")}"`).join(" OR ");
+    const d = await gql(store, `query($q: String) { productVariants(first: 250, query: $q) { nodes { id sku title price image { url } inventoryItem { id harmonizedSystemCode } product { title productType featuredImage { url } } } } }`, { q: query });
+    for (const v of d.productVariants?.nodes || []) {
+      const k = up(v.sku);
+      if (!k || found.has(k) || !part.some((x) => up(x) === k)) continue;
+      found.set(k, {
+        variantId: v.id,
+        inventoryItemId: v.inventoryItem?.id || "",
+        sku: (v.sku || "").trim(),
+        title: v.product?.title || v.title,
+        variantTitle: v.title && v.title !== "Default Title" ? v.title : "",
+        productType: v.product?.productType || "",
+        image: v.image?.url || v.product?.featuredImage?.url || "",
+        hsn: (v.inventoryItem?.harmonizedSystemCode || "").replace(/\D/g, ""),
+        unitPrice: Number(v.price) || 0,
+        shopifyTaxRate: null,
+      });
+    }
+  }
+  return found;
+}
+
 // Work out everything the import would do (no writes).
 async function plan(org, buffer, { percent = 30, date } = {}) {
   const pct = Number.isFinite(Number(percent)) && Number(percent) > 0 ? Number(percent) : 30;
@@ -75,6 +109,17 @@ async function plan(org, buffer, { percent = 30, date } = {}) {
   const rackWh = (r) => whKey(r.warehouse ? { _id: r.warehouse } : null);
   const rackFor = (wh, code) => racks.find((r) => r.code === code && rackWh(r) === whKey(wh));
 
+  // Not in OrdexaGo but on Shopify: the import creates them from Shopify (the preview treats them as new items with
+  // no stock yet). Neither: warned and skipped.
+  let onShopify = new Map();
+  let shopifyError = "";
+  const unknown = [...new Set(rows.map((r) => r.sku).filter((x) => !bySku.has(up(x))))];
+  const shop = unknown.length ? await shopifyStoreOf(org) : null;
+  if (shop) onShopify = await findOnShopify(shop, unknown).catch((e) => ((shopifyError = e.message), new Map()));
+  else if (unknown.length) shopifyError = "Shopify isn't connected — SKUs couldn't be checked there";
+  const isNew = (id) => String(id).startsWith("new:");
+  for (const [k, line] of onShopify)
+    bySku.set(k, { _id: `new:${k}`, name: [line.title, line.variantTitle].filter(Boolean).join(" - "), sku: line.sku, rate: line.unitPrice, trackInventory: shop.invoice?.trackInventory !== false, virtualStock: 0, zakatCost: 0, openingStock: 0, isNew: true, line });
   const missing = new Map(); // sku → { sku, name, qty, racks }
   const skipped = [];
   const virtual = new Map(); // item id → { item, qty }
@@ -117,7 +162,7 @@ async function plan(org, buffer, { percent = 30, date } = {}) {
   const virtualChanges = [...virtual.values()].map((v) => ({ item: String(v.item._id), sku: v.item.sku, name: v.item.name, from: v.item.virtualStock || 0, to: v.qty })).filter((v) => v.from !== v.to);
 
   // Racks: what's on each rack now (from the put-away record), what is free (in stock, not on a rack).
-  const ids = [...new Set([...onRack.values()].map((x) => String(x.item._id)))];
+  const ids = [...new Set([...onRack.values()].map((x) => String(x.item._id)))].filter((id) => !isNew(id));
   const moves = ids.length ? await RackMove.find({ organization: org, item: { $in: ids } }, { item: 1, from: 1, to: 1, qty: 1 }).lean() : [];
   const net = {};
   for (const m of moves) {
@@ -187,6 +232,10 @@ async function plan(org, buffer, { percent = 30, date } = {}) {
     openingRows.push({ ...o, wh: undefined, addQty: qty, value, newOpening: total, newRate: total ? Math.round(((oldValue + value) / total) * 10000) / 10000 : 0, date: o.existingDate ? ymd(o.existingDate) : openDate, warn: o.price ? "" : "No selling price — valued at 0" });
   }
   const store = await ShopifyStore.findOne({ organization: org }, { inventorySync: 1 }).lean();
+  const toCreate = [...onShopify.entries()].map(([k, line]) => {
+    const mine = rows.filter((x) => up(x.sku) === k);
+    return { sku: line.sku, name: mine[0]?.name || "", shopifyTitle: [line.title, line.variantTitle].filter(Boolean).join(" - "), qty: r2(mine.reduce((s, x) => s + Math.max(0, x.qty), 0)), racks: mine.filter((x) => x.qty > 0).map((x) => `${x.rack || "UNASSIGNED"}: ${x.qty}`), line };
+  });
   const openingValue = r2(openingRows.reduce((s, o) => s + o.value, 0));
   return {
     hash,
@@ -194,9 +243,11 @@ async function plan(org, buffer, { percent = 30, date } = {}) {
     date: openDate,
     rows: rows.length,
     skus: new Set(rows.map((r) => up(r.sku))).size,
-    matched: new Set(rows.filter((r) => bySku.has(up(r.sku))).map((r) => up(r.sku))).size,
     missing: [...missing.values()].sort((a, b) => b.qty - a.qty),
     missingQty: r2([...missing.values()].reduce((s, m) => s + m.qty, 0)),
+    fromShopify: toCreate.map(({ line, ...m }) => m).sort((a, b) => b.qty - a.qty),
+    matched: new Set(rows.filter((r) => bySku.has(up(r.sku)) && !bySku.get(up(r.sku)).isNew).map((r) => up(r.sku))).size,
+    shopifyError,
     skipped,
     virtual: { items: virtual.size, total: r2([...virtual.values()].reduce((s, v) => s + v.qty, 0)), changes: virtualChanges },
     racks: { create: [...newRacks.values()].map((r) => ({ code: r.code, warehouseName: r.warehouseName })), moves: rackMoves, total: r2([...onRack.values()].reduce((s, x) => s + x.qty, 0)) },
@@ -207,7 +258,7 @@ async function plan(org, buffer, { percent = 30, date } = {}) {
     oldDrafts: drafts.map((a) => a.number),
     warehouses: [...whMap.entries()].map(([from, to]) => ({ from, to })),
     shopifySync: !!store?.inventorySync,
-    _internal: { virtual, newRacks, rackMoves, openingRows, drafts, opening, rackWh, whKey },
+    _internal: { toCreate, shop, virtual, newRacks, rackMoves, openingRows, drafts, opening, rackWh, whKey },
   };
 }
 
@@ -217,7 +268,24 @@ async function preview(org, buffer, opts = {}) {
 }
 
 async function apply(org, user, buffer, opts = {}) {
-  const p = await plan(org, buffer, opts);
+  // First create the items that are on Shopify but not in OrdexaGo, then work everything out again with them.
+  const first = await plan(org, buffer, opts);
+  let created = 0;
+  if (first._internal.toCreate.length) {
+    const { itemFor } = require("./shopify/catalog");
+    for (const m of first._internal.toCreate) {
+      const { item, created: made } = await itemFor(org, m.line, first._internal.shop);
+      if (m.line.inventoryItemId && item.shopifyVariantId === m.line.variantId && !item.shopifyInventoryItemId) await Item.updateOne({ _id: item._id }, { shopifyInventoryItemId: m.line.inventoryItemId });
+      if (made) created++;
+    }
+  }
+  const p = first._internal.toCreate.length ? await plan(org, buffer, opts) : first;
+  // Anything still not created (shouldn't happen) is left alone.
+  const real = (id) => !String(id).startsWith("new:");
+  p.virtual.changes = p.virtual.changes.filter((v) => real(v.item));
+  p.zakat.changes = p.zakat.changes.filter((z) => real(z.item));
+  p._internal.openingRows = p._internal.openingRows.filter((o) => real(o.item));
+  p._internal.rackMoves = p._internal.rackMoves.filter((m) => real(m.item));
   const { virtual, newRacks, rackMoves, openingRows, drafts, opening, rackWh, whKey } = p._internal;
   // 1. Virtual stock (replaced with the file's total).
   for (const v of p.virtual.changes) await Item.updateOne({ _id: v.item, organization: org }, { virtualStock: v.to });
@@ -248,7 +316,7 @@ async function apply(org, user, buffer, opts = {}) {
     await RackMove.create({ organization: org, item: m.item, warehouse: m.warehouse?._id || null, from: m.move < 0 ? id : null, to: m.move > 0 ? id : null, qty: Math.abs(m.move), note: "Stock import", user: user?.name || "" });
     moved++;
   }
-  return { ...strip(p), done: { zakatSet: p.zakat.changes.length, virtualSet: p.virtual.changes.length, virtualItems: virtual.size, racksCreated: made.size, rackMoves: moved, openingSet, openingValue: p.opening.value, draftsRemoved: drafts.map((a) => a.number) } };
+  return { ...strip(p), done: { itemsCreated: created, zakatSet: p.zakat.changes.length, virtualSet: p.virtual.changes.length, virtualItems: virtual.size, racksCreated: made.size, rackMoves: moved, openingSet, openingValue: p.opening.value, draftsRemoved: drafts.map((a) => a.number) } };
 }
 
 module.exports = { preview, apply, _readRows: readRows };
