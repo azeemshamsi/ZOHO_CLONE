@@ -35,7 +35,6 @@ router.get(
         category: it.category || "",
         unit: it.unit || "",
         qty,
-        bookValue: round2(st.value || 0),
         zakatCost: it.zakatCost || 0,
         zakatValue: round2(Math.max(0, qty) * (it.zakatCost || 0)),
       });
@@ -48,11 +47,20 @@ router.get(
       rows,
       totals: {
         zakatValue: total,
-        bookValue: round2(rows.reduce((s, r) => s + (r.qty > 0 ? r.bookValue : 0), 0)),
         zakat: round2((total * rate) / 100),
         missing: rows.filter((r) => r.qty > 0 && !r.zakatCost).length,
       },
     });
+  })
+);
+
+// Hide / show the private section (per admin).
+router.put(
+  "/visibility",
+  ah(async (req, res) => {
+    const d = validate(Joi.object({ hidden: Joi.boolean().required() }), req.body);
+    await require("../models/User").updateOne({ _id: req.user._id }, { hideZakat: d.hidden });
+    res.send({ hidden: d.hidden });
   })
 );
 
@@ -99,7 +107,7 @@ router.get(
     const P = require("../utils/privateProfit");
     const rep = await P.report(req.org, req.query);
     res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
-    res.setHeader("Content-Disposition", `attachment; filename="private-profit-${rep.from}-to-${rep.to}.xlsx"`);
+    res.setHeader("Content-Disposition", `attachment; filename="pp-${rep.from}-to-${rep.to}.xlsx"`);
     res.send(P.toExcel(rep));
   })
 );

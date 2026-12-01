@@ -16,6 +16,7 @@ const userSchema = new mongoose.Schema(
     inviteExpires: { type: Date },
     verified: { type: Boolean, default: false },
     superadmin: { type: Boolean, default: false }, // OrdexaGo's own operator: manages subscribers and plans
+    hideZakat: { type: Boolean, default: false }, // admin chose to hide the private ZV / PP section from Settings
     // Lockout after repeated wrong passwords (utils/lockout.js)
     loginFailures: { count: { type: Number, default: 0 }, since: { type: Date } },
     lockedUntil: { type: Date },
@@ -57,6 +58,7 @@ userSchema.methods.toPublic = function (r) {
     permissions: r?.perms || require("../utils/roles").permsOf(this.role),
     superadmin: !!this.superadmin,
     twoFactor: !!this.totp?.enabled,
+    hideZakat: !!this.hideZakat,
   };
 };
 

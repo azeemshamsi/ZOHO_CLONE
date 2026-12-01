@@ -148,10 +148,10 @@ function toExcel(rep) {
   const XLSX = require("xlsx");
   const t = rep.totals;
   const sum = [
-    [`Private profit — ${rep.from} to ${rep.to} (not part of the accounts)`],
+    [`PP — ${rep.from} to ${rep.to} (not part of the accounts)`],
     [],
     ["Sales (" + (rep.options.withGst ? "incl. GST" : "excl. GST") + ")", t.revenue],
-    ["Zakat cost of goods sold", -t.zakat],
+    ["ZC of goods sold", -t.zakat],
     ["Courier charges" + (rep.options.estimate ? " (bills + booking charges not yet billed)" : " (courier bills)"), -t.courier],
     ["Profit on items", t.itemsProfit],
     ...(rep.options.addShipping ? [["Shipping charged to customers", t.shippingCollected]] : []),
@@ -162,12 +162,12 @@ function toExcel(rep) {
     ["Orders", t.orders],
     ["RTO / returned orders", t.returnedOrders],
     ["Units sold", t.sold],
-    ["Units sold with no zakat cost", t.noZakatUnits],
+    ["Units sold with no ZC", t.noZakatUnits],
   ];
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(sum), "Summary");
-  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([["Item", "SKU", "Orders", "Units sold", "Units returned / RTO", "Sales", "Zakat cost / unit", "Zakat cost", "Courier", "Profit", "Margin %"], ...rep.rows.map((r) => [r.name, r.sku, r.orders, r.units, r.returnedUnits, r.revenue, r.zakatCost, r.zakat, r.courier, r.profit, r.margin ?? ""])]), "By item");
-  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([["Month", "Orders", "Sales", "Zakat cost", "Courier", "Shipping charged", "Marketing", "Profit"], ...rep.months.map((m) => [m.month, m.orders, m.revenue, m.zakat, m.courier, rep.options.addShipping ? m.shipping : 0, m.marketing, m.profit])]), "By month");
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([["Item", "SKU", "Orders", "Units sold", "Units returned / RTO", "Sales", "ZC / unit", "ZC", "Courier", "Profit", "Margin %"], ...rep.rows.map((r) => [r.name, r.sku, r.orders, r.units, r.returnedUnits, r.revenue, r.zakatCost, r.zakat, r.courier, r.profit, r.margin ?? ""])]), "By item");
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([["Month", "Orders", "Sales", "ZC", "Courier", "Shipping charged", "Marketing", "Profit"], ...rep.months.map((m) => [m.month, m.orders, m.revenue, m.zakat, m.courier, rep.options.addShipping ? m.shipping : 0, m.marketing, m.profit])]), "By month");
   return XLSX.write(wb, { type: "buffer", bookType: "xlsx" });
 }
 

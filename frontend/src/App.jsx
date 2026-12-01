@@ -230,6 +230,7 @@ export default function App() {
           <Route path="users" element={<UsersPage />} />
           <Route path="security" element={<Security />} />
           <Route path="zakat" element={<Zakat />} />
+          <Route path="zv" element={<Zakat />} />
           <Route path="account" element={<Account />} />
           <Route path="superadmin" element={<Superadmin />} />
           <Route path="sellers" element={<Sellers />} />

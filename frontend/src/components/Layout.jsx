@@ -197,6 +197,7 @@ const PATH_MODULES = [
   ["/users", "settings"],
   ["/security", "settings"],
   ["/zakat", "settings"],
+  ["/zv", "settings"],
 ];
 // Pages outside the company role permissions (only for the OrdexaGo superadmin).
 const SUPER_PATHS = ["/superadmin"];

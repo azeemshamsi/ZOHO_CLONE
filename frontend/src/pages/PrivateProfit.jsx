@@ -51,7 +51,7 @@ export default function PrivateProfit() {
       const r = await api.get("/zakat/profit/export", { params: f, responseType: "blob" });
       const a = document.createElement("a");
       a.href = URL.createObjectURL(r.data);
-      a.download = `private-profit-${f.from}-to-${f.to}.xlsx`;
+      a.download = `pp-${f.from}-to-${f.to}.xlsx`;
       a.click();
     } catch (e) {
       toast(errMsg(e), "error");
@@ -62,7 +62,7 @@ export default function PrivateProfit() {
     <>
       <div className="card" style={{ marginBottom: 14 }}>
         <p className="muted small" style={{ marginTop: 0 }}>
-          Your own valuation of the business — private to admins. It is <strong>not</strong> part of the accounts, the Profit &amp; Loss or the Balance Sheet. Profit per item = Shopify sale price − zakat cost − courier
+          Your own valuation of the business — private to admins. It is <strong>not</strong> part of the accounts, the Profit &amp; Loss or the Balance Sheet. Profit per item = Shopify sale price − ZC − courier
           charges from the courier bills. Meta and Google spend come off the total only. Cancelled orders are left out; RTO / returned orders earn nothing but their courier charges count.
         </p>
         <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "end" }}>
@@ -100,7 +100,7 @@ export default function PrivateProfit() {
           <div className="card" style={{ display: "flex", gap: 24, flexWrap: "wrap", marginBottom: 14 }}>
             {[
               [`Sales (${d.options.withGst ? "incl." : "excl."} GST)`, t.revenue],
-              ["Zakat cost", -t.zakat],
+              ["ZC", -t.zakat],
               ["Courier", -t.courier],
               ["Profit on items", t.itemsProfit, true],
               ...(d.options.addShipping ? [["Shipping charged", t.shippingCollected]] : []),
@@ -126,7 +126,7 @@ export default function PrivateProfit() {
                 · {t.unbilled} shipment(s) without a courier bill yet ({money(t.unbilledEst)} at booking charge{d.options.estimate ? ", included" : ", not included"})
               </span>
             )}
-            {t.noZakatUnits > 0 && <span style={{ color: "#b91c1c" }}> · {t.noZakatUnits} unit(s) sold have no zakat cost (counted as 0 — profit is overstated)</span>}
+            {t.noZakatUnits > 0 && <span style={{ color: "#b91c1c" }}> · {t.noZakatUnits} unit(s) sold have no ZC (counted as 0 — profit is overstated)</span>}
           </div>
 
           <div style={{ display: "flex", gap: 6, marginBottom: 10 }}>
@@ -152,7 +152,7 @@ export default function PrivateProfit() {
                       <th className="num">Units sold</th>
                       <th className="num">RTO / returned</th>
                       <th className="num">Sales</th>
-                      <th className="num">Zakat cost</th>
+                      <th className="num">ZC</th>
                       <th className="num">Courier</th>
                       <th className="num">Profit</th>
                       <th className="num">Margin</th>
@@ -171,7 +171,7 @@ export default function PrivateProfit() {
                         <td className="num">
                           {money(r.zakat)}
                           <div className="small" style={{ color: r.missingZakat ? "#b91c1c" : undefined }}>
-                            {r.zakatCost ? `${money(r.zakatCost)} / unit` : r.units ? "no zakat cost" : ""}
+                            {r.zakatCost ? `${money(r.zakatCost)} / unit` : r.units ? "no ZC" : ""}
                           </div>
                         </td>
                         <td className="num">{money(r.courier)}</td>
@@ -196,7 +196,7 @@ export default function PrivateProfit() {
                     <th>Month</th>
                     <th className="num">Orders</th>
                     <th className="num">Sales</th>
-                    <th className="num">Zakat cost</th>
+                    <th className="num">ZC</th>
                     <th className="num">Courier</th>
                     {d.options.addShipping && <th className="num">Shipping charged</th>}
                     <th className="num">Marketing</th>

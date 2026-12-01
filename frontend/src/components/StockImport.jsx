@@ -81,7 +81,7 @@ export default function StockImport({ open, onClose, onDone }) {
         <div style={{ display: "grid", gap: 12 }} className="small">
           {done && (
             <div className="card" style={{ padding: 10, borderColor: "#15803d" }}>
-              <strong style={{ color: "#15803d" }}>Imported.</strong> Zakat cost set on {done.done.zakatSet} item(s) · opening stock added on {done.done.openingSet} item(s), worth {money(done.done.openingValue)} · virtual stock set on {done.done.virtualSet} item(s) ·{" "}
+              <strong style={{ color: "#15803d" }}>Imported.</strong> ZC set on {done.done.zakatSet} item(s) · opening stock added on {done.done.openingSet} item(s), worth {money(done.done.openingValue)} · virtual stock set on {done.done.virtualSet} item(s) ·{" "}
               {done.done.racksCreated} rack(s) created · {done.done.rackMoves} rack put-away(s).
               {done.done.draftsRemoved?.length > 0 && <div>Draft adjustment(s) {done.done.draftsRemoved.join(", ")} from the earlier import were replaced by the opening stock.</div>}
             </div>
@@ -149,10 +149,10 @@ export default function StockImport({ open, onClose, onDone }) {
 
           {!r.zakat.hidden && (
           <div className="card" style={{ padding: 10 }}>
-            <strong>Zakat cost</strong> (the file's Cost Price): {r.zakat.inFile} item(s) have one in the file; {r.zakat.changes.length} will be saved as the item's zakat cost (private: Settings → Zakat). It's used for your private profit and sent to Shopify as the cost per item — never in the accounts.
+            <strong>ZC</strong> (the file's Cost Price): {r.zakat.inFile} item(s) have one in the file; {r.zakat.changes.length} will be saved as the item's ZC (private: Settings → ZV). It's used for your private profit and sent to Shopify as the cost per item — never in the accounts.
             {r.zakat.changes.length > 0 && (
               <div>
-                <button className="link-btn small" onClick={() => saveXlsx("zakat-cost-changes.xlsx", [["SKU", "Item", "Zakat cost now", "After import"], ...r.zakat.changes.map((z) => [z.sku, z.name, z.from, z.to])])}>
+                <button className="link-btn small" onClick={() => saveXlsx("zc-changes.xlsx", [["SKU", "Item", "ZC now", "After import"], ...r.zakat.changes.map((z) => [z.sku, z.name, z.from, z.to])])}>
                   Download the list
                 </button>
               </div>

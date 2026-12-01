@@ -759,17 +759,41 @@ function DeleteCompany() {
 // The Stock Room tab (photo view of stock on hand) on or off for everyone in the company.
 // Zakat valuation: admins only, and only from here (no menu or dashboard entry).
 function ZakatLink() {
-  const { user } = useAuth();
+  const { user, refresh } = useAuth();
+  const [busy, setBusy] = useState(false);
   if (!(user?.superadmin || user?.role === "admin")) return null;
+  const toggle = async (hidden) => {
+    setBusy(true);
+    try {
+      await api.put("/zakat/visibility", { hidden });
+      await refresh();
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+    setBusy(false);
+  };
+  if (user.hideZakat)
+    return (
+      <div style={{ marginTop: 18, textAlign: "right" }}>
+        <button className="link-btn small muted" disabled={busy} onClick={() => toggle(false)} title="Show the hidden private section">
+          ···
+        </button>
+      </div>
+    );
   return (
     <div className="card" style={{ marginTop: 18, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
       <div>
-        <strong>Zakat valuation</strong>
-        <div className="muted small">Private (admins only): zakat cost per item, stock value and zakat, and your private profit (zakat cost, courier bills, Meta / Google spend). Nothing here touches the accounts.</div>
+        <strong>ZV / PP</strong>
+        <div className="muted small">Private (admins only): ZC per item, ZV, and PP (ZC, courier bills, Meta / Google spend). Nothing here touches the accounts.</div>
       </div>
-      <Link className="btn" to="/zakat">
-        Open
-      </Link>
+      <div style={{ display: "flex", gap: 8 }}>
+        <Link className="btn" to="/zv">
+          Open
+        </Link>
+        <button className="btn" disabled={busy} onClick={() => toggle(true)} title="Hide this section — show it again with ··· at the bottom of Settings">
+          Hide
+        </button>
+      </div>
     </div>
   );
 }
