@@ -88,4 +88,38 @@ router.post(
   })
 );
 
+/* ---------- Private profit (zakat cost, Shopify sale price, courier bills, Meta / Google spend) ---------- */
+router.get(
+  "/profit",
+  ah(async (req, res) => res.send(await require("../utils/privateProfit").report(req.org, req.query)))
+);
+router.get(
+  "/profit/export",
+  ah(async (req, res) => {
+    const P = require("../utils/privateProfit");
+    const rep = await P.report(req.org, req.query);
+    res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    res.setHeader("Content-Disposition", `attachment; filename="private-profit-${rep.from}-to-${rep.to}.xlsx"`);
+    res.send(P.toExcel(rep));
+  })
+);
+router.post(
+  "/marketing",
+  ah(async (req, res) => {
+    const d = validate(Joi.object({ date: Joi.string().pattern(/^\d{4}-\d{2}(-\d{2})?$/).required(), channel: Joi.string().valid("meta", "google").required(), amount: Joi.number().min(0).max(1e10).required(), note: Joi.string().allow("").max(200).default("") }), req.body);
+    const day = d.date.length === 7 ? `${d.date}-01` : d.date;
+    const PrivateSpend = require("../models/PrivateSpend");
+    const s = await PrivateSpend.create({ organization: req.org, date: new Date(`${day}T12:00:00+05:30`), channel: d.channel, amount: round2(d.amount), note: d.note, byName: req.user?.name || "" });
+    res.send(s);
+  })
+);
+router.delete(
+  "/marketing/:id",
+  ah(async (req, res) => {
+    const r = await require("../models/PrivateSpend").deleteOne({ _id: req.params.id, organization: req.org });
+    if (!r.deletedCount) throw new HttpError(404, "Not found");
+    res.send({ ok: true });
+  })
+);
+
 module.exports = router;

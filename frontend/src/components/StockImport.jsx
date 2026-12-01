@@ -147,8 +147,9 @@ export default function StockImport({ open, onClose, onDone }) {
             )}
           </div>
 
+          {!r.zakat.hidden && (
           <div className="card" style={{ padding: 10 }}>
-            <strong>Zakat cost</strong> (the file's Cost Price): {r.zakat.inFile} item(s) have one in the file; {r.zakat.changes.length} will be saved as the item's Zakat cost. It's used for profit and sent to Shopify as the cost per item — never in the accounts.
+            <strong>Zakat cost</strong> (the file's Cost Price): {r.zakat.inFile} item(s) have one in the file; {r.zakat.changes.length} will be saved as the item's zakat cost (private: Settings → Zakat). It's used for your private profit and sent to Shopify as the cost per item — never in the accounts.
             {r.zakat.changes.length > 0 && (
               <div>
                 <button className="link-btn small" onClick={() => saveXlsx("zakat-cost-changes.xlsx", [["SKU", "Item", "Zakat cost now", "After import"], ...r.zakat.changes.map((z) => [z.sku, z.name, z.from, z.to])])}>
@@ -157,6 +158,7 @@ export default function StockImport({ open, onClose, onDone }) {
               </div>
             )}
           </div>
+          )}
 
           <div className="card" style={{ padding: 10, borderColor: "#1d4ed8" }}>
             <strong>Opening stock (accounts)</strong>: {r.opening.qty} unit(s) on {r.opening.rows.length} item(s), at {r.percent}% of the selling price.

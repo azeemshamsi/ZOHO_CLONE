@@ -134,7 +134,10 @@ router.post(
   ah(async (req, res) => {
     const d = validate(importJoi, req.body);
     try {
-      res.send(await require("../utils/stockImport").preview(req.org, fileBuf(d), { percent: d.percent, date: d.date }));
+      const out = await require("../utils/stockImport").preview(req.org, fileBuf(d), { percent: d.percent, date: d.date });
+      // Zakat costs are private to admins.
+      if (!(req.user?.superadmin || req.user?.role === "admin")) out.zakat = { inFile: 0, changes: [], hidden: true };
+      res.send(out);
     } catch (e) {
       throw new HttpError(400, e.message);
     }

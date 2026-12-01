@@ -3,6 +3,7 @@ import api, { errMsg } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { money } from "../lib/format";
 import { PageHeader, Spinner, toast } from "../components/ui";
+import PrivateProfit from "./PrivateProfit";
 
 /**
  * Zakat valuation — private to admins. Each item's zakat cost (separate from the accounting cost, posts nothing)
@@ -63,6 +64,7 @@ export default function Zakat() {
   const [data, setData] = useState(null);
   const [q, setQ] = useState("");
   const [onlyStock, setOnlyStock] = useState(true);
+  const [tab, setTab] = useState(() => (new URLSearchParams(window.location.search).get("tab") === "profit" ? "profit" : "zakat"));
   const load = () => {
     setData(null);
     api
@@ -111,9 +113,30 @@ export default function Zakat() {
     a.click();
   };
   if (!admin) return <div className="card">Only admins can open this page.</div>;
+  const tabs = (
+    <div style={{ display: "flex", gap: 6, marginBottom: 12 }}>
+      {[
+        ["zakat", "Zakat valuation"],
+        ["profit", "Private profit"],
+      ].map(([k, l]) => (
+        <button key={k} className={`btn${tab === k ? " btn-primary" : ""}`} onClick={() => setTab(k)}>
+          {l}
+        </button>
+      ))}
+    </div>
+  );
+  if (tab === "profit")
+    return (
+      <>
+        <PageHeader title="Private profit" />
+        {tabs}
+        <PrivateProfit />
+      </>
+    );
   return (
     <>
       <PageHeader title="Zakat valuation" />
+      {tabs}
       <div className="card" style={{ marginBottom: 14 }}>
         <p className="muted small" style={{ marginTop: 0 }}>
           Private to admins. The <strong>zakat cost</strong> of each item is kept apart from its accounting cost: it posts

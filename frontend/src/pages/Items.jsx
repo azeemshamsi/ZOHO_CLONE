@@ -219,11 +219,11 @@ export function ItemForm() {
   useEffect(() => {
     if (id) {
       api.get(`/items/${id}`).then(({ data }) => {
-        const { type, name, sku, unit, hsnSac, rate, purchaseRate, zakatCost, taxRate, description, active, trackInventory, openingStock, openingStockRate, openingStockDate, reorderLevel } = data;
-        setForm({ type, name, sku, unit, hsnSac, rate, purchaseRate, zakatCost: zakatCost || "", taxRate, description, active, trackInventory: !!trackInventory, openingStock: openingStock || "", openingStockRate: openingStockRate || "", openingStockDate: openingStockDate ? openingStockDate.slice(0, 10) : "", reorderLevel: reorderLevel || "", openingWarehouse: data.openingWarehouse || "", packageType: data.packageType || "" });
+        const { type, name, sku, unit, hsnSac, rate, purchaseRate, taxRate, description, active, trackInventory, openingStock, openingStockRate, openingStockDate, reorderLevel } = data;
+        setForm({ type, name, sku, unit, hsnSac, rate, purchaseRate, taxRate, description, active, trackInventory: !!trackInventory, openingStock: openingStock || "", openingStockRate: openingStockRate || "", openingStockDate: openingStockDate ? openingStockDate.slice(0, 10) : "", reorderLevel: reorderLevel || "", openingWarehouse: data.openingWarehouse || "", packageType: data.packageType || "" });
       });
     } else {
-      setForm({ type: "goods", name: "", sku: "", unit: "pcs", hsnSac: "", rate: "", purchaseRate: "", zakatCost: "", taxRate: 18, description: "", active: true, trackInventory: true, openingStock: "", openingStockRate: "", openingStockDate: isoDate(), reorderLevel: "", packageType: "" });
+      setForm({ type: "goods", name: "", sku: "", unit: "pcs", hsnSac: "", rate: "", purchaseRate: "", taxRate: 18, description: "", active: true, trackInventory: true, openingStock: "", openingStockRate: "", openingStockDate: isoDate(), reorderLevel: "", packageType: "" });
     }
   }, [id]);
 
@@ -239,7 +239,6 @@ export function ItemForm() {
         ...form,
         rate: Number(form.rate || 0),
         purchaseRate: Number(form.purchaseRate || 0),
-        zakatCost: Number(form.zakatCost || 0),
         taxRate: Number(form.taxRate),
         openingStock: Number(form.openingStock || 0),
         openingWarehouse: form.openingWarehouse || null,
@@ -327,13 +326,10 @@ export function ItemForm() {
             <Field label="Selling Price (₹)" required hint="Excluding GST">
               <input type="number" step="0.01" min="0" required value={form.rate} onChange={set("rate")} />
             </Field>
-            <Field label="Cost Price (₹)" hint="Accounting">
+            <Field label="Cost Price (₹)">
               <input type="number" step="0.01" min="0" value={form.purchaseRate} onChange={set("purchaseRate")} />
             </Field>
           </div>
-          <Field label="Zakat Cost (₹)" hint="Real cost per unit: used for profit and sent to Shopify as the cost per item. Not used in the accounts.">
-            <input type="number" step="0.01" min="0" value={form.zakatCost} onChange={set("zakatCost")} style={{ maxWidth: 200 }} />
-          </Field>
           <Field label="Description" hint="Shown on invoices under the item name">
             <textarea rows={3} value={form.description} onChange={set("description")} />
           </Field>
@@ -442,7 +438,6 @@ export function ItemDetail() {
         <div className="stats-row">
           {stat("Selling Price", money(item.rate))}
           {stat("Cost Price", money(item.purchaseRate))}
-          {item.zakatCost > 0 && stat("Zakat Cost", money(item.zakatCost))}
           {stat("GST", `${item.taxRate}%`)}
           {item.trackInventory && (
             <>

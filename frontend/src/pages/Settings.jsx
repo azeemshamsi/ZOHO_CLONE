@@ -765,7 +765,7 @@ function ZakatLink() {
     <div className="card" style={{ marginTop: 18, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
       <div>
         <strong>Zakat valuation</strong>
-        <div className="muted small">Private (admins only): zakat cost per item, stock value and zakat. Nothing here touches the accounts.</div>
+        <div className="muted small">Private (admins only): zakat cost per item, stock value and zakat, and your private profit (zakat cost, courier bills, Meta / Google spend). Nothing here touches the accounts.</div>
       </div>
       <Link className="btn" to="/zakat">
         Open
