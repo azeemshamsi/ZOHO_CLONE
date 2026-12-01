@@ -63,29 +63,47 @@ async function shopifyStoreOf(org) {
   const st = await ShopifyStore.findOne({ organization: await storeOrgFor(org) });
   return st?.connected ? st : null;
 }
+// "SHOPIFY-42959535407260": the old app's SKU for a Shopify variant with no SKU of its own (the variant id).
+const variantOfSku = (sku) => {
+  const m = /^SHOPIFY-(\d{6,})$/i.exec(String(sku || "").trim());
+  return m ? `gid://shopify/ProductVariant/${m[1]}` : "";
+};
+const lineOf = (v) => ({
+  variantId: v.id,
+  inventoryItemId: v.inventoryItem?.id || "",
+  sku: (v.sku || "").trim(),
+  title: v.product?.title || v.title,
+  variantTitle: v.title && v.title !== "Default Title" ? v.title : "",
+  productType: v.product?.productType || "",
+  image: v.image?.url || v.product?.featuredImage?.url || "",
+  hsn: (v.inventoryItem?.harmonizedSystemCode || "").replace(/\D/g, ""),
+  unitPrice: Number(v.price) || 0,
+  shopifyTaxRate: null,
+});
+const VFIELDS = "id sku title price image { url } inventoryItem { id harmonizedSystemCode } product { title productType featuredImage { url } }";
 async function findOnShopify(store, skus) {
   const { gql } = require("./shopify/client");
   const found = new Map();
-  const list = [...new Set(skus.map((x) => String(x).trim()).filter(Boolean))];
+  // By variant id for "SHOPIFY-<id>" SKUs.
+  const byId = [...new Set(skus.filter(variantOfSku))];
+  for (let i = 0; i < byId.length; i += 100) {
+    const part = byId.slice(i, i + 100);
+    const d = await gql(store, `query($ids: [ID!]!) { nodes(ids: $ids) { ... on ProductVariant { ${VFIELDS} } } }`, { ids: part.map(variantOfSku) });
+    for (const v of d.nodes || []) {
+      if (!v?.id) continue;
+      const sku = part.find((x) => variantOfSku(x) === v.id);
+      if (sku) found.set(up(sku), lineOf(v));
+    }
+  }
+  const list = [...new Set(skus.filter((x) => !variantOfSku(x)).map((x) => String(x).trim()).filter(Boolean))];
   for (let i = 0; i < list.length; i += 40) {
     const part = list.slice(i, i + 40);
     const query = part.map((x) => `sku:"${x.replace(/["\\]/g, "")}"`).join(" OR ");
-    const d = await gql(store, `query($q: String) { productVariants(first: 250, query: $q) { nodes { id sku title price image { url } inventoryItem { id harmonizedSystemCode } product { title productType featuredImage { url } } } } }`, { q: query });
+    const d = await gql(store, `query($q: String) { productVariants(first: 250, query: $q) { nodes { ${VFIELDS} } } }`, { q: query });
     for (const v of d.productVariants?.nodes || []) {
       const k = up(v.sku);
       if (!k || found.has(k) || !part.some((x) => up(x) === k)) continue;
-      found.set(k, {
-        variantId: v.id,
-        inventoryItemId: v.inventoryItem?.id || "",
-        sku: (v.sku || "").trim(),
-        title: v.product?.title || v.title,
-        variantTitle: v.title && v.title !== "Default Title" ? v.title : "",
-        productType: v.product?.productType || "",
-        image: v.image?.url || v.product?.featuredImage?.url || "",
-        hsn: (v.inventoryItem?.harmonizedSystemCode || "").replace(/\D/g, ""),
-        unitPrice: Number(v.price) || 0,
-        shopifyTaxRate: null,
-      });
+      found.set(k, lineOf(v));
     }
   }
   return found;
@@ -97,10 +115,20 @@ async function plan(org, buffer, { percent = 30, date } = {}) {
   const openDate = /^\d{4}-\d{2}-\d{2}$/.test(date || "") ? date : new Date(Date.now() + 19800000).toISOString().slice(0, 10);
   const rows = readRows(buffer);
   const hash = crypto.createHash("sha1").update(buffer).digest("hex").slice(0, 16);
-  const items = await Item.find({ organization: org }, { name: 1, sku: 1, rate: 1, zakatCost: 1, trackInventory: 1, virtualStock: 1, purchaseRate: 1, shopifySync: 1, openingStock: 1, openingStockRate: 1, openingStockDate: 1, openingWarehouse: 1, "shopifyLinks.sku": 1 }).lean();
+  const items = await Item.find({ organization: org }, { name: 1, sku: 1, rate: 1, zakatCost: 1, trackInventory: 1, virtualStock: 1, purchaseRate: 1, shopifySync: 1, openingStock: 1, openingStockRate: 1, openingStockDate: 1, openingWarehouse: 1, shopifyVariantId: 1, seller: 1, "shopifyLinks.sku": 1, "shopifyLinks.variantId": 1 }).lean();
   const bySku = new Map();
   for (const it of items) if (it.sku) bySku.set(up(it.sku), it);
   for (const it of items) for (const l of it.shopifyLinks || []) if (l.sku && !bySku.has(up(l.sku))) bySku.set(up(l.sku), it);
+  // "SHOPIFY-<variant id>" SKUs: the item linked to that Shopify variant.
+  const byVariant = new Map();
+  for (const it of items) {
+    if (it.shopifyVariantId) byVariant.set(it.shopifyVariantId, it);
+    for (const l of it.shopifyLinks || []) if (l.variantId && !byVariant.has(l.variantId)) byVariant.set(l.variantId, it);
+  }
+  for (const r of rows) {
+    const v = variantOfSku(r.sku);
+    if (v && !bySku.has(up(r.sku)) && byVariant.has(v)) bySku.set(up(r.sku), byVariant.get(v));
+  }
   const warehouses = await Warehouse.find({ organization: org }).lean();
   const primary = warehouses.find((w) => w.primary);
   const whOf = (name) => warehouses.find((w) => up(w.name) === up(name)) || null; // null = primary
@@ -122,6 +150,8 @@ async function plan(org, buffer, { percent = 30, date } = {}) {
     bySku.set(k, { _id: `new:${k}`, name: [line.title, line.variantTitle].filter(Boolean).join(" - "), sku: line.sku, rate: line.unitPrice, trackInventory: shop.invoice?.trackInventory !== false, virtualStock: 0, zakatCost: 0, openingStock: 0, isNew: true, line });
   const missing = new Map(); // sku → { sku, name, qty, racks }
   const skipped = [];
+  const negatives = [];
+  const trackOn = new Map(); // items whose inventory tracking the import turns on (they have stock on racks)
   const virtual = new Map(); // item id → { item, qty }
   const onRack = new Map(); // `${item}|${whKey}|${code}` → { item, wh, code, qty }
   const whMap = new Map();
@@ -137,7 +167,11 @@ async function plan(org, buffer, { percent = 30, date } = {}) {
       continue;
     }
     if (r.qty < 0) {
-      skipped.push({ sku: r.sku, name: it.name, rack: r.rack, qty: r.qty, reason: "Negative quantity — not imported" });
+      // Negative in the old app: 10 units of virtual stock instead.
+      const v = virtual.get(String(it._id)) || { item: it, qty: 0 };
+      v.qty = r2(v.qty + 10);
+      virtual.set(String(it._id), v);
+      negatives.push({ sku: r.sku, name: it.name, rack: r.rack, qty: r.qty });
       continue;
     }
     if (VIRTUAL.has(r.rack)) {
@@ -146,9 +180,14 @@ async function plan(org, buffer, { percent = 30, date } = {}) {
       virtual.set(String(it._id), v);
       continue;
     }
-    if (!it.trackInventory) {
-      if (r.qty > 0) skipped.push({ sku: r.sku, name: it.name, rack: r.rack, qty: r.qty, reason: "Inventory tracking is off for this item — turn it on, then import again" });
+    if (it.seller) {
+      if (r.qty > 0) skipped.push({ sku: r.sku, name: it.name, rack: r.rack, qty: r.qty, reason: "A marketplace seller's product — not our stock" });
       continue;
+    }
+    if (!it.trackInventory) {
+      if (!(r.qty > 0)) continue;
+      // Stock on a rack needs inventory tracking: the import turns it on for this item.
+      trackOn.set(String(it._id), { item: String(it._id), sku: it.sku || r.sku, name: it.name });
     }
     const wh = whOf(r.warehouse);
     whMap.set(r.warehouse || "(none)", wh ? wh.name : primary?.name || "Primary");
@@ -249,6 +288,8 @@ async function plan(org, buffer, { percent = 30, date } = {}) {
     matched: new Set(rows.filter((r) => bySku.has(up(r.sku)) && !bySku.get(up(r.sku)).isNew).map((r) => up(r.sku))).size,
     shopifyError,
     skipped,
+    negatives,
+    trackOn: [...trackOn.values()],
     virtual: { items: virtual.size, total: r2([...virtual.values()].reduce((s, v) => s + v.qty, 0)), changes: virtualChanges },
     racks: { create: [...newRacks.values()].map((r) => ({ code: r.code, warehouseName: r.warehouseName })), moves: rackMoves, total: r2([...onRack.values()].reduce((s, x) => s + x.qty, 0)) },
     zakat: { changes: [...zakat.values()].filter((z) => (Number(z.item.zakatCost) || 0) !== z.cost).map((z) => ({ item: String(z.item._id), sku: z.item.sku, name: z.item.name, from: Number(z.item.zakatCost) || 0, to: z.cost })), inFile: zakat.size },
@@ -258,7 +299,7 @@ async function plan(org, buffer, { percent = 30, date } = {}) {
     oldDrafts: drafts.map((a) => a.number),
     warehouses: [...whMap.entries()].map(([from, to]) => ({ from, to })),
     shopifySync: !!store?.inventorySync,
-    _internal: { toCreate, shop, virtual, newRacks, rackMoves, openingRows, drafts, opening, rackWh, whKey },
+    _internal: { trackOn, toCreate, shop, virtual, newRacks, rackMoves, openingRows, drafts, opening, rackWh, whKey },
   };
 }
 
@@ -279,7 +320,10 @@ async function apply(org, user, buffer, opts = {}) {
       if (made) created++;
     }
   }
-  const p = first._internal.toCreate.length ? await plan(org, buffer, opts) : first;
+  // Inventory tracking on for items with stock on racks (needed to hold stock).
+  const turnOn = [...first._internal.trackOn.keys()].filter((id) => !id.startsWith("new:"));
+  if (turnOn.length) await Item.updateMany({ _id: { $in: turnOn }, organization: org }, { $set: { trackInventory: true } });
+  const p = first._internal.toCreate.length || turnOn.length ? await plan(org, buffer, opts) : first;
   // Anything still not created (shouldn't happen) is left alone.
   const real = (id) => !String(id).startsWith("new:");
   p.virtual.changes = p.virtual.changes.filter((v) => real(v.item));
@@ -316,7 +360,7 @@ async function apply(org, user, buffer, opts = {}) {
     await RackMove.create({ organization: org, item: m.item, warehouse: m.warehouse?._id || null, from: m.move < 0 ? id : null, to: m.move > 0 ? id : null, qty: Math.abs(m.move), note: "Stock import", user: user?.name || "" });
     moved++;
   }
-  return { ...strip(p), done: { itemsCreated: created, zakatSet: p.zakat.changes.length, virtualSet: p.virtual.changes.length, virtualItems: virtual.size, racksCreated: made.size, rackMoves: moved, openingSet, openingValue: p.opening.value, draftsRemoved: drafts.map((a) => a.number) } };
+  return { ...strip(p), done: { trackingOn: turnOn.length, itemsCreated: created, zakatSet: p.zakat.changes.length, virtualSet: p.virtual.changes.length, virtualItems: virtual.size, racksCreated: made.size, rackMoves: moved, openingSet, openingValue: p.opening.value, draftsRemoved: drafts.map((a) => a.number) } };
 }
 
 module.exports = { preview, apply, _readRows: readRows };

@@ -81,7 +81,7 @@ export default function StockImport({ open, onClose, onDone }) {
         <div style={{ display: "grid", gap: 12 }} className="small">
           {done && (
             <div className="card" style={{ padding: 10, borderColor: "#15803d" }}>
-              <strong style={{ color: "#15803d" }}>Imported.</strong> {done.done.itemsCreated ? `${done.done.itemsCreated} item(s) created from Shopify · ` : ""}ZC set on {done.done.zakatSet} item(s) · opening stock added on {done.done.openingSet} item(s), worth {money(done.done.openingValue)} · virtual stock set on {done.done.virtualSet} item(s) ·{" "}
+              <strong style={{ color: "#15803d" }}>Imported.</strong> {done.done.trackingOn ? `Tracking turned on for ${done.done.trackingOn} item(s) · ` : ""}{done.done.itemsCreated ? `${done.done.itemsCreated} item(s) created from Shopify · ` : ""}ZC set on {done.done.zakatSet} item(s) · opening stock added on {done.done.openingSet} item(s), worth {money(done.done.openingValue)} · virtual stock set on {done.done.virtualSet} item(s) ·{" "}
               {done.done.racksCreated} rack(s) created · {done.done.rackMoves} rack put-away(s).
               {done.done.draftsRemoved?.length > 0 && <div>Draft adjustment(s) {done.done.draftsRemoved.join(", ")} from the earlier import were replaced by the opening stock.</div>}
             </div>
@@ -245,6 +245,18 @@ export default function StockImport({ open, onClose, onDone }) {
                 {r.missing.slice(0, 30).map((m) => `${m.sku} (${m.qty})`).join(", ")}
                 {r.missing.length > 30 ? "…" : ""}
               </div>
+            </div>
+          )}
+
+          {r.trackOn?.length > 0 && (
+            <div className="card" style={{ padding: 10 }}>
+              <strong>Inventory tracking will be turned on</strong> for {r.trackOn.length} item(s) that have stock on racks ({r.trackOn.map((t) => t.sku).join(", ")}). From then on, their invoices take stock out and post their cost.
+            </div>
+          )}
+
+          {r.negatives?.length > 0 && (
+            <div className="card" style={{ padding: 10 }}>
+              <strong>{r.negatives.length} row(s) with negative stock</strong> → 10 units of virtual stock each ({r.negatives.map((n) => `${n.sku}: ${n.qty}`).join(", ")}).
             </div>
           )}
 

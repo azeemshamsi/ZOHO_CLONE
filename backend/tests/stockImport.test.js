@@ -13,7 +13,7 @@ const items = [
   { _id: "i2", name: "Table", sku: "AFR2", trackInventory: true, virtualStock: 0, purchaseRate: 0, rate: 500 },
 ];
 const created = { racks: [], moves: [], adj: [], items: [] };
-stub("models/Item.js", { find: () => q(items), updateOne: async (f, u) => created.items.push([f._id, u]) });
+stub("models/Item.js", { find: () => q(items), updateOne: async (f, u) => created.items.push([f._id, u]), updateMany: async () => ({}) });
 stub("models/Rack.js", { find: () => q([{ _id: "r1", code: "T11", warehouse: null }]), create: async (d) => (created.racks.push(d), { _id: "new" }) });
 stub("models/RackMove.js", { find: () => q([{ item: "i1", to: "r1", qty: 1 }]), create: async (d) => created.moves.push(d) });
 stub("models/Warehouse.js", { find: () => q([{ _id: "w1", name: "Main", primary: true }]) });
@@ -58,17 +58,35 @@ test("preview: unassigned + VIRTUAL → virtual stock, racks → rack stock, mis
   assert.deepStrictEqual([chair.addQty, chair.cost, chair.value, chair.newOpening, chair.newRate], [2, 300, 600, 4, 200]);
   assert.deepStrictEqual([table.addQty, table.sold, table.cost, table.value, table.priceFrom], [3, 1, 150, 450, "item"]);
   assert.strictEqual(p.accounts.inventory, 1050);
-  assert.strictEqual(p.skipped.length, 1); // negative
+  assert.strictEqual(p.skipped.length, 0);
+  assert.strictEqual(p.negatives.length, 1); // negative → 10 virtual
+  assert.ok(p.virtual.changes.some((v) => v.item === "i2" && v.to === 10));
   assert.strictEqual(created.items.length + created.moves.length + created.adj.length, 0); // preview writes nothing
 });
 
 test("apply: opening stock, rack put-away, virtual replaced", async () => {
   const r = await S.apply("org", { name: "Admin" }, file(), { date: "2026-12-01" });
-  assert.deepStrictEqual(created.items[0], ["i1", { virtualStock: 13 }]);
-  assert.strictEqual(created.items[1][1].openingStock, 4);
-  assert.strictEqual(created.items[2][1].openingStock, 3);
+  const upd = (id, k) => created.items.find(([i, u]) => i === id && k in u)?.[1][k];
+  assert.strictEqual(upd("i1", "virtualStock"), 13);
+  assert.strictEqual(upd("i2", "virtualStock"), 10);
+  assert.strictEqual(upd("i1", "openingStock"), 4);
+  assert.strictEqual(upd("i2", "openingStock"), 3);
   assert.strictEqual(r.done.openingValue, 1050);
   assert.deepStrictEqual(madeFromShopify, ["afr9"]);
   assert.strictEqual(created.racks[0].code, "GATE");
   assert.strictEqual(r.done.rackMoves, 1); // GATE id only known after create in the real DB; T11 moved
+});
+
+test("tracking off: rack stock imported and tracking turned on; SHOPIFY-<variant id> SKUs match the linked item", async () => {
+  items.push({ _id: "i3", name: "Lamp", sku: "", shopifyVariantId: "gid://shopify/ProductVariant/42959535407260", trackInventory: false, virtualStock: 0, rate: 1000 });
+  const ws = XLSX.utils.aoa_to_sheet([
+    ["SKU", "Product Name", "Warehouse", "Rack", "Actual Inventory", "Cost Price", "Selling Price"],
+    ["SHOPIFY-42959535407260", "Lamp", "W", "1001", 1, 0, 1000],
+  ]);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, "Inventory");
+  const p = await S.preview("org", XLSX.write(wb, { type: "buffer", bookType: "xlsx" }));
+  assert.deepStrictEqual(p.missing, []);
+  assert.deepStrictEqual(p.trackOn.map((t) => t.item), ["i3"]);
+  assert.strictEqual(p.opening.rows[0].value, 300);
 });
