@@ -79,6 +79,7 @@ app.use("/api/inbox/conversations", express.json({ limit: "25mb" }));
 app.use("/api/import", express.json({ limit: "80mb" }));
 app.use("/api/shopify/new-order", express.json({ limit: "40mb" }));
 app.use("/api/shopify/cod/import", express.json({ limit: "30mb" }));
+app.use(["/api/stock/import", "/api/stock/import/preview"], express.json({ limit: "20mb" }));
 app.use(["/api/shopify/courier-charges/bill", "/api/shopify/courier-charges/charges-file"], express.json({ limit: "30mb" }));
 app.use(
   [

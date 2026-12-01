@@ -126,6 +126,36 @@ router.put(
   })
 );
 
+/* ---------------- import from another inventory app (racks + virtual stock) ---------------- */
+const importJoi = Joi.object({ name: Joi.string().max(200).required(), data: Joi.string().max(20000000).required() });
+const fileBuf = (d) => Buffer.from(String(d.data).replace(/^data:.*?;base64,/, ""), "base64");
+router.post(
+  "/import/preview",
+  ah(async (req, res) => {
+    const d = validate(importJoi, req.body);
+    try {
+      res.send(await require("../utils/stockImport").preview(req.org, fileBuf(d)));
+    } catch (e) {
+      throw new HttpError(400, e.message);
+    }
+  })
+);
+router.post(
+  "/import",
+  ah(async (req, res) => {
+    if (!(req.user?.superadmin || req.user?.role === "admin")) throw new HttpError(403, "Only an admin can import stock");
+    const d = validate(importJoi, req.body);
+    let out;
+    try {
+      out = await require("../utils/stockImport").apply(req.org, req.user, fileBuf(d));
+    } catch (e) {
+      throw new HttpError(400, e.message);
+    }
+    await require("../utils/audit").log(req, "stock_import", { target: d.name, meta: { virtualSet: out.done.virtualSet, rackMoves: out.done.rackMoves, drafts: out.done.drafts.map((x) => x.number) } });
+    res.send(out);
+  })
+);
+
 /* ---------------- put away / move ---------------- */
 router.post(
   "/moves",

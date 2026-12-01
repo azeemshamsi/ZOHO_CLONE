@@ -6,6 +6,7 @@ import { PageHeader, Spinner, Modal, Field, SearchBox, useDebounced, toast } fro
 import Icon from "../components/Icon";
 import ShopifyLookup from "../components/ShopifyLookup";
 import PackagePicker from "../components/PackagePicker";
+import StockImport from "../components/StockImport";
 
 const TABS = [
   ["all", "All"],
@@ -398,6 +399,7 @@ export function Inventory() {
     setPushing(false);
   };
   const [statusBusy, setStatusBusy] = useState(false);
+  const [showImport, setShowImport] = useState(false);
   const refreshStatus = async () => {
     setStatusBusy(true);
     try {
@@ -416,6 +418,7 @@ export function Inventory() {
   const sync = data?.sync;
   return (
     <>
+      <StockImport open={showImport} onClose={() => setShowImport(false)} onDone={load} />
       <PageHeader
         title="Inventory"
         subtitle={
@@ -434,6 +437,9 @@ export function Inventory() {
       >
         <button className="btn" onClick={() => setShowRacks(true)}>
           Racks
+        </button>
+        <button className="btn" onClick={() => setShowImport(true)}>
+          Import stock
         </button>
         <button
           className="btn"
