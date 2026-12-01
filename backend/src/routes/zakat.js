@@ -19,12 +19,17 @@ router.get(
     const rate = Math.min(100, Math.max(0, Number(req.query.rate) || 2.5));
     const { loadStock } = require("../utils/inventory");
     const [items, stock] = await Promise.all([
-      Item.find({ organization: req.org, type: "goods" }, { name: 1, sku: 1, category: 1, unit: 1, purchaseRate: 1, zakatCost: 1, trackInventory: 1, active: 1, seller: 1 }).select("+zakatCost").lean(),
+      Item.find({ organization: req.org, type: "goods" }, { name: 1, sku: 1, category: 1, unit: 1, purchaseRate: 1, zakatCost: 1, zakatRemoved: 1, trackInventory: 1, active: 1, seller: 1 }).select("+zakatCost +zakatRemoved").lean(),
       loadStock(req.org, { to }),
     ]);
     const rows = [];
+    const showRemoved = req.query.removed === "1";
+    let removedCount = 0;
     for (const it of items) {
       if (it.seller) continue; // a marketplace seller's product isn't our stock
+      // Taken off the ZV list: left out of ZV (and its totals) only; the list of removed items brings them back.
+      if (it.zakatRemoved) removedCount++;
+      if (!!it.zakatRemoved !== showRemoved) continue;
       const st = stock.items[String(it._id)] || { qty: 0, value: 0 };
       const qty = round2(st.qty || 0);
       if (!qty && !it.zakatCost && it.active === false) continue;
@@ -49,8 +54,20 @@ router.get(
         zakatValue: total,
         zakat: round2((total * rate) / 100),
         missing: rows.filter((r) => r.qty > 0 && !r.zakatCost).length,
+        removed: removedCount,
       },
+      showRemoved,
     });
+  })
+);
+
+// Take items off the ZV list (or put them back). Changes nothing else in OrdexaGo.
+router.post(
+  "/remove",
+  ah(async (req, res) => {
+    const d = validate(Joi.object({ ids: Joi.array().items(Joi.string().hex().length(24)).min(1).max(20000).required(), undo: Joi.boolean().default(false) }), req.body);
+    const r = await Item.updateMany({ _id: { $in: d.ids }, organization: req.org }, { $set: { zakatRemoved: !d.undo } });
+    res.send({ done: r.modifiedCount ?? r.nModified ?? d.ids.length });
   })
 );
 

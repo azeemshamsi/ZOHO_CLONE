@@ -14,6 +14,7 @@ const itemSchema = new mongoose.Schema(
     // Cost for working out zakat only (admins, Settings → Zakat). Never in the books, reports or item screens:
     // not loaded unless asked for (select: false).
     zakatCost: { type: Number, default: 0, select: false },
+    zakatRemoved: { type: Boolean, default: false, select: false }, // taken off the ZV list (affects ZV only)
     taxRate: { type: Number, default: 18 }, // GST %
     description: { type: String, default: "" },
     active: { type: Boolean, default: true },

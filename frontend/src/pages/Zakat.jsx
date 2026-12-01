@@ -65,17 +65,28 @@ export default function Zakat() {
   const [data, setData] = useState(null);
   const [q, setQ] = useState("");
   const [onlyStock, setOnlyStock] = useState(true);
+  const [showRemoved, setShowRemoved] = useState(false);
+  const [sel, setSel] = useState(new Set());
   const [tab, setTab] = useState(() => (new URLSearchParams(window.location.search).get("tab") === "profit" ? "profit" : "zakat"));
   const load = () => {
     setData(null);
     api
-      .get("/zakat", { params: { to, rate } })
-      .then((r) => setData(r.data))
+      .get("/zakat", { params: { to, rate, removed: showRemoved ? "1" : "" } })
+      .then((r) => (setData(r.data), setSel(new Set())))
       .catch((e) => (toast(errMsg(e), "error"), setData({ rows: [], totals: {} })));
   };
   useEffect(() => {
     if (admin) load();
-  }, [to, rate]);
+  }, [to, rate, showRemoved]); // eslint-disable-line react-hooks/exhaustive-deps
+  const removeItems = async (ids, undo) => {
+    try {
+      await api.post("/zakat/remove", { ids, undo });
+      toast(undo ? `${ids.length} item(s) back on the ZV list` : `${ids.length} item(s) removed from the ZV list`);
+      load();
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+  };
   const rows = useMemo(() => {
     if (!data) return [];
     const s = q.trim().toLowerCase();
@@ -193,20 +204,56 @@ export default function Zakat() {
                 <input type="checkbox" checked={onlyStock} onChange={(e) => setOnlyStock(e.target.checked)} /> Only items in stock
               </label>
               <span className="muted small">{rows.length} item(s)</span>
+              <label className="small" title="Items taken off the ZV list — only ZV is affected">
+                <input type="checkbox" checked={showRemoved} onChange={(e) => setShowRemoved(e.target.checked)} /> Show removed items{data.totals.removed ? ` (${data.totals.removed})` : ""}
+              </label>
+              {sel.size > 0 && (
+                <>
+                  <button className="btn btn-sm" onClick={() => removeItems([...sel], showRemoved)}>
+                    {showRemoved ? `Put back ${sel.size} item(s)` : `Remove ${sel.size} item(s) from ZV`}
+                  </button>
+                  <button className="link-btn small" onClick={() => setSel(new Set())}>
+                    Clear
+                  </button>
+                </>
+              )}
             </div>
+            {showRemoved && <p className="small muted" style={{ marginTop: 0 }}>Removed items are left out of ZV and its totals. Nothing else in OrdexaGo changes.</p>}
             <table className="table">
               <thead>
                 <tr>
+                  <th style={{ width: 30 }}>
+                    <input
+                      type="checkbox"
+                      aria-label="Select all shown"
+                      checked={rows.length > 0 && rows.slice(0, 500).every((x) => sel.has(x._id))}
+                      onChange={(e) => setSel(e.target.checked ? new Set(rows.slice(0, 500).map((x) => x._id)) : new Set())}
+                    />
+                  </th>
                   <th>Item</th>
                   <th>SKU</th>
                   <th className="num">Qty</th>
                   <th className="num">ZC</th>
                   <th className="num">ZV</th>
+                  <th></th>
                 </tr>
               </thead>
               <tbody>
                 {rows.slice(0, 500).map((r) => (
                   <tr key={r._id}>
+                    <td>
+                      <input
+                        type="checkbox"
+                        checked={sel.has(r._id)}
+                        onChange={() =>
+                          setSel((x) => {
+                            const n = new Set(x);
+                            n.has(r._id) ? n.delete(r._id) : n.add(r._id);
+                            return n;
+                          })
+                        }
+                      />
+                    </td>
                     <td>{r.name}</td>
                     <td className="muted">{r.sku}</td>
                     <td className="num">
@@ -216,6 +263,11 @@ export default function Zakat() {
                       <CostCell row={r} onSaved={saved} />
                     </td>
                     <td className="num">{money(r.zakatValue)}</td>
+                    <td>
+                      <button className="link-btn small" onClick={() => removeItems([r._id], showRemoved)} title={showRemoved ? "Put back on the ZV list" : "Remove from the ZV list (nothing else changes)"}>
+                        {showRemoved ? "Put back" : "Remove"}
+                      </button>
+                    </td>
                   </tr>
                 ))}
               </tbody>
