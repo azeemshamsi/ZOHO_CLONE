@@ -62,12 +62,13 @@ const NAV = [
   {
     label: "Store",
     icon: "bag",
-    mod: ["store_orders", "store_shipping", "store_shipping.awb_scan", "store_shipping.manifest", "store_cod", "store_returns", "store_settings", "store_sellers", "tickets"],
+    mod: ["store_orders", "store_orders.incentive", "store_shipping", "store_shipping.awb_scan", "store_shipping.manifest", "store_cod", "store_returns", "store_settings", "store_sellers", "tickets"],
     children: [
       { to: "/shopify-orders", label: "Orders", mod: ["store_orders", "store_shipping"] },
       { to: "/awb-scan", label: "Scan AWB", mod: ["store_shipping", "store_shipping.awb_scan"] },
       { to: "/manifests", label: "Manifests", mod: ["store_shipping", "store_shipping.manifest"] },
       { to: "/abandoned-checkouts", label: "Abandoned Checkouts", mod: "store_orders.abandoned" },
+      { to: "/staff-incentives", label: "Staff Incentives", mod: "store_orders.incentive" },
       { to: "/returns-scan", label: "Scan Returns", mod: "store_returns" },
       { to: "/cod-pending", label: "COD Pending", mod: "store_cod" },
       { to: "/lost-shipments", label: "Lost Shipments", mod: ["store_shipping", "store_cod"] },
@@ -148,6 +149,7 @@ const PATH_MODULES = [
   ["/amazon-settings", "store_settings"],
   ["/flipkart-settings", "store_settings"],
   ["/abandoned-checkouts", "store_orders.abandoned"],
+  ["/staff-incentives", "store_orders.incentive"],
   ["/tickets", "tickets"],
   ["/returns-scan", "store_returns"],
   ["/awb-scan", ["store_shipping", "store_shipping.awb_scan"]],

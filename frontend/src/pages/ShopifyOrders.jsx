@@ -20,6 +20,7 @@ import PackagePicker, { packageOptions } from "../components/PackagePicker";
 import { useAuth } from "../lib/auth";
 import { can } from "../components/Layout";
 import PaymentProofs from "../components/PaymentProofs";
+import { ClaimForm } from "./StaffIncentives";
 
 const TABS = [
   ["new", "New"],
@@ -1821,6 +1822,47 @@ function B2bBox({ o, onSaved }) {
 }
 
 // COD order with an advance paid by UPI / bank: note it, so the courier collects only the rest.
+// Staff incentive on this order: who converted it (abandoned cart / chat → bank payment) and where the claim stands.
+function IncentiveBox({ o, user, onSaved }) {
+  const [open, setOpen] = useState(false);
+  const i = o.incentive;
+  const isAdmin = !!(user?.superadmin || user?.role === "admin");
+  const mayClaim = can(user, "store_orders.incentive", "full");
+  const dead = ["cancelled", "rto", "return_created", "returned"].includes(o.status);
+  if (!i?.status && (!mayClaim || dead)) return null;
+  const mine = i?.status && String(i.user) === String(user?._id);
+  const label = i?.paid ? "paid" : i?.status === "rejected" ? "rejected" : i?.status === "approved" ? (o.status === "delivered" ? "approved · payable" : "approved · payable after delivery") : "awaiting approval";
+  return (
+    <div style={{ marginTop: 8 }}>
+      <div className="label-sm">Staff incentive</div>
+      {i?.status ? (
+        <div className="small">
+          {i.userName} · {i.source === "abandoned" ? "abandoned cart" : i.source === "chat" ? "chat" : "follow-up"} · {money(i.bankAmount || 0)} paid to bank · <strong>{label}</strong>
+          {i.reason ? <div style={{ color: "#b91c1c" }}>{i.reason}</div> : null}
+        </div>
+      ) : null}
+      {mayClaim && !dead && !i?.paid && (isAdmin || !i?.status || (mine && i.status !== "approved")) && !open && (
+        <button className="link-btn small" onClick={() => setOpen(true)}>
+          {i?.status ? "Change claim" : "Claim incentive (I converted this customer)"}
+        </button>
+      )}
+      {open && (
+        <div className="card" style={{ padding: 10, marginTop: 4 }}>
+          <ClaimForm
+            order={String(o._id)}
+            isAdmin={isAdmin}
+            onDone={() => {
+              setOpen(false);
+              onSaved();
+            }}
+            onCancel={() => setOpen(false)}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
 function AdvanceBox({ o, onSaved }) {
   const [open, setOpen] = useState(false);
   const [amount, setAmount] = useState("");
@@ -2902,6 +2944,9 @@ function OrderModal({ id, couriers, onClose, onChanged, onShip, readOnly: roIn, 
                     Date.now() - new Date(o.createdAt) < 30 * 60000)
                 }
               />
+            )}
+            {(!o.channel || o.channel === "shopify") && (
+              <IncentiveBox o={o} user={user} onSaved={() => (load(), onChanged())} />
             )}
             {o.createdByName && (
               <div className="muted small">

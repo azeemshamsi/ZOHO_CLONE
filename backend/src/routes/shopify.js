@@ -3244,10 +3244,131 @@ router.post(
 );
 
 // Which permission a request needs: returns, shipping, settings, or orders.
+/* ---------- Staff incentives (Store → Staff Incentives) ---------- */
+const INC = () => require("../utils/shopify/incentives");
+const incErr = (fn) =>
+  ah(async (req, res) => {
+    try {
+      await fn(req, res);
+    } catch (e) {
+      if (e.status) throw new HttpError(e.status, e.message);
+      throw e;
+    }
+  });
+const incAdmin = (req) => {
+  if (!INC().isAdmin(req)) throw new HttpError(403, "Only an admin can do this");
+};
+router.get(
+  "/incentives",
+  ah(async (req, res) => res.send(await INC().report(req, req.query))),
+);
+router.get(
+  "/incentives/export",
+  ah(async (req, res) => {
+    const rep = await INC().report(req, req.query);
+    res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    res.setHeader("Content-Disposition", `attachment; filename="staff-incentives-${rep.from}-to-${rep.to}.xlsx"`);
+    res.send(INC().toExcel(rep));
+  }),
+);
+router.get(
+  "/incentives/lookup",
+  ah(async (req, res) => {
+    const r = await INC().lookup(req, String(req.query.order || "").slice(0, 40));
+    if (!r) throw new HttpError(404, "Order not found — check the order number");
+    res.send(r);
+  }),
+);
+// People an admin can credit an order to.
+router.get(
+  "/incentives/staff",
+  ah(async (req, res) => {
+    incAdmin(req);
+    const Membership = require("../models/Membership");
+    const ms = await Membership.find({ organization: req.org }).populate("user", "name email status").lean();
+    res.send(ms.filter((m) => m.user && m.role !== "seller").map((m) => ({ _id: m.user._id, name: m.user.name || m.user.email })).sort((a, b) => a.name.localeCompare(b.name)));
+  }),
+);
+router.post(
+  "/incentives/claim",
+  incErr(async (req, res) => {
+    const d = validate(
+      Joi.object({
+        order: Joi.string().trim().max(40).required(),
+        source: Joi.string().valid("abandoned", "chat", "other").required(),
+        bankAmount: Joi.number().min(0).max(100000000).required(),
+        note: Joi.string().allow("").max(300).default(""),
+        user: Joi.string().hex().length(24).allow("", null),
+      }),
+      req.body,
+    );
+    if (!(d.bankAmount > 0)) throw new HttpError(400, "Enter the amount the customer paid into the bank account");
+    const o = await INC().claim(req, d);
+    await audit.log(req, "incentive_claim", { target: o.name, meta: { staff: o.incentive.userName, source: d.source, bankAmount: d.bankAmount } });
+    res.send(INC().rowOf(o.toObject()));
+  }),
+);
+router.post(
+  "/incentives/withdraw",
+  incErr(async (req, res) => {
+    const d = validate(Joi.object({ order: Joi.string().trim().max(40).required() }), req.body);
+    const o = await INC().withdraw(req, d.order);
+    await audit.log(req, "incentive_withdraw", { target: o.name });
+    res.send({ ok: true });
+  }),
+);
+router.post(
+  "/incentives/review",
+  incErr(async (req, res) => {
+    incAdmin(req);
+    const d = validate(
+      Joi.object({
+        ids: Joi.array().items(Joi.string().hex().length(24)).min(1).max(3000).required(),
+        action: Joi.string().valid("approve", "reject", "reset").required(),
+        reason: Joi.string().allow("").max(300).default(""),
+        rate: Joi.number().min(0).max(100).allow(null, ""),
+      }),
+      req.body,
+    );
+    const out = await INC().review(req, d);
+    await audit.log(req, `incentive_${d.action}`, { meta: { orders: d.ids.length, reason: d.reason } });
+    res.send(out);
+  }),
+);
+router.post(
+  "/incentives/paid",
+  incErr(async (req, res) => {
+    incAdmin(req);
+    const d = validate(
+      Joi.object({
+        ids: Joi.array().items(Joi.string().hex().length(24)).min(1).max(3000).required(),
+        date: Joi.string().pattern(/^\d{4}-\d{2}-\d{2}$/).allow(""),
+        ref: Joi.string().allow("").max(100).default(""),
+        undo: Joi.boolean().default(false),
+      }),
+      req.body,
+    );
+    const out = await INC().markPaid(req, d);
+    await audit.log(req, d.undo ? "incentive_unpaid" : "incentive_paid", { meta: { orders: out.done, ref: d.ref } });
+    res.send(out);
+  }),
+);
+router.put(
+  "/incentives/settings",
+  incErr(async (req, res) => {
+    incAdmin(req);
+    const d = validate(Joi.object({ rate: Joi.number().min(0).max(100).required() }), req.body);
+    await INC().setRate(req.storeOrg, d.rate);
+    await audit.log(req, "incentive_rate", { meta: { rate: d.rate } });
+    res.send({ rate: d.rate });
+  }),
+);
+
 router.moduleOf = function (req) {
   const p = req.path;
   if (/^\/new-order/.test(p)) return "store_orders.new_order";
   if (/^\/abandoned-checkouts/.test(p)) return "store_orders.abandoned";
+  if (/^\/incentives(\/|$)/.test(p)) return "store_orders.incentive";
   // Handover scan: shipping, or the scan-only permission (AWB Scan role).
   if (/^\/cod(\/|$)/.test(p)) return "store_cod";
   if (/^\/lost(\/|$)/.test(p)) return ["store_shipping", "store_cod"];

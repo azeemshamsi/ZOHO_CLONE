@@ -95,6 +95,8 @@ const shopifyOrderSchema = new mongoose.Schema(
     codRemit: { type: mongoose.Schema.Types.Mixed },
     // Lost shipment the courier paid for (Store → Lost Shipments): { at, amount, ref, note, by, byName, markedAt }.
     lostReimbursed: { type: mongoose.Schema.Types.Mixed },
+    // Staff incentive for converting the customer (abandoned cart / chat → bank payment): see utils/shopify/incentives.js
+    incentive: { type: mongoose.Schema.Types.Mixed },
     lines: [lineSchema],
     shopifyFulfillments: [
       { _id: false, company: String, number: String, url: String },
@@ -257,6 +259,7 @@ shopifyOrderSchema.index({ organization: 1, status: 1, orderDate: -1 });
 shopifyOrderSchema.index({ organization: 1, orderDate: -1 });
 shopifyOrderSchema.index({ organization: 1, "shipment.awb": 1 });
 shopifyOrderSchema.index({ organization: 1, "extraShipments.awb": 1 });
+shopifyOrderSchema.index({ organization: 1, "incentive.status": 1 });
 shopifyOrderSchema.index({ organization: 1, name: 1 });
 shopifyOrderSchema.index({ organization: 1, orderNumber: 1 });
 shopifyOrderSchema.index({ organization: 1, updatedAt: -1 });
