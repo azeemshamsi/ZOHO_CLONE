@@ -1,7 +1,7 @@
 // Mongoose plugin (registered before any model loads): a write to a stock-related model schedules
 // a Shopify inventory push for that organization. Requires nothing at load time, to stay first.
 const WATCHED = new Set(["Invoice", "CreditNote", "Bill", "VendorCredit", "InventoryAdjustment", "TransferOrder", "ShopifyOrder", "Item"]);
-const QUIET = new Set(["shopifyPushed", "shopifyInventoryItemId", "$set", "$setOnInsert"]);
+const QUIET = new Set(["shopifyPushed", "shopifyCostPushed", "shopifyInventoryItemId", "$set", "$setOnInsert"]);
 
 function fire(modelName, org) {
   if (!WATCHED.has(modelName) || !org) return;

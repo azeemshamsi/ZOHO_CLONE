@@ -10,6 +10,10 @@ const itemSchema = new mongoose.Schema(
     hsnSac: { type: String, default: "" },
     rate: { type: Number, default: 0 }, // selling price (excl. tax)
     purchaseRate: { type: Number, default: 0 },
+    // Zakat cost: the real cost per unit, for profit and the "cost per item" on Shopify. Not used by the accounts
+    // (they use the FIFO cost from bills / opening stock, which the accountant sets).
+    zakatCost: { type: Number, default: 0 },
+    shopifyCostPushed: { type: mongoose.Schema.Types.Mixed, default: {} }, // inventoryItemId → zakat cost last sent
     // Cost for working out zakat only (admins, Settings → Zakat). Never in the books, reports or item screens:
     // not loaded unless asked for (select: false).
     zakatCost: { type: Number, default: 0, select: false },

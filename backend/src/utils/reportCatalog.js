@@ -1110,13 +1110,20 @@ Object.assign(REPORTS, {
       map[id].tracked = true;
       map[id].cost = round2(-sum(st.moves.filter((m) => m.type === "Invoice" && new Date(m.date) >= from), (m) => m.value));
     }
-    const rows = Object.values(map)
-      .map((r) => ({ ...r, profit: r.tracked ? round2(r.sales - r.cost) : null, margin: r.tracked && r.sales ? `${round2(((r.sales - r.cost) / r.sales) * 100)}%` : "—", cost: r.tracked ? r.cost : null }))
+    // Zakat cost (the real cost per unit) for the profit the business actually makes; the accounts use the FIFO cost.
+    const zIds = Object.keys(map).filter((k) => !k.startsWith("n:"));
+    const zak = new Map((zIds.length ? await require("../models/Item").find({ organization: req.org, _id: { $in: zIds } }, { zakatCost: 1 }).lean() : []).map((i) => [String(i._id), Number(i.zakatCost) || 0]));
+    const rows = Object.entries(map)
+      .map(([k, r]) => {
+        const z = zak.get(k) || 0;
+        const zCost = z > 0 ? round2(r.qty * z) : null;
+        return { ...r, profit: r.tracked ? round2(r.sales - r.cost) : null, margin: r.tracked && r.sales ? `${round2(((r.sales - r.cost) / r.sales) * 100)}%` : "—", cost: r.tracked ? r.cost : null, zCost, zProfit: zCost === null ? null : round2(r.sales - zCost), zMargin: zCost !== null && r.sales ? `${round2(((r.sales - zCost) / r.sales) * 100)}%` : "—" };
+      })
       .sort((a, b) => b.sales - a.sales);
     return {
       kind: "table",
-      note: "Cost and margin are shown for items that track inventory.",
-      columns: [col("name", "Item", "text", { link: "href" }), col("qty", "Quantity Sold", "number", { sum: true }), col("sales", "Sales", "money", { sum: true }), col("cost", "Cost of Goods Sold", "money", { sum: true }), col("profit", "Gross Profit", "money", { sum: true }), col("margin", "Margin", "text", { align: "right" })],
+      note: "Cost of Goods Sold and Gross Profit are the accounting figures (FIFO cost). Zakat Cost / Profit use each item's Zakat cost (the real cost) — blank where it isn't set.",
+      columns: [col("name", "Item", "text", { link: "href" }), col("qty", "Quantity Sold", "number", { sum: true }), col("sales", "Sales", "money", { sum: true }), col("cost", "Cost of Goods Sold", "money", { sum: true }), col("profit", "Gross Profit", "money", { sum: true }), col("margin", "Margin", "text", { align: "right" }), col("zCost", "Zakat Cost", "money", { sum: true }), col("zProfit", "Profit (Zakat)", "money", { sum: true }), col("zMargin", "Margin (Zakat)", "text", { align: "right" })],
       rows,
     };
   },

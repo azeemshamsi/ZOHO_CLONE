@@ -109,6 +109,25 @@ async function pushOrg(org, { force = false, itemIds } = {}) {
       }
     }
     for (const it of new Set(batch.map((b) => b.item))) await Item.updateOne({ _id: it._id }, { shopifyPushed: it.shopifyPushed });
+    // Cost per item on Shopify = the Zakat cost (never the accounting cost); only when set and changed.
+    for (const it of items) {
+      const cost = Number(it.zakatCost) || 0;
+      if (!(cost > 0)) continue;
+      const sent = { ...(it.shopifyCostPushed || {}) };
+      let changed = false;
+      const targets = [...(it.shopifyVariantId ? [{ inventoryItemId: it.shopifyInventoryItemId }] : []), ...(it.shopifyLinks || [])].filter((t) => t.inventoryItemId);
+      for (const t of targets) {
+        if (!force && sent[t.inventoryItemId] === cost) continue;
+        const r = await gql(store, `mutation($id: ID!, $input: InventoryItemInput!) { inventoryItemUpdate(id: $id, input: $input) { userErrors { message } } }`, { id: t.inventoryItemId, input: { cost } }).catch((e) => ({ inventoryItemUpdate: { userErrors: [{ message: e.message }] } }));
+        const errs = r?.inventoryItemUpdate?.userErrors || [];
+        if (errs.length) errors.push(`${it.name}: cost — ${errs[0].message}`);
+        else {
+          sent[t.inventoryItemId] = cost;
+          changed = true;
+        }
+      }
+      if (changed) await Item.updateOne({ _id: it._id }, { shopifyCostPushed: sent });
+    }
   } catch (e) {
     errors.push(e.message);
   } finally {

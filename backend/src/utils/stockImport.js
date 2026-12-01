@@ -2,7 +2,8 @@
  * Stock import from another inventory app's export (SKU, Product Name, Warehouse, Rack, Actual Inventory…):
  *  - rows on a real rack → that item's stock on that rack (put-away). Stock the books don't have yet is added as
  *    the item's OPENING STOCK (Dr Inventory, Cr Opening Balance Equity), valued at a % (default 30%) of the selling
- *    price in the file (the Shopify price), else the item's selling price. The file's own cost (Zakat cost) is not used;
+ *    price in the file (the Shopify price), else the item's selling price. The file's cost price is the Zakat cost:
+ *    saved as the item's Zakat cost (profit + Shopify's cost per item), never used in the accounts;
  *  - rows on rack "VIRTUAL" or "Unassigned" → the item's virtual stock (made-to-order quantity shown on Shopify,
  *    never in the books). The item's virtual stock is set to the file's total (replaced, not added).
  * SKUs not in OrdexaGo are listed and skipped. preview() changes nothing; apply() does the same work for real.
@@ -43,6 +44,7 @@ function readRows(buffer) {
     rack: col(/^rack|bin|shelf/),
     qty: col(/actual\s*inventory|^qty$|quantity\s*on\s*rack|^stock$/, /quantity|inventory/),
     price: col(/selling\s*price|^mrp$|^price$|sale\s*price/),
+    zakat: col(/zakat/, /^cost\s*price$|^cost$|unit\s*cost/),
   };
   if (c.rack === -1 || c.qty === -1) throw new Error("The file needs Rack and Actual Inventory (quantity) columns");
   const out = [];
@@ -50,7 +52,7 @@ function readRows(buffer) {
     const sku = String(r[c.sku] ?? "").trim();
     if (!sku) continue;
     const q = Number(String(r[c.qty]).replace(/,/g, ""));
-    out.push({ sku, name: c.name >= 0 ? String(r[c.name] || "") : "", warehouse: c.wh >= 0 ? String(r[c.wh] || "").trim() : "", rack: up(r[c.rack]), qty: Number.isFinite(q) ? q : 0, price: c.price >= 0 ? Number(String(r[c.price]).replace(/[₹,\s]/g, "")) || 0 : 0 });
+    out.push({ sku, name: c.name >= 0 ? String(r[c.name] || "") : "", warehouse: c.wh >= 0 ? String(r[c.wh] || "").trim() : "", rack: up(r[c.rack]), qty: Number.isFinite(q) ? q : 0, price: c.price >= 0 ? Number(String(r[c.price]).replace(/[₹,\s]/g, "")) || 0 : 0, zakat: c.zakat >= 0 ? Number(String(r[c.zakat]).replace(/[₹,\s]/g, "")) || 0 : 0 });
   }
   return out;
 }
@@ -61,7 +63,7 @@ async function plan(org, buffer, { percent = 30, date } = {}) {
   const openDate = /^\d{4}-\d{2}-\d{2}$/.test(date || "") ? date : new Date(Date.now() + 19800000).toISOString().slice(0, 10);
   const rows = readRows(buffer);
   const hash = crypto.createHash("sha1").update(buffer).digest("hex").slice(0, 16);
-  const items = await Item.find({ organization: org }, { name: 1, sku: 1, rate: 1, trackInventory: 1, virtualStock: 1, purchaseRate: 1, shopifySync: 1, openingStock: 1, openingStockRate: 1, openingStockDate: 1, openingWarehouse: 1, "shopifyLinks.sku": 1 }).lean();
+  const items = await Item.find({ organization: org }, { name: 1, sku: 1, rate: 1, zakatCost: 1, trackInventory: 1, virtualStock: 1, purchaseRate: 1, shopifySync: 1, openingStock: 1, openingStockRate: 1, openingStockDate: 1, openingWarehouse: 1, "shopifyLinks.sku": 1 }).lean();
   const bySku = new Map();
   for (const it of items) if (it.sku) bySku.set(up(it.sku), it);
   for (const it of items) for (const l of it.shopifyLinks || []) if (l.sku && !bySku.has(up(l.sku))) bySku.set(up(l.sku), it);
@@ -78,8 +80,10 @@ async function plan(org, buffer, { percent = 30, date } = {}) {
   const virtual = new Map(); // item id → { item, qty }
   const onRack = new Map(); // `${item}|${whKey}|${code}` → { item, wh, code, qty }
   const whMap = new Map();
+  const zakat = new Map(); // item id → { item, cost } — the file's cost price is the Zakat cost
   for (const r of rows) {
     const it = bySku.get(up(r.sku));
+    if (it && r.zakat > 0) zakat.set(String(it._id), { item: it, cost: r.zakat });
     if (!it) {
       const m = missing.get(up(r.sku)) || { sku: r.sku, name: r.name, qty: 0, racks: [] };
       m.qty = r2(m.qty + Math.max(0, r.qty));
@@ -196,6 +200,7 @@ async function plan(org, buffer, { percent = 30, date } = {}) {
     skipped,
     virtual: { items: virtual.size, total: r2([...virtual.values()].reduce((s, v) => s + v.qty, 0)), changes: virtualChanges },
     racks: { create: [...newRacks.values()].map((r) => ({ code: r.code, warehouseName: r.warehouseName })), moves: rackMoves, total: r2([...onRack.values()].reduce((s, x) => s + x.qty, 0)) },
+    zakat: { changes: [...zakat.values()].filter((z) => (Number(z.item.zakatCost) || 0) !== z.cost).map((z) => ({ item: String(z.item._id), sku: z.item.sku, name: z.item.name, from: Number(z.item.zakatCost) || 0, to: z.cost })), inFile: zakat.size },
     opening: { rows: openingRows, qty: r2(openingRows.reduce((s, o) => s + o.addQty, 0)), value: openingValue, noPrice: openingRows.filter((o) => !o.price).length },
     // What the books gain: Inventory (asset) and Opening Balance Equity, both by the opening stock's value.
     accounts: { inventory: openingValue, openingEquity: openingValue },
@@ -216,6 +221,8 @@ async function apply(org, user, buffer, opts = {}) {
   const { virtual, newRacks, rackMoves, openingRows, drafts, opening, rackWh, whKey } = p._internal;
   // 1. Virtual stock (replaced with the file's total).
   for (const v of p.virtual.changes) await Item.updateOne({ _id: v.item, organization: org }, { virtualStock: v.to });
+  // 1b. Zakat cost from the file's cost price (for profit and Shopify's cost per item; not the accounts).
+  for (const z of p.zakat.changes) await Item.updateOne({ _id: z.item, organization: org }, { zakatCost: z.to });
   // 2. Racks that don't exist yet.
   const made = new Map();
   for (const [k, r] of newRacks) made.set(k, await Rack.create({ organization: org, warehouse: r.wh?._id || null, code: r.code, name: "" }));
@@ -241,7 +248,7 @@ async function apply(org, user, buffer, opts = {}) {
     await RackMove.create({ organization: org, item: m.item, warehouse: m.warehouse?._id || null, from: m.move < 0 ? id : null, to: m.move > 0 ? id : null, qty: Math.abs(m.move), note: "Stock import", user: user?.name || "" });
     moved++;
   }
-  return { ...strip(p), done: { virtualSet: p.virtual.changes.length, virtualItems: virtual.size, racksCreated: made.size, rackMoves: moved, openingSet, openingValue: p.opening.value, draftsRemoved: drafts.map((a) => a.number) } };
+  return { ...strip(p), done: { zakatSet: p.zakat.changes.length, virtualSet: p.virtual.changes.length, virtualItems: virtual.size, racksCreated: made.size, rackMoves: moved, openingSet, openingValue: p.opening.value, draftsRemoved: drafts.map((a) => a.number) } };
 }
 
 module.exports = { preview, apply, _readRows: readRows };

@@ -15,6 +15,7 @@ const schema = Joi.object({
   hsnSac: Joi.string().allow("").label("HSN/SAC"),
   rate: Joi.number().min(0).required().label("Selling price"),
   purchaseRate: Joi.number().min(0),
+  zakatCost: Joi.number().min(0),
   taxRate: Joi.number()
     .valid(...GST_RATES)
     .label("GST rate"),
