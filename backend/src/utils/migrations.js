@@ -852,6 +852,22 @@ const MIGRATIONS = [
       }
     },
   },
+  {
+    // Read-only: what turning stock sync on for every Shopify item would send.
+    id: "2026-12-diag-sync-all",
+    run: async () => {
+      const ShopifyStore = require("../models/ShopifyStore");
+      const { stockView } = require("./stockview");
+      for (const st of await ShopifyStore.find({ connected: true }, { organization: 1, inventorySync: 1 }).lean()) {
+        const { rows } = await stockView(st.organization);
+        const linked = rows.filter((r) => !r.seller && (r.shopifyVariantId || r.links.length));
+        const on = linked.filter((r) => r.shopifySync);
+        const offUser = linked.filter((r) => !r.shopifySync);
+        const zero = offUser.filter((r) => !(r.shopifyIfOn > 0));
+        console.log(`Migration diag sync-all: store sync ${st.inventorySync ? "on" : "off"}; ${linked.length} Shopify items, ${on.length} synced, ${offUser.length} not; of those ${zero.length} would be sent 0 (out of stock on Shopify), ${offUser.length - zero.length} would get stock`);
+      }
+    },
+  },
 ];
 
 async function runMigrations() {
