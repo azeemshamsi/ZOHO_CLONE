@@ -72,7 +72,7 @@ test("a queued command goes out on the next check-in, and old punches come back"
   await fk.handle(req({ request_code: "receive_cmd", dev_id: "DEV1", trans_id: "1" }), res, body({ fk_info: { firmware: "x" } }));
   assert.equal(res.headers.cmd_code, "GET_LOG_DATA");
   const t = res.headers.trans_id;
-  const len = res.body.readUInt32LE(0);
+  const len = res.body.readUInt32LE(0) - 2;
   assert.deepEqual(JSON.parse(res.body.slice(4, 4 + len).toString()), { begin_time: "20261201000000", end_time: "20261202235959" });
   assert.throws(() => fk.queue("DEV1", "CLEAR_LOG_DATA"));
   const recs = Buffer.concat([record("1", 2026, 12, 1, 9, 0, 0), record("1", 2026, 12, 1, 19, 0, 0), record("2", 2026, 12, 2, 8, 59, 30)]);

@@ -45,12 +45,13 @@ function extractJson(buf) {
   }
   return { json: null, end: 0 };
 }
+// Same shape the machine itself sends: length (JSON + "\n" + NUL), the JSON, "\n", NUL.
 const cmdBody = (obj) => {
   if (obj == null) return Buffer.alloc(0);
-  const j = Buffer.from(JSON.stringify(obj), "utf8");
+  const j = Buffer.concat([Buffer.from(JSON.stringify(obj), "utf8"), Buffer.from([10, 0])]);
   const len = Buffer.alloc(4);
   len.writeUInt32LE(j.length, 0);
-  return Buffer.concat([len, j, Buffer.from([0])]);
+  return Buffer.concat([len, j]);
 };
 
 /* ---------- times and IDs ---------- */
@@ -200,7 +201,9 @@ async function handle(req, res, buf) {
   const ip = String(req.headers["x-real-ip"] || req.socket.remoteAddress || "");
   if (!code || !devId) {
     // Not a machine we understand: note it (so a different make can be added) and answer politely.
-    console.log(`${tag} unknown request ${req.method} ${String(req.url).slice(0, 120)} from ${ip} headers=${JSON.stringify(req.headers).slice(0, 400)} body=${buf.slice(0, 160).toString("hex")}`);
+    const k = `u${ip}`;
+    if (!lastBeat.get(k) || Date.now() - lastBeat.get(k) > 3600000) console.log(`${tag} unknown request ${req.method} ${String(req.url).slice(0, 120)} from ${ip} headers=${JSON.stringify(req.headers).slice(0, 400)} body=${buf.slice(0, 160).toString("hex")}`);
+    lastBeat.set(k, Date.now());
     res.writeHead(200, { "Content-Type": "text/plain", Connection: "close" });
     return res.end("OK");
   }
