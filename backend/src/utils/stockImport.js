@@ -6,6 +6,8 @@
  *    saved as the item's Zakat cost (profit + Shopify's cost per item), never used in the accounts;
  *  - rows on rack "VIRTUAL" or "Unassigned" → the item's virtual stock (made-to-order quantity shown on Shopify,
  *    never in the books). The item's virtual stock is set to the file's total (replaced, not added).
+ * Blocked / reserved units (for orders not yet shipped) aren't imported: the file's available quantity is taken
+ * (total − blocked), the blocked units coming off the SKU's VIRTUAL / Unassigned rows first, then its racks.
  * SKUs not in OrdexaGo are listed and skipped. preview() changes nothing; apply() does the same work for real.
  */
 const crypto = require("crypto");
@@ -45,6 +47,7 @@ function readRows(buffer) {
     qty: col(/actual\s*inventory|^qty$|quantity\s*on\s*rack|^stock$/, /quantity|inventory/),
     price: col(/selling\s*price|^mrp$|^price$|sale\s*price/),
     zakat: col(/zakat/, /^cost\s*price$|^cost$|unit\s*cost/),
+    blocked: col(/blocked|reserved/),
   };
   if (c.rack === -1 || c.qty === -1) throw new Error("The file needs Rack and Actual Inventory (quantity) columns");
   const out = [];
@@ -52,7 +55,32 @@ function readRows(buffer) {
     const sku = String(r[c.sku] ?? "").trim();
     if (!sku) continue;
     const q = Number(String(r[c.qty]).replace(/,/g, ""));
-    out.push({ sku, name: c.name >= 0 ? String(r[c.name] || "") : "", warehouse: c.wh >= 0 ? String(r[c.wh] || "").trim() : "", rack: up(r[c.rack]), qty: Number.isFinite(q) ? q : 0, price: c.price >= 0 ? Number(String(r[c.price]).replace(/[₹,\s]/g, "")) || 0 : 0, zakat: c.zakat >= 0 ? Number(String(r[c.zakat]).replace(/[₹,\s]/g, "")) || 0 : 0 });
+    const b = c.blocked >= 0 ? Number(String(r[c.blocked] ?? "").replace(/,/g, "")) : 0;
+    out.push({ sku, name: c.name >= 0 ? String(r[c.name] || "") : "", warehouse: c.wh >= 0 ? String(r[c.wh] || "").trim() : "", rack: up(r[c.rack]), qty: Number.isFinite(q) ? q : 0, price: c.price >= 0 ? Number(String(r[c.price]).replace(/[₹,\s]/g, "")) || 0 : 0, zakat: c.zakat >= 0 ? Number(String(r[c.zakat]).replace(/[₹,\s]/g, "")) || 0 : 0, blocked: Number.isFinite(b) && b > 0 ? b : 0, fileQty: Number.isFinite(q) ? q : 0, blockedOff: 0 });
+  }
+  // Blocked / reserved (given once per SKU): taken off the SKU's quantity — VIRTUAL / Unassigned rows first, then
+  // its racks (biggest first) — so only the available quantity is imported.
+  const bySku = new Map();
+  for (const x of out) (bySku.get(up(x.sku)) || bySku.set(up(x.sku), []).get(up(x.sku))).push(x);
+  out.blocked = { items: 0, units: 0, rows: [] };
+  for (const list of bySku.values()) {
+    let left = Math.max(...list.map((x) => x.blocked));
+    if (!(left > 0)) continue;
+    const want = left;
+    const order = [...list.filter((x) => x.qty > 0 && VIRTUAL.has(x.rack)), ...list.filter((x) => x.qty > 0 && !VIRTUAL.has(x.rack)).sort((a, b) => b.qty - a.qty)];
+    for (const x of order) {
+      if (!(left > 0)) break;
+      const take = Math.min(left, x.qty);
+      x.qty = r2(x.qty - take);
+      x.blockedOff = r2(x.blockedOff + take);
+      left = r2(left - take);
+    }
+    const off = r2(want - left);
+    if (off > 0) {
+      out.blocked.items++;
+      out.blocked.units = r2(out.blocked.units + off);
+      out.blocked.rows.push({ sku: list[0].sku, name: list[0].name, blocked: want, off, from: list.filter((x) => x.blockedOff).map((x) => `${x.rack || "UNASSIGNED"}: ${x.blockedOff}`) });
+    }
   }
   return out;
 }
@@ -116,6 +144,10 @@ async function plan(org, buffer, { percent = 30, date } = {}) {
   const rows = readRows(buffer);
   const hash = crypto.createHash("sha1").update(buffer).digest("hex").slice(0, 16);
   const items = await Item.find({ organization: org }, { name: 1, sku: 1, rate: 1, zakatCost: 1, trackInventory: 1, virtualStock: 1, purchaseRate: 1, shopifySync: 1, openingStock: 1, openingStockRate: 1, openingStockDate: 1, openingWarehouse: 1, shopifyVariantId: 1, seller: 1, "shopifyLinks.sku": 1, "shopifyLinks.variantId": 1 }).lean();
+  {
+    const refs = new Map((await Item.find({ organization: org, openingStock: { $gt: 0 } }, { _id: 1 }).select("+stockImportRef").lean()).map((i) => [String(i._id), i.stockImportRef || ""]));
+    for (const it of items) it.stockImportRef = refs.get(String(it._id)) || "";
+  }
   const bySku = new Map();
   for (const it of items) if (it.sku) bySku.set(up(it.sku), it);
   for (const it of items) for (const l of it.shopifyLinks || []) if (l.sku && !bySku.has(up(l.sku))) bySku.set(up(l.sku), it);
@@ -185,15 +217,16 @@ async function plan(org, buffer, { percent = 30, date } = {}) {
       continue;
     }
     if (!it.trackInventory) {
-      if (!(r.qty > 0)) continue;
+      if (!(r.qty > 0) && !r.blockedOff) continue;
       // Stock on a rack needs inventory tracking: the import turns it on for this item.
       trackOn.set(String(it._id), { item: String(it._id), sku: it.sku || r.sku, name: it.name });
     }
     const wh = whOf(r.warehouse);
     whMap.set(r.warehouse || "(none)", wh ? wh.name : primary?.name || "Primary");
     const k = `${it._id}|${whKey(wh)}|${r.rack}`;
-    const x = onRack.get(k) || { item: it, wh, code: r.rack, qty: 0, price: 0 };
+    const x = onRack.get(k) || { item: it, wh, code: r.rack, qty: 0, price: 0, blockedOff: 0 };
     x.qty = r2(x.qty + r.qty);
+    x.blockedOff = r2(x.blockedOff + (r.blockedOff || 0));
     if (r.price > 0) x.price = r.price;
     onRack.set(k, x);
   }
@@ -219,6 +252,7 @@ async function plan(org, buffer, { percent = 30, date } = {}) {
   const rackMoves = [];
   const newRacks = new Map();
   const opening = new Map(); // item → { item, wh, qty, price, cost, … }
+  const cuts = new Map(); // item → opening stock taken off (blocked units an earlier import counted)
   const covered = new Set();
   for (const x of onRack.values()) {
     const rk = rackFor(x.wh, x.code);
@@ -256,6 +290,14 @@ async function plan(org, buffer, { percent = 30, date } = {}) {
         opening.set(id, o);
       }
     }
+    // Stock this import (or an earlier run of it) put on the rack that is in fact blocked for orders: taken off the
+    // rack and off the item's opening stock (only opening stock that came from a stock import).
+    if (need < 0 && x.blockedOff > 0 && x.item.stockImportRef && (x.item.openingStock || 0) > 0) {
+      const id = String(x.item._id);
+      const c = cuts.get(id) || { item: id, sku: x.item.sku, name: x.item.name, from: x.item.openingStock || 0, rate: x.item.openingStockRate || 0, qty: 0 };
+      c.qty = r2(Math.min(c.from, c.qty + Math.min(-need, x.blockedOff)));
+      cuts.set(id, c);
+    }
     if (need) rackMoves.push({ item: String(x.item._id), sku: x.item.sku, name: x.item.name, rack: x.code, warehouse: x.wh, warehouseName: x.wh?.name || primary?.name || "Primary", now, target: x.qty, move: need, fromFree, added: r2(added + sold) });
   }
   const openingRows = [];
@@ -275,7 +317,9 @@ async function plan(org, buffer, { percent = 30, date } = {}) {
     const mine = rows.filter((x) => up(x.sku) === k);
     return { sku: line.sku, name: mine[0]?.name || "", shopifyTitle: [line.title, line.variantTitle].filter(Boolean).join(" - "), qty: r2(mine.reduce((s, x) => s + Math.max(0, x.qty), 0)), racks: mine.filter((x) => x.qty > 0).map((x) => `${x.rack || "UNASSIGNED"}: ${x.qty}`), line };
   });
+  const openingCuts = [...cuts.values()].filter((c) => c.qty > 0 && !opening.has(c.item)).map((c) => ({ ...c, to: r2(c.from - c.qty), value: r2(c.qty * c.rate) }));
   const openingValue = r2(openingRows.reduce((s, o) => s + o.value, 0));
+  const cutValue = r2(openingCuts.reduce((s, c) => s + c.value, 0));
   return {
     hash,
     percent: pct,
@@ -295,11 +339,13 @@ async function plan(org, buffer, { percent = 30, date } = {}) {
     zakat: { changes: [...zakat.values()].filter((z) => (Number(z.item.zakatCost) || 0) !== z.cost).map((z) => ({ item: String(z.item._id), sku: z.item.sku, name: z.item.name, from: Number(z.item.zakatCost) || 0, to: z.cost })), inFile: zakat.size },
     opening: { rows: openingRows, qty: r2(openingRows.reduce((s, o) => s + o.addQty, 0)), value: openingValue, noPrice: openingRows.filter((o) => !o.price).length },
     // What the books gain: Inventory (asset) and Opening Balance Equity, both by the opening stock's value.
-    accounts: { inventory: openingValue, openingEquity: openingValue },
+    accounts: { inventory: r2(openingValue - cutValue), openingEquity: r2(openingValue - cutValue) },
+    blocked: rows.blocked || { items: 0, units: 0, rows: [] },
+    openingCuts: { rows: openingCuts, qty: r2(openingCuts.reduce((s, c) => s + c.qty, 0)), value: cutValue },
     oldDrafts: drafts.map((a) => a.number),
     warehouses: [...whMap.entries()].map(([from, to]) => ({ from, to })),
     shopifySync: !!store?.inventorySync,
-    _internal: { trackOn, toCreate, shop, virtual, newRacks, rackMoves, openingRows, drafts, opening, rackWh, whKey },
+    _internal: { trackOn, toCreate, shop, virtual, newRacks, rackMoves, openingRows, drafts, opening, rackWh, whKey, openingCuts },
   };
 }
 
@@ -370,6 +416,12 @@ async function apply(org, user, buffer, opts = {}) {
     );
     openingSet++;
   }
+  // 3b. Blocked units an earlier import counted as opening stock come off it (same rate, so the value drops by
+  // qty × rate).
+  for (const c of p._internal.openingCuts || []) {
+    await Item.updateOne({ _id: c.item, organization: org, openingStock: c.from }, { $set: { openingStock: c.to } });
+    console.log(`[stock-import] opening stock ${c.sku}: ${c.from} → ${c.to} (blocked for orders)`);
+  }
   // 4. Drafts from an earlier run are replaced by the opening stock.
   for (const a of drafts) await InventoryAdjustment.deleteOne({ _id: a._id, organization: org, status: "draft" });
   // 5. Put away on (or take off) the racks.
@@ -382,7 +434,7 @@ async function apply(org, user, buffer, opts = {}) {
   }
   // Send the new stock to Shopify now (in the background).
   setImmediate(() => require("./shopify/inventory").pushOrg(String(org)).then((r) => console.log(`[stock-import] Shopify push: ${JSON.stringify(r).slice(0, 300)}`)).catch((e) => console.error(`[stock-import] Shopify push failed: ${e.message}`)));
-  return { ...strip(p), done: { trackingOn: turnOn.length, itemsCreated: created, zakatSet: p.zakat.changes.length, virtualSet: p.virtual.changes.length, virtualItems: virtual.size, racksCreated: made.size, rackMoves: moved, openingSet, openingValue: p.opening.value, draftsRemoved: drafts.map((a) => a.number) } };
+  return { ...strip(p), done: { trackingOn: turnOn.length, itemsCreated: created, zakatSet: p.zakat.changes.length, virtualSet: p.virtual.changes.length, virtualItems: virtual.size, racksCreated: made.size, rackMoves: moved, openingSet, openingValue: p.opening.value, openingCut: p.openingCuts.qty, openingCutValue: p.openingCuts.value, draftsRemoved: drafts.map((a) => a.number) } };
 }
 
 module.exports = { preview, apply, _readRows: readRows };

@@ -102,7 +102,7 @@ export default function StockImport({ open, onClose, onDone }) {
         <div style={{ display: "grid", gap: 12 }} className="small">
           {done && (
             <div className="card" style={{ padding: 10, borderColor: "#15803d" }}>
-              <strong style={{ color: "#15803d" }}>Imported.</strong> {done.done.trackingOn ? `Tracking turned on for ${done.done.trackingOn} item(s) · ` : ""}{done.done.itemsCreated ? `${done.done.itemsCreated} item(s) created from Shopify · ` : ""}ZC set on {done.done.zakatSet} item(s) · opening stock added on {done.done.openingSet} item(s), worth {money(done.done.openingValue)} · virtual stock set on {done.done.virtualSet} item(s) ·{" "}
+              <strong style={{ color: "#15803d" }}>Imported.</strong> {done.done.trackingOn ? `Tracking turned on for ${done.done.trackingOn} item(s) · ` : ""}{done.done.itemsCreated ? `${done.done.itemsCreated} item(s) created from Shopify · ` : ""}ZC set on {done.done.zakatSet} item(s) · opening stock added on {done.done.openingSet} item(s), worth {money(done.done.openingValue)} ·{done.done.openingCut ? ` opening stock reduced by ${done.done.openingCut} unit(s) (${money(done.done.openingCutValue)}) for blocked units ·` : ""} virtual stock set on {done.done.virtualSet} item(s) ·{" "}
               {done.done.racksCreated} rack(s) created · {done.done.rackMoves} rack put-away(s).
               {done.done.draftsRemoved?.length > 0 && <div>Draft adjustment(s) {done.done.draftsRemoved.join(", ")} from the earlier import were replaced by the opening stock.</div>}
             </div>
@@ -126,6 +126,23 @@ export default function StockImport({ open, onClose, onDone }) {
             {r.shopifyError && <div style={{ color: "#b45309" }}>{r.shopifyError}</div>}
             {r.warehouses.length > 0 && <div className="muted">Warehouses: {r.warehouses.map((w) => `${w.from} → ${w.to}`).join(" · ")}</div>}
           </div>
+
+          {r.blocked?.units > 0 && (
+            <div className="card" style={{ padding: 10 }}>
+              <strong>Blocked / reserved for orders — not imported</strong>: {r.blocked.units} unit(s) on {r.blocked.items} item(s). Only the available quantity (total − blocked) is imported; the blocked units come off the
+              item's VIRTUAL / Unassigned rows first, then its racks.{" "}
+              <button className="link-btn small" onClick={() => saveXlsx("blocked-not-imported.xlsx", [["SKU", "Item", "Blocked", "Taken off"], ...r.blocked.rows.map((b) => [b.sku, b.name, b.blocked, b.from.join(", ")])])}>
+                Download list
+              </button>
+            </div>
+          )}
+          {r.openingCuts?.rows.length > 0 && (
+            <div className="card" style={{ padding: 10, borderColor: "#b91c1c" }}>
+              <strong>Opening stock reduced</strong> (blocked units an earlier import put on racks): {r.openingCuts.qty} unit(s) on {r.openingCuts.rows.length} item(s), worth {money(r.openingCuts.value)} — Inventory and Opening Balance
+              Equity both go down by this.
+              <div className="small">{r.openingCuts.rows.map((c) => `${c.sku}: ${c.from} → ${c.to}`).join(" · ")}</div>
+            </div>
+          )}
 
           <div className="card" style={{ padding: 10 }}>
             <strong>Virtual stock</strong> (VIRTUAL + Unassigned rows): {r.virtual.items} item(s), {r.virtual.total} units in total — the item's virtual stock is <em>replaced</em> by the file's figure.
@@ -190,7 +207,7 @@ export default function StockImport({ open, onClose, onDone }) {
           <div className="card" style={{ padding: 10, borderColor: "#1d4ed8" }}>
             <strong>Opening stock (accounts)</strong>: {r.opening.qty} unit(s) on {r.opening.rows.length} item(s), at {r.percent}% of the selling price.
             <div style={{ fontSize: 15, margin: "6px 0" }}>
-              Your accounts will increase by <strong>{money(r.accounts.inventory)}</strong>: Inventory (asset) +{money(r.accounts.inventory)} and Opening Balance Equity +{money(r.accounts.openingEquity)}.
+              Your accounts will {r.accounts.inventory < 0 ? "decrease" : "increase"} by <strong>{money(Math.abs(r.accounts.inventory))}</strong>: Inventory (asset) +{money(r.accounts.inventory)} and Opening Balance Equity +{money(r.accounts.openingEquity)}.
             </div>
             {r.opening.noPrice > 0 && <div style={{ color: "#b91c1c" }}>{r.opening.noPrice} item(s) have no selling price — valued at ₹0. Set their price first, or they go in at zero value.</div>}
             {r.oldDrafts?.length > 0 && <div style={{ color: "#b45309" }}>The earlier import's draft adjustment(s) {r.oldDrafts.join(", ")} will be deleted and replaced by this opening stock.</div>}
