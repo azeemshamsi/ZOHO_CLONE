@@ -21,6 +21,7 @@ const MODULES = [
   ["tickets", "Store: Seller Tickets", "Sellers' support tickets: answer, assign, resolve"],
   ["inbox", "Inbox", "Read and reply to WhatsApp, Instagram, Messenger, comments and email; see the customer's orders"],
   ["marketing", "Marketing", "Integrations, WhatsApp order updates, campaigns, auto-replies, opt-outs"],
+  ["attendance", "Attendance & Salary", "Staff, biometric punches, daily attendance, monthly salary and payslips"],
   ["settings", "Settings & Users", "Company settings, users, roles, currencies, branches"],
 ];
 // Pages inside a module that a custom role can set on their own ("purchases.purchase_orders"). A page with no
@@ -49,7 +50,7 @@ function expand(perms = {}) {
 const ROLES = {
   admin: { label: "Admin", desc: "Full access, including settings and users.", perms: all("full") },
   accountant: { label: "Accountant", desc: "Everything except company settings, users and the Store (orders, shipping, returns, sellers).", perms: { ...all("full"), settings: "none", store_orders: "none", store_shipping: "none", store_returns: "none", store_cod: "none", store_settings: "none", store_sellers: "none", tickets: "none", inbox: "none", marketing: "none" } },
-  staff: { label: "Staff", desc: "Sales, purchases, items, inventory, GST documents, the store and the Inbox. Can view reports.", perms: { ...all("full"), banking: "none", accountant: "none", reports: "view", settings: "none", store_settings: "none", store_sellers: "none", marketing: "none" } },
+  staff: { label: "Staff", desc: "Sales, purchases, items, inventory, GST documents, the store and the Inbox. Can view reports.", perms: { ...all("full"), banking: "none", accountant: "none", reports: "view", settings: "none", attendance: "none", store_settings: "none", store_sellers: "none", marketing: "none" } },
   sales: { label: "Sales Staff", desc: "Customers, quotes, sales orders, invoices, payments, store orders and the Inbox.", perms: { ...all("none"), sales: "full", items: "view", store_orders: "full", inbox: "full" } },
   order_taker: { label: "Order Taker", desc: "Creates new orders in Shopify and follows up abandoned checkouts; sees store orders but can't change, ship or cancel them.", perms: { ...all("none"), store_orders: "view", "store_orders.new_order": "full", "store_orders.abandoned": "full", "store_orders.incentive": "full", items: "view" }, home: "/shopify-orders" },
   invoicer: { label: "Invoicing Desk", desc: "Sees store orders and creates invoices from them (and opens / prints those invoices). Can't edit, book, ship, cancel or change orders.", perms: { ...all("none"), store_orders: "view", "store_orders.invoice": "full", sales: "none", "sales.invoices": "view", items: "view" }, home: "/shopify-orders" },
@@ -64,7 +65,7 @@ const ROLES = {
   cod_desk: { label: "COD Desk", desc: "Only Store → COD Pending: COD / part-paid amounts pending with couriers, marking remittances received, Excel report.", perms: { ...all("none"), "store_cod": "full" }, home: "/cod-pending" },
   returns: { label: "Returns Desk", desc: "Only scans and closes returned parcels.", perms: { ...all("none"), store_returns: "full" }, home: "/returns-scan" },
   seller: { label: "Seller", desc: "A marketplace seller: only their own orders, labels, stock and purchase orders (Store → Sellers).", perms: all("none"), home: "/seller", hidden: true },
-  viewer: { label: "View Only", desc: "Can see everything except settings, can't change anything.", perms: { ...all("view"), settings: "none", store_settings: "none", marketing: "none" } },
+  viewer: { label: "View Only", desc: "Can see everything except settings, can't change anything.", perms: { ...all("view"), settings: "none", store_settings: "none", marketing: "none", attendance: "none" } },
 };
 
 const permsOf = (role) => expand((ROLES[role] || ROLES.viewer).perms);

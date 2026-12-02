@@ -27,6 +27,29 @@ if [ ! -f /etc/nginx/conf.d/ordexago-gzip.conf ]; then
   printf '%s\n' "gzip_comp_level 5;" "gzip_min_length 1024;" "gzip_proxied any;" "gzip_types text/plain text/css application/json application/javascript text/xml application/xml image/svg+xml;" | sudo tee /etc/nginx/conf.d/ordexago-gzip.conf >/dev/null
   if sudo nginx -t 2>/dev/null; then sudo systemctl reload nginx || true; else sudo rm -f /etc/nginx/conf.d/ordexago-gzip.conf; fi
 fi
+# Biometric attendance machines push punches over plain HTTP (port 80) to the server's IP. Requests addressed to
+# the IP (not ordexago.com, which still redirects to HTTPS) go to the app's machine receiver on 127.0.0.1:8081.
+# underscores_in_headers: the machines name their headers request_code, dev_id… Removed again if nginx rejects it.
+if [ ! -f /etc/nginx/sites-enabled/ordexago-devices ]; then
+  sudo tee /etc/nginx/sites-available/ordexago-devices >/dev/null <<'NGX'
+server {
+  listen 80 default_server;
+  server_name _;
+  underscores_in_headers on;
+  client_max_body_size 20m;
+  location / {
+    proxy_pass http://127.0.0.1:8081;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_buffering off;
+    proxy_read_timeout 120s;
+  }
+}
+NGX
+  sudo ln -sf /etc/nginx/sites-available/ordexago-devices /etc/nginx/sites-enabled/ordexago-devices
+  if sudo nginx -t 2>/dev/null; then sudo systemctl reload nginx || true; echo "Biometric machine receiver enabled on port 80"; else sudo rm -f /etc/nginx/sites-enabled/ordexago-devices; echo "Biometric receiver: nginx rejected the config"; sudo nginx -t 2>&1 | tail -3 || true; fi
+fi
 # The app listens only on 127.0.0.1 (nginx is the only way in).
 if [ -f backend/.env ] && ! grep -qE '^HOST=' backend/.env; then
   [ -n "$(tail -c1 backend/.env)" ] && echo >> backend/.env   # the file may not end with a newline
@@ -34,7 +57,7 @@ if [ -f backend/.env ] && ! grep -qE '^HOST=' backend/.env; then
 fi
 sudo systemctl daemon-reload || true
 sudo systemctl restart ordexago
-for i in $(seq 1 30); do sleep 2; curl -fsS http://127.0.0.1:8080/api/health >/dev/null && { echo "Updated to $(git log -1 --format='%h %s')"; sudo journalctl -u ordexago --since "-3 hours" --no-pager 2>/dev/null | grep -E "Startup|OrdexaGo running|Migration|failed|Could not|No-discount|\[tracking\]|\[security\]|\[health\]|\[stock-import\]" | tail -200 || true; exit 0; }; done
+for i in $(seq 1 30); do sleep 2; curl -fsS http://127.0.0.1:8080/api/health >/dev/null && { echo "Updated to $(git log -1 --format='%h %s')"; sudo journalctl -u ordexago --since "-3 hours" --no-pager 2>/dev/null | grep -E "Startup|OrdexaGo running|Migration|failed|Could not|No-discount|\[tracking\]|\[security\]|\[health\]|\[stock-import\]|\[biometric\]" | tail -200 || true; exit 0; }; done
 echo "App didn't come back up. Last log lines:"
 sudo journalctl -u ordexago -n 80 --no-pager 2>/dev/null | sed -E 's/(mongodb(\+srv)?:\/\/)[^@ ]*@/\1***@/g; s/(password|secret|token|key)=[^ &]*/\1=***/Ig' || true
 exit 1

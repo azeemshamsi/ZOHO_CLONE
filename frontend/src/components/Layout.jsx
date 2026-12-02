@@ -106,6 +106,7 @@ const NAV = [
       { to: "/timesheet", label: "Timesheet", mod: "sales.projects" },
     ],
   },
+  { to: "/attendance", label: "Attendance & Salary", icon: "users", mod: "attendance" },
   { to: "/banking", label: "Banking", icon: "bank", mod: "banking" },
   {
     label: "Accountant",
@@ -177,6 +178,7 @@ const PATH_MODULES = [
   ["/sellers", "store_sellers"],
   ["/inventory", "inventory"],
   ["/stock-room", "stock_room"],
+  ["/attendance", "attendance"],
   ["/gst", "gst"],
   ["/itc", ["gst", "purchases", "accountant", "reports"]],
   ["/flipkart-sales", "sales.flipkart"],

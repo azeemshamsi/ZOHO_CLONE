@@ -42,6 +42,7 @@ import { BankEmailImport } from "./pages/BankEmailImport";
 import { CodPending } from "./pages/CodPending";
 import { LostShipments } from "./pages/LostShipments";
 import { StaffIncentives } from "./pages/StaffIncentives";
+import Attendance from "./pages/Attendance";
 import { CourierCharges } from "./pages/CourierCharges";
 import { GstCompliance } from "./pages/GstCompliance";
 import { GstReturns } from "./pages/GstReturns";
@@ -138,6 +139,7 @@ export default function App() {
           <Route path="cod-pending" element={<CodPending />} />
           <Route path="lost-shipments" element={<LostShipments />} />
           <Route path="staff-incentives" element={<StaffIncentives />} />
+          <Route path="attendance" element={<Attendance />} />
           <Route path="courier-charges" element={<CourierCharges />} />
           <Route path="no-access" element={<div className="card center no-access"><h3>No pages to show</h3><p className="muted">Your role doesn't include any part of the app yet. Ask an admin.</p></div>} />
           <Route path="gst" element={<GstReturns />} />
