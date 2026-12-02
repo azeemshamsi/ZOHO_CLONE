@@ -5,6 +5,12 @@ const QUIET = new Set(["shopifyPushed", "shopifyCostPushed", "shopifyInventoryIt
 
 function fire(modelName, org) {
   if (!WATCHED.has(modelName) || !org) return;
+  // A filter can name the company as { $in: [...] } / { $eq: … }: push each one it names.
+  if (String(org) === "[object Object]") {
+    const list = Array.isArray(org.$in) ? org.$in : org.$eq ? [org.$eq] : [];
+    for (const o of list) if (o) require("./inventory").schedulePush(String(o));
+    return;
+  }
   require("./inventory").schedulePush(String(org));
 }
 
