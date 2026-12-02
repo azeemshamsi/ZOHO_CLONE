@@ -101,6 +101,10 @@ function decodeLogs(buf, jsonEnd, count, size = 32) {
     }
     if (ok > best.ok) best = { ok, rows, off, n };
   }
+  if (best.off !== undefined) {
+    best.bad = [];
+    for (let i = 0; i < best.n && best.bad.length < 4; i++) if (!decodeRecord(buf, best.off + i * size)) best.bad.push(buf.slice(best.off + i * size, best.off + (i + 1) * size).toString("hex"));
+  }
   return best;
 }
 // The staff list comes as fixed-size entries (one_user_id_size bytes, the ID as text first) after the JSON.
@@ -179,13 +183,13 @@ async function catchUp(devId) {
   const { BioDevice, BioSeen } = require("../../models/Attendance");
   if (!(await BioDevice.exists({ devId }))) return;
   let seen = await BioSeen.findById(devId).lean();
-  if (seen && seen.logFormat !== 2) {
+  if (seen && seen.logFormat !== 3) {
     // Old punches fetched before big answers were put back together were read block by block (unreliable): drop
     // them (live punches stay) and fetch again.
     const { BioPunch } = require("../../models/Attendance");
     const del = await BioPunch.deleteMany({ devId, source: "pull" });
-    await BioSeen.updateOne({ _id: devId }, { $set: { logFormat: 2 }, $unset: { lastPull: "" } });
-    console.log(`${tag} ${devId}: cleared ${del.deletedCount} old punches read in pieces; fetching them again`);
+    await BioSeen.updateOne({ _id: devId }, { $set: { logFormat: 3 }, $unset: { lastPull: "" } });
+    console.log(`${tag} ${devId}: cleared ${del.deletedCount} fetched punches; fetching them again`);
     seen = await BioSeen.findById(devId).lean();
   }
   if (!seen?.users?.length) queue(devId, "GET_USER_ID_LIST", null, "users");
@@ -306,7 +310,7 @@ async function onResult(devId, s, ret, json, buf, end, blk) {
     const added = await savePunches(devId, d.rows, "pull");
     const times = d.rows.map((x) => x.time.getTime());
     const first = d.rows.slice(0, 3).map((x) => `${x.userId}@${istStamp(x.time)}`).join(" ");
-    console.log(`${tag} ${devId} old punches: ${count} sent, ${d.ok} read (offset ${d.off}), ${added} new, ${times.length ? `${istStamp(new Date(Math.min(...times))).slice(0, 8)}–${istStamp(new Date(Math.max(...times))).slice(0, 8)}` : ""} first: ${first} head=${buf.slice(end, end + 48).toString("hex")}`);
+    console.log(`${tag} ${devId} old punches: ${count} sent, ${d.ok} read (offset ${d.off}), ${added} new, ${times.length ? `${istStamp(new Date(Math.min(...times))).slice(0, 8)}–${istStamp(new Date(Math.max(...times))).slice(0, 8)}` : ""} first: ${first}${d.bad?.length ? ` unread e.g. ${d.bad.join(" ")}` : ""}`);
     await BioSeen.updateOne({ _id: devId }, { $set: { "lastPull.at": new Date(), "lastPull.error": d.ok || !count ? "" : "Couldn't read the punches" }, $inc: { "lastPull.logs": added } });
     return;
   }
