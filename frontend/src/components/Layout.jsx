@@ -1,6 +1,21 @@
 import { useEffect, useState } from "react";
 import { Navigate, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import CompanySwitcher from "./CompanySwitcher";
+import { useSellerBrand } from "../pages/Auth";
+
+// A seller's top bar: the brand they sell under (no company name, no company switcher).
+function SellerBrandName() {
+  const brand = useSellerBrand(true);
+  if (!brand?.name) return <div className="company-switch" />;
+  return (
+    <div className="company-switch" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+      {brand.logo && <img src={brand.logo} alt="" style={{ width: 30, height: 30, borderRadius: 6 }} />}
+      <span className="company-name" style={{ fontWeight: 600 }}>
+        {brand.name} seller dashboard
+      </span>
+    </div>
+  );
+}
 import Logo from "./Logo";
 import Icon from "./Icon";
 import { useAuth } from "../lib/auth";
@@ -350,7 +365,7 @@ export default function Layout() {
           <button className="icon-btn menu-btn" onClick={() => setMenuOpen(true)} aria-label="Menu">
             <Icon name="menu" />
           </button>
-          <CompanySwitcher />
+          {isSeller ? <SellerBrandName /> : <CompanySwitcher />}
           <div className="topbar-right">
             {can(user, "sales.invoices", "full") && (
               <button className="btn btn-primary btn-sm keep" onClick={() => (markJump(), navigate("/invoices/new"))}>

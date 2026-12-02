@@ -9,10 +9,17 @@ const { ah, validate, HttpError } = require("../utils/http");
 router.get(
   "/",
   ah(async (req, res) => {
-    const ms = await Membership.find({ user: req.user._id, status: "active" }).populate("organization", "name gstin state").lean();
+    const ms = await Membership.find({ user: req.user._id, status: "active" }).populate("organization", "name gstin state sellerBrand").lean();
     const { resolveRole } = require("../utils/roles");
     const out = [];
-    for (const m of ms.filter((x) => x.organization)) out.push({ _id: m.organization._id, name: m.organization.name, gstin: m.organization.gstin, state: m.organization.state, role: (await resolveRole(m.role, m.organization._id, m.extraRoles)).label, current: String(m.organization._id) === String(req.org) });
+    for (const m of ms.filter((x) => x.organization)) {
+      // A seller sees the brand (e.g. Wooden Twist), never the company's name or GSTIN.
+      if (m.role === "seller") {
+        out.push({ _id: m.organization._id, name: m.organization.sellerBrand?.name || "Seller dashboard", gstin: "", state: "", role: "Seller", current: String(m.organization._id) === String(req.org) });
+        continue;
+      }
+      out.push({ _id: m.organization._id, name: m.organization.name, gstin: m.organization.gstin, state: m.organization.state, role: (await resolveRole(m.role, m.organization._id, m.extraRoles)).label, current: String(m.organization._id) === String(req.org) });
+    }
     res.send(out);
   })
 );
