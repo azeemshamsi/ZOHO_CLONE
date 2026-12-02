@@ -102,6 +102,20 @@ function decodeLogs(buf, jsonEnd, count, size = 32) {
   }
   return best;
 }
+// The staff list comes as fixed-size entries (one_user_id_size bytes, the ID as text first) after the JSON.
+function decodeUserIds(buf, jsonEnd, count, size = 20) {
+  let best = { ok: 0, ids: [] };
+  for (let off = jsonEnd; off <= Math.min(jsonEnd + 12, buf.length); off++) {
+    const n = Math.min(count || Infinity, Math.floor((buf.length - off) / size));
+    const ids = [];
+    for (let i = 0; i < n; i++) {
+      const raw = buf.slice(off + i * size, off + i * size + Math.min(size, 16)).toString("latin1").split("\0")[0];
+      if (/^[A-Za-z0-9_-]{1,16}$/.test(raw)) ids.push(normUser(raw));
+    }
+    if (ids.length > best.ok) best = { ok: ids.length, ids, off };
+  }
+  return best;
+}
 // Every {user_id, user_name} anywhere in a JSON answer.
 function usersIn(j, out = []) {
   if (!j || typeof j !== "object") return out;
@@ -116,11 +130,15 @@ function usersIn(j, out = []) {
 /* ---------- commands ---------- */
 const queues = new Map(); // devId → [{ cmd, body, kind }]
 const sent = new Map(); // trans_id → { devId, cmd, kind, at }
+const lastSent = new Map(); // devId → the last command sent (if the machine's answer doesn't carry our trans_id)
+let seq = Math.floor(Date.now() / 1000) % 100000;
 const SAFE = new Set(["GET_LOG_DATA", "GET_USER_ID_LIST", "GET_USER_INFO", "GET_DEVICE_STATUS", "SET_TIME"]);
 function queue(devId, cmd, body = null, kind = "") {
   if (!SAFE.has(cmd)) throw new Error(`Not allowed: ${cmd}`);
   const q = queues.get(devId) || [];
   if (q.length > 500) throw new Error("Too many commands waiting for this machine");
+  const same = JSON.stringify([cmd, body]);
+  if (q.some((x) => JSON.stringify([x.cmd, x.body]) === same)) return q.length; // already asked
   q.push({ cmd, body, kind });
   queues.set(devId, q);
   return q.length;
@@ -155,6 +173,15 @@ async function saveUsers(devId, users) {
   return list;
 }
 
+async function catchUp(devId) {
+  const { BioDevice, BioSeen } = require("../../models/Attendance");
+  if (!(await BioDevice.exists({ devId }))) return;
+  const seen = await BioSeen.findById(devId).lean();
+  if (!seen?.users?.length) queue(devId, "GET_USER_ID_LIST", null, "users");
+  else if (seen.users.some((u) => !u.name)) for (const u of seen.users.filter((x) => !x.name)) queue(devId, "GET_USER_INFO", { user_id: u.userId }, "users");
+  if (!seen?.lastPull?.at) queue(devId, "GET_LOG_DATA", { begin_time: `${new Date().getUTCFullYear() - 1}0401000000`, end_time: istStamp() }, "logs");
+}
+
 /* ---------- HTTP ---------- */
 const lastBeat = new Map();
 function reply(res, transId, { cmd = null, body = null } = {}) {
@@ -187,7 +214,11 @@ async function handle(req, res, buf) {
     if (json?.fk_name) set.model = String(json.fk_name).slice(0, 40);
     BioSeen.updateOne({ _id: devId }, { $set: set }, { upsert: true }).catch(() => {});
     if (code === "receive_cmd") {
-      if (!lastBeat.get(devId)) console.log(`${tag} machine ${devId} connected from ${ip}${fw ? ` (${fw})` : ""}`);
+      if (!lastBeat.get(devId)) {
+        console.log(`${tag} machine ${devId} connected from ${ip}${fw ? ` (${fw})` : ""}`);
+        // Added to a company but its staff list / old punches never came: ask again (the queue is lost on restart).
+        catchUp(devId).catch(() => {});
+      }
       lastBeat.set(devId, now);
     }
   }
@@ -211,8 +242,9 @@ async function handle(req, res, buf) {
     const q = queues.get(devId);
     const next = q && q.shift();
     if (next) {
-      const t = `ox${now}${Math.floor(Math.random() * 1000)}`;
+      const t = String(++seq);
       sent.set(t, { devId, cmd: next.cmd, kind: next.kind, at: now });
+      lastSent.set(devId, { devId, cmd: next.cmd, kind: next.kind, at: now });
       for (const [k, v] of sent) if (now - v.at > 3600000) sent.delete(k);
       console.log(`${tag} → ${devId} ${next.cmd} ${next.body ? JSON.stringify(next.body) : ""}`);
       return reply(res, t, { cmd: next.cmd, body: cmdBody(next.body) });
@@ -220,13 +252,14 @@ async function handle(req, res, buf) {
     return reply(res, transId);
   }
   if (code === "send_cmd_result") {
-    const s = sent.get(transId) || {};
+    const s = sent.get(transId) || lastSent.get(devId) || {};
     const ret = String(req.headers.cmd_return_code || "");
     const blk = req.headers.blk_no;
+    console.log(`${tag} ${devId} answer to ${s.cmd || "?"}: trans_id=${transId} return=${ret} blk_no=${blk ?? ""} ${buf.length} bytes json=${JSON.stringify(json).slice(0, 200)}`);
     await onResult(devId, s, ret, json, buf, end, blk).catch((e) => console.log(`${tag} result failed ${devId} ${s.cmd}: ${e.message}`));
     return reply(res, transId);
   }
-  console.log(`${tag} ${devId} ${code}: ${JSON.stringify(json).slice(0, 300)}`);
+  console.log(`${tag} ${devId} ${code} (${buf.length} bytes): ${JSON.stringify(json).slice(0, 300)}`);
   return reply(res, transId);
 }
 
@@ -238,7 +271,7 @@ async function onResult(devId, s, ret, json, buf, end, blk) {
     if (cmd === "GET_LOG_DATA") await BioSeen.updateOne({ _id: devId }, { $set: { "lastPull.at": new Date(), "lastPull.error": ret === "ERROR_NO_DATA" ? "" : ret, "lastPull.logs": 0 } });
     return;
   }
-  if (cmd === "GET_LOG_DATA" || json?.log_array !== undefined) {
+  if (json?.log_array !== undefined || (cmd === "GET_LOG_DATA" && json?.user_id_array === undefined)) {
     const count = Number(json?.log_count) || 0;
     const size = Number(json?.one_log_size) || 32;
     const d = decodeLogs(buf, end, count, size);
@@ -247,15 +280,21 @@ async function onResult(devId, s, ret, json, buf, end, blk) {
     await BioSeen.updateOne({ _id: devId }, { $set: { "lastPull.at": new Date(), "lastPull.error": d.ok || !count ? "" : "Couldn't read the punches" }, $inc: { "lastPull.logs": added } });
     return;
   }
-  const users = usersIn(json);
-  if (cmd === "GET_USER_ID_LIST") {
+  let users = usersIn(json);
+  if (json?.user_id_array !== undefined && typeof json.user_id_array === "string") {
+    const d = decodeUserIds(buf, end, Number(json.user_id_count) || 0, Number(json.one_user_id_size) || 20);
+    users = d.ids.map((userId) => ({ userId, name: "" }));
+    console.log(`${tag} ${devId} staff IDs read ${d.ok}/${json.user_id_count} (offset ${d.off}) first: ${d.ids.slice(0, 8).join(",")} head=${buf.slice(end, end + 48).toString("hex")}`);
+  }
+  if (cmd === "GET_USER_ID_LIST" || json?.user_id_array !== undefined) {
     const list = await saveUsers(devId, users);
     console.log(`${tag} ${devId} staff list: ${users.length} (json ${JSON.stringify(json).slice(0, 200)})`);
-    for (const u of users) if (!u.name) queue(devId, "GET_USER_INFO", { user_id: u.userId }, "users");
+    const have = new Map((await BioSeen.findById(devId).lean())?.users?.map((u) => [u.userId, u.name]) || []);
+    for (const u of users) if (!have.get(u.userId) && !(queues.get(devId) || []).some((q) => q.body?.user_id === u.userId)) queue(devId, "GET_USER_INFO", { user_id: u.userId }, "users");
     await BioSeen.updateOne({ _id: devId }, { $set: { "lastPull.users": list.length } });
     return;
   }
-  if (cmd === "GET_USER_INFO") {
+  if (cmd === "GET_USER_INFO" || (json?.user_id !== undefined && json?.user_name !== undefined)) {
     if (users.length) await saveUsers(devId, users.slice(0, 1));
     return;
   }
@@ -282,4 +321,4 @@ function start(port = Number(process.env.BIOMETRIC_PORT) || 8081) {
   server.listen(port, "127.0.0.1", () => console.log(`${tag} receiver on 127.0.0.1:${port}`));
 }
 
-module.exports = { start, queue, pending, extractJson, decodeLogs, decodeRecord, istTime, istStamp, normUser, usersIn, cmdBody, handle };
+module.exports = { start, queue, pending, extractJson, decodeLogs, decodeRecord, decodeUserIds, istTime, istStamp, normUser, usersIn, cmdBody, handle };
