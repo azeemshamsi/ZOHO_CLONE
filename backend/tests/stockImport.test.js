@@ -13,7 +13,13 @@ const items = [
   { _id: "i2", name: "Table", sku: "AFR2", trackInventory: true, virtualStock: 0, purchaseRate: 0, rate: 500 },
 ];
 const created = { racks: [], moves: [], adj: [], items: [] };
-stub("models/Item.js", { find: () => q(items), updateOne: async (f, u) => created.items.push([f._id, u]), updateMany: async () => ({}) });
+const qq = (v) => ({ lean: async () => v, select: () => ({ lean: async () => v.map((i) => ({ _id: i._id })) }) });
+stub("models/Item.js", {
+  find: () => qq(items),
+  updateOne: async (f, u) => created.items.push([f._id, u]),
+  updateMany: async () => ({}),
+  bulkWrite: async (ops) => ops.forEach((o) => created.items.push([o.updateOne.filter._id, o.updateOne.update.$set])),
+});
 stub("models/Rack.js", { find: () => q([{ _id: "r1", code: "T11", warehouse: null }]), create: async (d) => (created.racks.push(d), { _id: "new" }) });
 stub("models/RackMove.js", { find: () => q([{ item: "i1", to: "r1", qty: 1 }]), create: async (d) => created.moves.push(d) });
 stub("models/Warehouse.js", { find: () => q([{ _id: "w1", name: "Main", primary: true }]) });
