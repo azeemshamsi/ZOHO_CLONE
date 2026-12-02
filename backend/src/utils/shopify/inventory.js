@@ -63,6 +63,23 @@ async function setQuantities(store, quantities) {
   return res.inventorySetQuantities?.userErrors || [];
 }
 
+// Every Shopify item (not a seller's) syncs its stock, except ones switched off by hand. dry: just count.
+async function syncAllItems(org, { dry = false } = {}) {
+  const list = (await Item.find({ organization: org, shopifySync: { $ne: true } }, { shopifySync: 1, shopifySyncByUser: 1, shopifyVariantId: 1, "shopifyLinks.variantId": 1, seller: 1 }).lean()).filter((i) => !i.seller && (i.shopifyVariantId || (i.shopifyLinks || []).some((l) => l.variantId)));
+  const offByUser = list.filter((i) => i.shopifySyncByUser);
+  const turn = list.filter((i) => !i.shopifySyncByUser);
+  let zero = null;
+  if (dry && turn.length) {
+    const { rows } = await stockView(org, { itemIds: turn.map((i) => i._id) });
+    zero = rows.filter((r) => !(r.shopifyIfOn > 0)).length;
+  }
+  if (!dry && turn.length) {
+    for (let k = 0; k < turn.length; k += 500) await Item.bulkWrite(turn.slice(k, k + 500).map((i) => ({ updateOne: { filter: { _id: i._id }, update: { $set: { shopifySync: true } } } })), { ordered: false });
+    schedulePush(String(org), 1000);
+  }
+  return { turnedOn: turn.length, offByUser: offByUser.length, sentZero: zero };
+}
+
 async function pushOrg(org, { force = false, itemIds } = {}) {
   if (running.get(org)) {
     schedulePush(org, 5000);
@@ -172,4 +189,4 @@ async function variantDetails(store, variantId) {
   };
 }
 
-module.exports = { schedulePush, pushOrg, pushAll, locations, searchVariants, variantDetails };
+module.exports = { syncAllItems, schedulePush, pushOrg, pushAll, locations, searchVariants, variantDetails };

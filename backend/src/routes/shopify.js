@@ -258,6 +258,8 @@ router.put(
         .registerWebhooks(s, base)
         .catch(() => {});
     }
+    // Stock sync just turned on: every Shopify item syncs, except ones switched off by hand.
+    if (s.inventorySync && !syncWasOn) await require("../utils/shopify/inventory").syncAllItems(String(req.storeOrg));
     if (s.inventorySync)
       require("../utils/shopify/inventory").schedulePush(
         String(req.storeOrg),

@@ -133,7 +133,8 @@ async function itemFor(orgId, line, store, cache = new Map()) {
       rate: Math.round((incl / (1 + g.taxRate / 100)) * 100) / 100,
       description: [line.productType, g.category && g.category !== line.productType ? g.category : ""].filter(Boolean).join(" · "),
       trackInventory: seller ? false : store.invoice?.trackInventory !== false,
-      ...(seller ? { seller: seller._id, shopifySync: false } : {}),
+      // With the store's stock sync on, a new Shopify item syncs too (it can be switched off per item).
+      ...(seller ? { seller: seller._id, shopifySync: false } : { shopifySync: !!store?.inventorySync }),
       category: g.category || line.productType || "",
       image: line.image || "",
       shopifyVariantId: line.variantId || "",
@@ -145,6 +146,7 @@ async function itemFor(orgId, line, store, cache = new Map()) {
     item.shopifyVariantId = line.variantId;
     if (!item.image && line.image) item.image = line.image;
     if (!item.sku && line.sku) item.sku = line.sku; // e.g. a Tally item: take the Shopify SKU
+    if (store?.inventorySync && !item.seller && !item.shopifySyncByUser) item.shopifySync = true;
     await item.save();
   } else {
     const set = {};

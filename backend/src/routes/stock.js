@@ -328,6 +328,17 @@ router.post(
   })
 );
 
+// Sync every Shopify item (except ones switched off by hand). ?dry=1: just count what it would do.
+router.post(
+  "/shopify/sync-all",
+  ah(async (req, res) => {
+    if (!(req.user?.superadmin || req.user?.role === "admin")) throw new HttpError(403, "Only an admin can do this");
+    const r = await inv.syncAllItems(String(req.org), { dry: !!req.body?.dry });
+    if (!req.body?.dry) await require("../utils/audit").log(req, "shopify_sync_all", { meta: r }).catch(() => {});
+    res.send(r);
+  })
+);
+
 router.post(
   "/shopify/push",
   ah(async (req, res) => {

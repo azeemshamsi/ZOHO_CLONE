@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
+import { useAuth } from "../lib/auth";
 import api, { errMsg } from "../lib/api";
 import { money } from "../lib/format";
 import { PageHeader, Spinner, Modal, Field, SearchBox, useDebounced, toast } from "../components/ui";
@@ -372,6 +373,7 @@ function ItemStock({ id, racks, onClose, onChanged }) {
 }
 
 export function Inventory() {
+  const { user } = useAuth();
   const [params, setParams] = useSearchParams();
   const tab = params.get("tab") || "all";
   const [q, setQ] = useState("");
@@ -441,6 +443,26 @@ export function Inventory() {
         <button className="btn" onClick={() => setShowImport(true)}>
           Import stock
         </button>
+        {(user?.superadmin || user?.role === "admin") && (
+          <button
+            className="btn"
+            title="Turn stock sync on for every Shopify item (items you switched off by hand stay off)"
+            onClick={async () => {
+              try {
+                const { data: d } = await api.post("/stock/shopify/sync-all", { dry: true });
+                if (!d.turnedOn) return toast(`Every Shopify item already syncs${d.offByUser ? ` (${d.offByUser} switched off by hand stay off)` : ""}`);
+                if (!window.confirm(`Turn stock sync on for ${d.turnedOn} Shopify item(s)?\n\n${d.sentZero} of them have no stock or virtual stock in OrdexaGo, so Shopify will show them OUT OF STOCK.\n${d.offByUser} item(s) you switched off by hand stay off.`)) return;
+                const { data: r } = await api.post("/stock/shopify/sync-all", {});
+                toast(`Stock sync on for ${r.turnedOn} item(s) — sending to Shopify`);
+                load();
+              } catch (e) {
+                toast(errMsg(e), "error");
+              }
+            }}
+          >
+            Sync all items
+          </button>
+        )}
         <button
           className="btn"
           onClick={() =>
