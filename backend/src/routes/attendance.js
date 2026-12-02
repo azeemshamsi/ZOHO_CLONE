@@ -171,6 +171,32 @@ router.post(
     res.status(201).send(doc);
   })
 );
+// Add everyone on the company's machines who punched in the last N days and isn't added yet (rate to be filled in).
+router.post(
+  "/employees/from-machine",
+  ah(async (req, res) => {
+    const days = Math.min(400, Math.max(1, Number(req.body?.days) || 30));
+    const devs = await devicesOf(req.org);
+    const have = new Set((await Employee.find({ organization: req.org }, { deviceUserId: 1 }).lean()).map((e) => e.deviceUserId).filter(Boolean));
+    const since = new Date(Date.now() - days * 86400000);
+    let added = 0;
+    for (const d of devs) {
+      const seen = await BioSeen.findById(d.devId).lean();
+      const names = new Map((seen?.users || []).map((u) => [u.userId, u.name]));
+      const recent = await BioPunch.find({ devId: d.devId, time: { $gte: since } }, { userId: 1, time: 1 }).lean();
+      const first = new Map();
+      for (const p of recent) if (!first.has(p.userId) || p.time < first.get(p.userId)) first.set(p.userId, p.time);
+      for (const userId of first.keys()) {
+        if (have.has(userId)) continue;
+        await Employee.create({ organization: req.org, name: (names.get(userId) || `Machine ID ${userId}`).trim(), deviceUserId: userId, payType: "hourly", rate: 0, dailyHours: 8, weeklyOffPaid: true });
+        have.add(userId);
+        added++;
+      }
+    }
+    audit(req, "employees_added_from_machine", { added, days });
+    res.send({ added });
+  })
+);
 router.put(
   "/employees/:id",
   ah(async (req, res) => {

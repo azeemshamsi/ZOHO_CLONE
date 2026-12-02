@@ -597,6 +597,15 @@ function Staff({ emps, devs, reload }) {
       toast(errMsg(e), "error");
     }
   };
+  const bulk = async () => {
+    try {
+      const { data } = await api.post("/attendance/employees/from-machine", { days: 30 });
+      toast(data.added ? `${data.added} staff added — now set each one's category, pay and hours` : "Everyone who punched recently is already added");
+      reload();
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+  };
   const remove = async () => {
     try {
       const { data } = await api.delete(`/attendance/employees/${del._id}`);
@@ -615,6 +624,11 @@ function Staff({ emps, devs, reload }) {
         <button className="btn btn-primary" onClick={() => setF({ ...blank })}>
           + Add staff
         </button>
+        {machineUsers.length > 0 && (
+          <button className="btn" onClick={bulk}>
+            Add everyone who punched in the last 30 days
+          </button>
+        )}
         <label className="small">
           <input type="checkbox" checked={showLeft} onChange={(e) => setShowLeft(e.target.checked)} /> Show staff who left
         </label>
@@ -656,7 +670,7 @@ function Staff({ emps, devs, reload }) {
                   </td>
                   <td>{e.deviceUserId || <span style={{ color: "#b91c1c" }}>not set</span>}</td>
                   <td>{e.category}</td>
-                  <td className="num">{e.payType === "monthly" ? `${money(e.rate)}/month` : `${money(e.rate)}/hour`}</td>
+                  <td className="num">{!e.rate ? <span style={{ color: "#b91c1c" }}>set pay</span> : e.payType === "monthly" ? `${money(e.rate)}/month` : `${money(e.rate)}/hour`}</td>
                   <td className="num">{e.dailyHours}</td>
                   <td>
                     {DAYS[e.weeklyOff ?? 0]} · {e.weeklyOffPaid ? "paid" : "unpaid"}
