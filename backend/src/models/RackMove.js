@@ -11,6 +11,9 @@ const rackMoveSchema = new mongoose.Schema(
     qty: { type: Number, required: true },
     note: { type: String, default: "" },
     user: { type: String, default: "" },
+    // Put away by a document (a purchase bill's lines): replaced when the bill changes, removed with it.
+    sourceType: { type: String, default: "" },
+    sourceId: { type: mongoose.Schema.Types.ObjectId, default: null },
   },
   { timestamps: true }
 );

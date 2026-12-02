@@ -72,6 +72,50 @@ router.get("/next-number", (req, res) => res.send({ number: "" }));
 // Match open bills / debit notes to each supplier's ledger balance (no entries; see utils/ledgerMatch).
 const LM = require("../utils/ledgerMatch");
 const vendorList = (v) => (Array.isArray(v) ? v.map(String).filter((x) => /^[0-9a-f]{24}$/.test(x)) : null);
+/* ---------- racks: where a bill's stock is put ---------- */
+const Rack = require("../models/Rack");
+const RackMove = require("../models/RackMove");
+router.get(
+  "/racks",
+  ah(async (req, res) => {
+    const Warehouse = require("../models/Warehouse");
+    const [racks, whs] = await Promise.all([Rack.find({ organization: req.org }).sort({ code: 1 }).lean(), Warehouse.find({ organization: req.org }).lean()]);
+    const primary = whs.find((w) => w.primary);
+    res.send(racks.map((r) => ({ _id: r._id, code: r.code, warehouse: r.warehouse ? String(r.warehouse) : primary ? String(primary._id) : "", warehouseName: (whs.find((w) => String(w._id) === String(r.warehouse || primary?._id)) || {}).name || "" })).sort((a, b) => a.code.localeCompare(b.code, undefined, { numeric: true })));
+  })
+);
+// Check the racks chosen on the lines: real racks of the bill's warehouse, no more than the line's quantity,
+// on items that track stock.
+async function checkRacks(req, data) {
+  const lines = (data.lineItems || []).filter((l) => (l.racks || []).length);
+  if (!lines.length) return;
+  const Item = require("../models/Item");
+  const Warehouse = require("../models/Warehouse");
+  const racks = await Rack.find({ organization: req.org, _id: { $in: lines.flatMap((l) => l.racks.map((x) => x.rack)) } }).lean();
+  const primary = await Warehouse.findOne({ organization: req.org, primary: true }).lean();
+  const whOf = (w) => String(w || primary?._id || "");
+  for (const l of lines) {
+    if (!l.item) throw new HttpError(400, `${l.name}: choose the item to put it on a rack`);
+    const it = await Item.findOne({ _id: l.item, organization: req.org }, { trackInventory: 1, name: 1 }).lean();
+    if (!it?.trackInventory) throw new HttpError(400, `${l.name}: this item doesn't track stock, so it can't go on a rack`);
+    const sum = l.racks.reduce((s, x) => s + x.qty, 0);
+    if (sum > l.quantity + 1e-9) throw new HttpError(400, `${l.name}: ${sum} put on racks but only ${l.quantity} bought`);
+    for (const x of l.racks) {
+      const rk = racks.find((r) => String(r._id) === String(x.rack));
+      if (!rk) throw new HttpError(400, `${l.name}: rack not found`);
+      if (whOf(rk.warehouse) !== whOf(data.warehouse)) throw new HttpError(400, `${l.name}: rack ${rk.code} is in another warehouse than this bill`);
+    }
+  }
+}
+// Put the bill's stock on its racks (open bills); a draft or void bill has none. Replaces earlier ones.
+async function syncRacks(bill, user) {
+  await RackMove.deleteMany({ organization: bill.organization, sourceType: "bill", sourceId: bill._id });
+  if (["draft", "void"].includes(bill.status)) return;
+  const moves = [];
+  for (const l of bill.lineItems || []) for (const x of l.racks || []) if (l.item && x.rack && x.qty > 0) moves.push({ organization: bill.organization, item: l.item, warehouse: bill.warehouse || null, from: null, to: x.rack, qty: x.qty, note: `Bill ${bill.billNumber}`, user: user?.name || "", sourceType: "bill", sourceId: bill._id });
+  if (moves.length) await RackMove.insertMany(moves);
+}
+
 router.get(
   "/ledger-match",
   ah(async (req, res) => res.send(await LM.plan(req.org)))
@@ -153,6 +197,7 @@ router.post(
   "/",
   ah(async (req, res) => {
     const data = validate(schema, req.body);
+    await checkRacks(req, data);
     const { fields } = await build(req, data);
     let po = null;
     if (data.purchaseOrder) {
@@ -163,6 +208,7 @@ router.post(
     const bill = new Bill({ ...fields, purchaseOrder: po ? po._id : undefined, organization: req.org, status: data.status || "open" });
     settleBill(bill);
     await bill.save();
+    await syncRacks(bill, req.user);
     if (po) {
       po.status = "billed";
       po.bill = bill._id;
@@ -207,6 +253,7 @@ router.put(
     const bill = await findBill(req);
     if (bill.status === "void") throw new HttpError(400, "A void bill can't be edited");
     const data = validate(schema, req.body);
+    await checkRacks(req, data);
     const { fields } = await build(req, data);
     if (fields.total < bill.amountPaid + bill.creditsApplied) throw new HttpError(400, "The new total is less than the payments and credits already applied to this bill");
     const status = bill.status === "draft" ? data.status || "draft" : bill.status;
@@ -214,6 +261,7 @@ router.put(
     bill.set({ ...fields, status });
     settleBill(bill);
     await bill.save();
+    await syncRacks(bill, req.user);
     res.send(bill);
   })
 );
@@ -226,6 +274,7 @@ router.post(
       bill.status = "open";
       settleBill(bill);
       await bill.save();
+      await syncRacks(bill, req.user);
     }
     res.send(bill);
   })
@@ -240,6 +289,7 @@ router.post(
     bill.status = "void";
     bill.balance = 0;
     await bill.save();
+    await syncRacks(bill, req.user);
     res.send(bill);
   })
 );
@@ -255,6 +305,7 @@ router.delete(
       { $set: { status: "issued", billNumber: "" }, $unset: { bill: 1 } }
     );
     await bill.deleteOne();
+    await RackMove.deleteMany({ organization: req.org, sourceType: "bill", sourceId: bill._id });
     res.send({ message: "Bill deleted" });
   })
 );
@@ -266,6 +317,7 @@ async function createBill(req, body) {
   const bill = new Bill({ ...fields, organization: req.org, status: data.status || "open" });
   settleBill(bill);
   await bill.save();
+  await syncRacks(bill, req.user);
   return bill;
 }
 

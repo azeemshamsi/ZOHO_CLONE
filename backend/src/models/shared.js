@@ -19,7 +19,9 @@ const lineItemSchema = new mongoose.Schema(
     igst: { type: Number, default: 0 },
     taxInclusive: { type: Boolean, default: undefined }, // the amount entered (grossRate) includes GST; rate = the part before GST
     grossRate: { type: Number, default: undefined },
-    account: { type: String, default: "" }, // account the line posts to — bills/vendor credits: expense (blank = purchases/COGS); invoices/credit notes: income (blank = Sales)
+    account: { type: String, default: "" },
+    // Purchase bills: where the received stock is put — one or more racks, e.g. [{ rack, qty: 5 }, { rack, qty: 3 }].
+    racks: { type: [{ rack: { type: mongoose.Schema.Types.ObjectId, ref: "Rack" }, qty: Number, _id: false }], default: undefined }, // account the line posts to — bills/vendor credits: expense (blank = purchases/COGS); invoices/credit notes: income (blank = Sales)
   },
   { _id: false }
 );

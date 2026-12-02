@@ -18,6 +18,7 @@ const lineItemJoi = Joi.object({
   account: Joi.string().allow(""),
   taxInclusive: Joi.boolean(),
   grossRate: Joi.number().min(0),
+  racks: Joi.array().items(Joi.object({ rack: Joi.string().hex().length(24).required(), qty: Joi.number().greater(0).required() })).max(20),
 });
 
 const addrJoi = Joi.object({ street: Joi.string().allow(""), city: Joi.string().allow(""), state: Joi.string().allow(""), pincode: Joi.string().allow(""), country: Joi.string().allow("") });

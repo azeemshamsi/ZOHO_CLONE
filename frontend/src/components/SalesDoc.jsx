@@ -252,6 +252,7 @@ const cleanLine = (l) => ({
   discount: l.discount || 0,
   taxRate: l.taxRate || 0,
   ...(l.account ? { account: l.account } : {}), // imported purchase lines keep their expense account
+  ...(l.racks?.length ? { racks: l.racks.map((x) => ({ rack: String(x.rack?._id || x.rack), qty: x.qty })) } : {}),
 });
 
 function calc(lines, orgState, pos, shipping, adjustment) {
@@ -776,6 +777,11 @@ export function DocForm({ kind, recurring = false }) {
             discount: Number(l.discount || 0),
             taxRate: Number(l.taxRate || 0),
             ...(l.taxInclusive ? { grossRate: Number(l.grossRate) || 0 } : {}),
+            // Bills: the racks the bought stock goes on.
+            racks:
+              kind.key === "bill" && l.item
+                ? (l.racks || []).filter((x) => x.rack && Number(x.qty) > 0).map((x) => ({ rack: x.rack, qty: Number(x.qty) }))
+                : undefined,
           })),
       };
       if (second) body[second.field] = form.second || null;
@@ -1423,6 +1429,14 @@ export function DocForm({ kind, recurring = false }) {
                       <span className="pill pill-blue small">
                         {CARTAGE[l.account]}
                       </span>
+                    )}
+                    {kind.key === "bill" && l.item && items.find((x) => x._id === l.item)?.trackInventory && (
+                      <RackSplit
+                        value={l.racks || []}
+                        qty={Number(l.quantity) || 0}
+                        warehouse={form.warehouse || warehouses.find((w) => w.primary)?._id || ""}
+                        onChange={(racks) => setLine(i, { racks })}
+                      />
                     )}
                   </td>
                   <td data-label="Quantity">
@@ -2544,5 +2558,52 @@ function RoundBtn({ total, onRound }) {
     >
       {d > 0 ? `round up +${d.toFixed(2)}` : `round down ${d.toFixed(2)}`}
     </button>
+  );
+}
+
+
+// Bills: which rack(s) the bought stock goes on — e.g. 5 on GATE and 3 on T11. Racks of the bill's warehouse.
+let racksCache = null;
+function RackSplit({ value, qty, warehouse, onChange }) {
+  const [racks, setRacks] = useState(racksCache || []);
+  useEffect(() => {
+    if (racksCache) return;
+    api
+      .get("/bills/racks")
+      .then((r) => {
+        racksCache = r.data;
+        setRacks(r.data);
+      })
+      .catch(() => {});
+  }, []);
+  const list = racks.filter((r) => !warehouse || !r.warehouse || r.warehouse === String(warehouse));
+  if (!list.length) return null;
+  const used = value.reduce((s, x) => s + (Number(x.qty) || 0), 0);
+  const left = Math.round((qty - used) * 1000) / 1000;
+  const set = (i, patch) => onChange(value.map((x, j) => (j === i ? { ...x, ...patch } : x)));
+  return (
+    <div className="small" style={{ marginTop: 4 }}>
+      {value.map((x, i) => (
+        <div key={i} style={{ display: "flex", gap: 4, alignItems: "center", marginBottom: 2 }}>
+          <select value={x.rack} onChange={(e) => set(i, { rack: e.target.value })} style={{ width: 110 }}>
+            <option value="">Rack…</option>
+            {list.map((r) => (
+              <option key={r._id} value={r._id}>
+                {r.code}
+              </option>
+            ))}
+          </select>
+          <input type="number" min="0" step="any" value={x.qty} onChange={(e) => set(i, { qty: e.target.value })} style={{ width: 64 }} placeholder="Qty" />
+          <button type="button" className="link-btn small" onClick={() => onChange(value.filter((_, j) => j !== i))} title="Remove">
+            ✕
+          </button>
+        </div>
+      ))}
+      <button type="button" className="link-btn small" disabled={left <= 0 && value.length > 0} onClick={() => onChange([...value, { rack: "", qty: left > 0 ? left : "" }])}>
+        + {value.length ? "Another rack" : "Put on rack"}
+      </button>
+      {value.length > 0 && left < 0 && <span className="text-danger"> More on racks than bought</span>}
+      {value.length > 0 && left > 0 && <span className="muted"> · {left} not on a rack</span>}
+    </div>
   );
 }
