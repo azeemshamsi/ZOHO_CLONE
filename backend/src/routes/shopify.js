@@ -1556,9 +1556,11 @@ router.post(
 router.post(
   "/orders/invoice",
   ah(async (req, res) => {
-    const d = validate(Joi.object({ ids: idsJoi }), req.body);
+    const d = validate(Joi.object({ ids: idsJoi, po: Joi.object({ number: Joi.string().trim().allow("").max(100), date: Joi.string().pattern(/^\d{4}-\d{2}-\d{2}$/).allow("", null) }).default({}) }), req.body);
     const store = await storeOf(req, false);
     const AmazonAccount = require("../models/AmazonAccount");
+    // The buyer's PO number / date (one order at a time).
+    const po = d.ids.length === 1 && (d.po.number || d.po.date) ? { number: d.po.number || "", date: d.po.date || null } : null;
     const results = [];
     for (const o of await ordersFor(req, d.ids)) {
       try {
@@ -1586,7 +1588,7 @@ router.post(
             throw new Error(
               "Connect your Shopify store first (Shopify Settings)",
             );
-          r = await invoiceOrder(ctxOf(req), o, store);
+          r = await invoiceOrder(ctxOf(req), o, store, { po });
         }
         results.push({ id: o._id, name: o.name, ...r, ok: !r.skipped });
       } catch (e) {

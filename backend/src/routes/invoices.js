@@ -12,6 +12,8 @@ const schema = Joi.object({
   date: Joi.date().required().label("Invoice date"),
   invoiceNumber: Joi.string().trim().allow(""),
   orderNumber: Joi.string().allow(""),
+  poNumber: Joi.string().allow("").max(100),
+  poDate: Joi.date().allow(null, ""),
   paymentTerms: Joi.number().min(0).max(365),
   dueDate: Joi.date().required().label("Due date"),
   status: Joi.string().valid("draft", "sent"),

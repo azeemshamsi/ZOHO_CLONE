@@ -39,6 +39,8 @@ const invoiceSchema = new mongoose.Schema(
     },
     invoiceNumber: { type: String, required: true },
     orderNumber: { type: String, default: "" },
+    poNumber: { type: String, default: "" }, // the buyer's purchase order number, if any
+    poDate: { type: Date },
     dueDate: { type: Date, required: true },
     paymentTerms: { type: Number, default: 0 },
     amountPaid: { type: Number, default: 0 },

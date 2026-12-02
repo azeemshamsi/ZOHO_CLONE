@@ -498,6 +498,8 @@ export function DocForm({ kind, recurring = false }) {
           customer: data[party],
           number: data[kind.numberField] || "",
           ref: data[kind.refField] || "",
+          poNumber: data.poNumber || "",
+          poDate: data.poDate ? isoDate(data.poDate) : "",
           date: isoDate(data.date),
           paymentTerms: data.paymentTerms ?? 0,
           second:
@@ -738,6 +740,7 @@ export function DocForm({ kind, recurring = false }) {
         [party]: form.customer,
         [kind.numberField]: form.number,
         [kind.refField]: form.ref,
+        ...(kind.key === "invoice" ? { poNumber: form.poNumber || "", poDate: form.poDate || null } : {}),
         date: form.date,
         placeOfSupply: form.placeOfSupply,
         ...(!isVendor && form.billingAddress
@@ -1289,6 +1292,16 @@ export function DocForm({ kind, recurring = false }) {
                   <input value={form.ref} onChange={set("ref")} />
                 </Field>
               </div>
+              {kind.key === "invoice" && (
+                <div className="row-2">
+                  <Field label="PO Number" hint="The buyer's purchase order, if any">
+                    <input value={form.poNumber || ""} onChange={set("poNumber")} maxLength={100} />
+                  </Field>
+                  <Field label="PO Date">
+                    <input type="date" value={form.poDate || ""} onChange={set("poDate")} />
+                  </Field>
+                </div>
+              )}
               <div className={second?.terms ? "row-3" : "row-2"}>
                 <Field label={kind.dateLabel} required>
                   <input

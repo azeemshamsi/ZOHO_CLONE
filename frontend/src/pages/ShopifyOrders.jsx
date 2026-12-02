@@ -2348,6 +2348,7 @@ function OrderModal({ id, couriers, onClose, onChanged, onShip, readOnly: roIn, 
   const readOnly = roIn || !can(me, ["store_orders", "store_shipping"], "full");
   const [o, setO] = useState(null);
   const [busy, setBusy] = useState(false);
+  const [po, setPo] = useState({ number: "", date: "" }); // buyer's PO for the invoice (optional)
   const [reverseOpen, setReverseOpen] = useState(false);
   const [remarks, setRemarks] = useState("");
   const [easyShip, setEasyShip] = useState(false);
@@ -2422,10 +2423,12 @@ function OrderModal({ id, couriers, onClose, onChanged, onShip, readOnly: roIn, 
           readOnly ? (
             canInvoice && !fk && !o.invoice && o.status !== "cancelled" ? (
               <div className="order-actions">
+                <input value={po.number} onChange={(e) => setPo({ ...po, number: e.target.value })} placeholder="PO number (optional)" maxLength={100} style={{ width: 150 }} title="The buyer's purchase order number, printed on the invoice" />
+                <input type="date" value={po.date} onChange={(e) => setPo({ ...po, date: e.target.value })} title="PO date (optional)" style={{ width: 140 }} />
                 <button
                   className="btn btn-primary"
                   disabled={busy}
-                  onClick={() => act(() => api.post("/shopify/orders/invoice", { ids: [o._id] }), "Invoice created")}
+                  onClick={() => act(() => api.post("/shopify/orders/invoice", { ids: [o._id], po }), "Invoice created")}
                 >
                   Create Invoice
                 </button>
@@ -2509,19 +2512,23 @@ function OrderModal({ id, couriers, onClose, onChanged, onShip, readOnly: roIn, 
                 </button>
               )}
               {!fk && !o.invoice && o.status !== "cancelled" && (
-                <button
-                  className="btn btn-primary"
-                  disabled={busy}
-                  onClick={() =>
-                    act(
-                      () =>
-                        api.post("/shopify/orders/invoice", { ids: [o._id] }),
-                      "Invoice created",
-                    )
-                  }
-                >
-                  Create Invoice
-                </button>
+                <>
+                  <input value={po.number} onChange={(e) => setPo({ ...po, number: e.target.value })} placeholder="PO number (optional)" maxLength={100} style={{ width: 150 }} title="The buyer's purchase order number, printed on the invoice" />
+                  <input type="date" value={po.date} onChange={(e) => setPo({ ...po, date: e.target.value })} title="PO date (optional)" style={{ width: 140 }} />
+                  <button
+                    className="btn btn-primary"
+                    disabled={busy}
+                    onClick={() =>
+                      act(
+                        () =>
+                          api.post("/shopify/orders/invoice", { ids: [o._id], po }),
+                        "Invoice created",
+                      )
+                    }
+                  >
+                    Create Invoice
+                  </button>
+                </>
               )}
               {["new", "packed"].includes(o.status) && !isEasy && !fkEkart && (
                 <button

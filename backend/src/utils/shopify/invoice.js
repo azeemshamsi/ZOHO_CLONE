@@ -90,7 +90,7 @@ async function customerFor(orgId, order, org) {
   });
 }
 
-async function invoiceOrder(ctx, order, store) {
+async function invoiceOrder(ctx, order, store, { po } = {}) {
   if (order.invoice) return { skipped: true, invoiceNumber: order.invoiceNumber };
   if (order.status === "cancelled") throw new Error("Order is cancelled");
   const org = await Organization.findById(ctx.org);
@@ -136,6 +136,8 @@ async function invoiceOrder(ctx, order, store) {
     lineItems,
     adjustment,
     orderNumber: order.name, // the Reference# field — the only place the order number appears
+    ...(po?.number ? { poNumber: String(po.number).slice(0, 100) } : {}),
+    ...(po?.date ? { poDate: po.date } : {}),
     customerNotes: org.defaultNotes || "",
     terms: org.defaultTerms || "",
     status: store.invoice?.status || "sent",
