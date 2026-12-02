@@ -822,6 +822,38 @@ const MIGRATIONS = [
       console.log(`Migration seller brand: set on ${orgs.length} compan(ies)`);
     },
   },
+  {
+    // Read-only check: duplicate SKUs (e.g. AFR1449) and items created today, per company.
+    id: "2026-12-diag-duplicate-skus-1",
+    run: async () => {
+      const Item = require("../models/Item");
+      const Organization = require("../models/Organization");
+      const orgs = await Organization.find({}, { name: 1 }).lean();
+      const name = (id) => orgs.find((o) => String(o._id) === String(id))?.name || id;
+      const all = await Item.find({}, { organization: 1, sku: 1, name: 1, source: 1, shopifyVariantId: 1, "shopifyLinks.variantId": 1, "shopifyLinks.sku": 1, createdAt: 1, active: 1, trackInventory: 1, openingStock: 1, virtualStock: 1 }).lean();
+      for (const it of all.filter((i) => /^afr1449$/i.test(String(i.sku || "").trim()) || (i.shopifyLinks || []).some((l) => /^afr1449$/i.test(String(l.sku || "")))))
+        console.log(`Migration diag AFR1449: ${it._id} org=${name(it.organization)} sku=${it.sku} name="${it.name}" source=${it.source} variant=${it.shopifyVariantId || "-"} links=${(it.shopifyLinks || []).length} created=${new Date(it.createdAt).toISOString()} active=${it.active} track=${it.trackInventory} opening=${it.openingStock} virtual=${it.virtualStock}`);
+      const today = new Date(Date.now() - 30 * 3600000);
+      const fresh = all.filter((i) => new Date(i.createdAt) >= today);
+      console.log(`Migration diag: ${fresh.length} item(s) created in the last 30h: ${[...new Set(fresh.map((i) => name(i.organization)))].join(", ")}`);
+      const by = new Map();
+      for (const i of all) {
+        const k = `${i.organization}|${String(i.sku || "").trim().toUpperCase()}`;
+        if (!i.sku) continue;
+        by.set(k, (by.get(k) || 0) + 1);
+      }
+      const dupSame = [...by.entries()].filter(([, n]) => n > 1);
+      console.log(`Migration diag: ${dupSame.length} SKU(s) duplicated within a company; e.g. ${dupSame.slice(0, 10).map(([k, n]) => `${k.split("|")[1]}×${n}`).join(", ")}`);
+      const cross = new Map();
+      for (const i of all) if (i.sku) cross.set(String(i.sku).trim().toUpperCase(), new Set([...(cross.get(String(i.sku).trim().toUpperCase()) || []), String(i.organization)]));
+      const inBoth = [...cross.entries()].filter(([, s]) => s.size > 1);
+      console.log(`Migration diag: ${inBoth.length} SKU(s) exist in more than one company; ${fresh.filter((i) => inBoth.some(([k]) => k === String(i.sku || "").trim().toUpperCase())).length} of today's new items are such`);
+      const dupVar = new Map();
+      for (const i of all) if (i.shopifyVariantId) dupVar.set(i.shopifyVariantId, [...(dupVar.get(i.shopifyVariantId) || []), i]);
+      const dv = [...dupVar.values()].filter((l) => l.length > 1);
+      console.log(`Migration diag: ${dv.length} Shopify variant(s) linked to more than one item; e.g. ${dv.slice(0, 5).map((l) => l.map((i) => `${i.sku}@${name(i.organization)}`).join("/")).join(", ")}`);
+    },
+  },
 ];
 
 async function runMigrations() {
