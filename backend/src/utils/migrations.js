@@ -868,6 +868,22 @@ const MIGRATIONS = [
       console.log(`Migration IRN ack time: ${n} document(s) corrected to Indian time`);
     },
   },
+  {
+    id: "2026-12-02-biometric-diagnose",
+    run: async () => {
+      const { BioPunch } = require("../models/Attendance");
+      const ist = (d) => new Date(d.getTime() + 19800000).toISOString().slice(0, 19).replace("T", " ");
+      const total = await BioPunch.countDocuments({});
+      const since = new Date("2026-11-30T18:30:00Z");
+      const rows = await BioPunch.find({ time: { $gte: since } }, { userId: 1, time: 1, source: 1, ioMode: 1 }).lean();
+      const by = new Map();
+      for (const r of rows) (by.get(r.userId) || by.set(r.userId, []).get(r.userId)).push(r);
+      console.log(`[biometric] diag: ${total} punches; since 1 Dec: ${rows.length} for ${by.size} staff`);
+      for (const [u, list] of [...by].slice(0, 25)) console.log(`[biometric] diag ${u}: ${list.sort((a, b) => a.time - b.time).map((r) => `${ist(r.time).slice(5, 16)}${r.source === "live" ? "L" : ""}/${r.ioMode >>> 24}`).join(" ")}`);
+      const latest = await BioPunch.find({ source: "pull" }).sort({ time: -1 }).limit(5).lean();
+      console.log(`[biometric] diag latest pulled: ${latest.map((r) => `${r.userId}@${ist(r.time)}`).join(", ")}`);
+    },
+  },
 ];
 
 async function runMigrations() {
