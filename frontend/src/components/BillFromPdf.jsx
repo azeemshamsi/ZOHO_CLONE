@@ -14,6 +14,15 @@ const readB64 = (file) =>
     r.readAsDataURL(file);
   });
 const r2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
+// TDS sections for a new TDS ledger: [section, label, usual rate].
+const TDS_SECTIONS = [
+  ["194C", "Contractors / advertising / freight (194C)", 2],
+  ["194H", "Commission or brokerage (194H)", 2],
+  ["194J", "Professional or technical fees (194J)", 10],
+  ["194I", "Rent (194I)", 10],
+  ["194Q", "Purchase of goods (194Q)", 0.1],
+];
+const isTdsLedger = (a) => a.active !== false && /tds/i.test(a.name) && ["Other Current Liability", "Other Liability", "Current Liability"].includes(a.group);
 
 // Upload a supplier's bill (PDF) → check what was read → create a purchase bill or an expense, with the PDF attached.
 export default function BillFromPdf({ kind = "bill", onClose }) {
@@ -25,8 +34,14 @@ export default function BillFromPdf({ kind = "bill", onClose }) {
   const [vendors, setVendors] = useState([]);
   const [cats, setCats] = useState([]);
   const [busy, setBusy] = useState(false);
+  const [tdsLedgers, setTdsLedgers] = useState([]);
   useEffect(() => {
     api.get("/vendors").then((r) => setVendors(r.data)).catch(() => {});
+    if (kind === "bill")
+      api
+        .get("/accounts")
+        .then((r) => setTdsLedgers(r.data.filter(isTdsLedger).map((a) => ({ code: a.code, name: a.name }))))
+        .catch(() => {});
     if (kind === "expense") api.get("/expenses/categories").then((r) => setCats(r.data)).catch(() => {});
   }, [kind]);
   const pick = async (fl, ai = false) => {
@@ -63,6 +78,11 @@ export default function BillFromPdf({ kind = "bill", onClose }) {
         sgst: p.sgst,
         igst: p.igst,
         account: "",
+        // TDS: the vendor's usual TDS ledger and rate (from earlier bills), if any.
+        tdsAccount: p.tds?.account || "",
+        tdsRate: p.tds?.account && p.tds?.rate !== null && p.tds?.rate !== undefined ? String(p.tds.rate) : "",
+        tdsMentioned: p.tds?.mentioned ?? null,
+        tdsAmount: "",
         paidThrough: "bank",
         status: "draft",
       });
@@ -76,11 +96,36 @@ export default function BillFromPdf({ kind = "bill", onClose }) {
   const taxable = !f ? 0 : multi ? r2(f.lines.reduce((s, l) => s + (Number(l.taxable) || 0), 0)) : Number(f.taxable) || 0;
   const tax = !f ? 0 : multi ? r2(f.lines.reduce((s, l) => s + ((Number(l.taxable) || 0) * (Number(l.rate) || 0)) / 100, 0)) : r2((taxable * (Number(f.rate) || 0)) / 100);
   const total = f ? r2(taxable + tax + (Number(f.adjustment) || 0)) : 0;
+  // TDS is on the taxable value (not on GST); the amount can be typed over.
+  const tdsAuto = f && f.tdsAccount ? Math.round((taxable * (Number(f.tdsRate) || 0)) / 100) : 0;
+  const tds = !f || !f.tdsAccount ? 0 : f.tdsAmount !== "" ? Number(f.tdsAmount) || 0 : tdsAuto;
+  const pickTds = async (v) => {
+    if (!v) return setF({ ...f, tdsAccount: "", tdsRate: "", tdsAmount: "" });
+    let code = v;
+    let rate = f.tdsRate;
+    if (v.startsWith("new:")) {
+      const sec = TDS_SECTIONS.find((x) => x[0] === v.slice(4));
+      try {
+        const { data: a } = await api.post("/accounts", { name: `TDS Payable u/s ${sec[0]}`, group: "Other Current Liability", description: `TDS deducted (${sec[0]})` });
+        const made = { code: String(a._id || a.code), name: a.name };
+        setTdsLedgers((l) => [...l, made]);
+        code = made.code;
+        rate = String(sec[2]);
+      } catch (e) {
+        return toast(errMsg(e), "error");
+      }
+    }
+    if (rate === "") {
+      const nm = (tdsLedgers.find((a) => a.code === code)?.name || "").toUpperCase();
+      rate = String(f.tdsMentioned ?? TDS_SECTIONS.find((x) => nm.includes(x[0]))?.[2] ?? "");
+    }
+    setF({ ...f, tdsAccount: code, tdsRate: rate, tdsAmount: "" });
+  };
   const setLine = (i, k) => (e) => setF({ ...f, lines: f.lines.map((l, j) => (j === i ? { ...l, [k]: e.target.value } : l)) });
   const create = async () => {
     setBusy(true);
     try {
-      const { data: r } = await api.post("/bill-scan/create", { kind, ...f, ai: undefined, aiAvailable: undefined, scanned: undefined, message: undefined, notes: undefined, total: undefined, cgst: undefined, sgst: undefined, igst: undefined, lines: kind === "bill" && multi ? f.lines.map((l) => ({ description: l.description || "", hsn: l.hsn || "", quantity: Number(l.quantity) || 1, unit: l.unit || "", taxable: Number(l.taxable) || 0, rate: Number(l.rate) || 0 })) : [], taxable: multi ? taxable : Number(f.taxable) || 0, rate: Number(f.rate) || 0, adjustment: kind === "bill" ? Number(f.adjustment) || 0 : 0, dueDate: f.dueDate || null, name: file?.name, data, paidThrough: f.paidThrough === "cash" ? "cash" : "bank" });
+      const { data: r } = await api.post("/bill-scan/create", { kind, ...f, ai: undefined, aiAvailable: undefined, scanned: undefined, message: undefined, notes: undefined, total: undefined, cgst: undefined, sgst: undefined, igst: undefined, lines: kind === "bill" && multi ? f.lines.map((l) => ({ description: l.description || "", hsn: l.hsn || "", quantity: Number(l.quantity) || 1, unit: l.unit || "", taxable: Number(l.taxable) || 0, rate: Number(l.rate) || 0 })) : [], taxable: multi ? taxable : Number(f.taxable) || 0, rate: Number(f.rate) || 0, adjustment: kind === "bill" ? Number(f.adjustment) || 0 : 0, tdsAccount: kind === "bill" && tds > 0 ? f.tdsAccount : "", tds: kind === "bill" ? tds : 0, tdsRate: undefined, tdsAmount: undefined, tdsMentioned: undefined, dueDate: f.dueDate || null, name: file?.name, data, paidThrough: f.paidThrough === "cash" ? "cash" : "bank" });
       toast(`${r.docType === "bill" ? "Bill" : "Expense"} created${r.attachment ? " with the PDF attached" : ""}`);
       onClose();
       nav(r.docType === "bill" ? `/bills/${r._id}` : `/expenses/${r._id}/edit`);
@@ -279,6 +324,43 @@ export default function BillFromPdf({ kind = "bill", onClose }) {
               <input readOnly value={money(total)} />
             </Field>
           </div>
+          )}
+          {kind === "bill" && (
+            <div className="card" style={{ padding: 10 }}>
+              <div className="row-4" style={{ alignItems: "end" }}>
+                <Field label="TDS" hint={f.tdsMentioned !== null && !f.tdsAccount ? `The bill mentions TDS at ${f.tdsMentioned}%` : ""}>
+                  <select value={f.tdsAccount} onChange={(e) => pickTds(e.target.value)}>
+                    <option value="">No TDS</option>
+                    {tdsLedgers.map((a) => (
+                      <option key={a.code} value={a.code}>
+                        {a.name}
+                      </option>
+                    ))}
+                    <optgroup label="Create a TDS ledger">
+                      {TDS_SECTIONS.filter((x) => !tdsLedgers.some((a) => a.name.toUpperCase().includes(x[0]))).map((x) => (
+                        <option key={x[0]} value={`new:${x[0]}`}>
+                          + {x[1]}
+                        </option>
+                      ))}
+                    </optgroup>
+                  </select>
+                </Field>
+                {f.tdsAccount && (
+                  <>
+                    <Field label={`Rate % on ${money(taxable)}`}>
+                      <input type="number" step="0.01" min="0" value={f.tdsRate} onChange={(e) => setF({ ...f, tdsRate: e.target.value, tdsAmount: "" })} />
+                    </Field>
+                    <Field label="TDS deducted (₹)">
+                      <input type="number" step="1" min="0" value={f.tdsAmount !== "" ? f.tdsAmount : tdsAuto} onChange={(e) => setF({ ...f, tdsAmount: e.target.value })} />
+                    </Field>
+                    <Field label="Payable to vendor">
+                      <input readOnly value={money(r2(total - tds))} />
+                    </Field>
+                  </>
+                )}
+              </div>
+              {f.tdsAccount && <p className="muted small" style={{ margin: "4px 0 0" }}>The bill stays at {money(total)}; {money(tds)} goes to the TDS ledger (you deposit it with the government) and the vendor is owed {money(r2(total - tds))}.</p>}
+            </div>
           )}
           {f.total > 0 && Math.abs(total - f.total) > 0.5 && <div className="alert alert-warn">The bill says {money(f.total)}; these fields make {money(total)}.</div>}
           {(f.igst > 0 || f.cgst > 0) && (

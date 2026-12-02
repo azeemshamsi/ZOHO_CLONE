@@ -15,6 +15,28 @@ const { call } = require("../utils/import/commit");
 const { store } = require("./attachments");
 
 const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+// TDS on a bill: the rate the bill mentions ("TDS of 2% applies…"), and the vendor's usual TDS ledger and rate
+// (from their earlier bills that deducted TDS).
+const TDS_RATES = [0.1, 1, 2, 5, 10, 20];
+async function tdsHint(org, vendor, lines) {
+  const text = (lines || []).join(" ");
+  const m = text.match(/(?:\bTDS\b|tax[\s-]*deducted[\s-]*at[\s-]*source)[^%]{0,100}?(\d+(?:\.\d+)?)\s*%/i);
+  const out = { mentioned: m ? Number(m[1]) : null, account: "", rate: null };
+  if (vendor) {
+    const Bill = require("../models/Bill");
+    const { chartOfAccounts } = require("../utils/ledger");
+    const tds = new Set((await chartOfAccounts(org)).filter((a) => /tds/i.test(a.name) && /liabilit/i.test(a.group)).map((a) => a.code));
+    const last = (await Bill.find({ organization: org, vendor: vendor._id }, { adjustment: 1, adjustmentAccount: 1, adjustmentRoundOff: 1, subTotal: 1, date: 1 }).sort({ date: -1 }).limit(30).lean()).find((b) => tds.has(b.adjustmentAccount));
+    if (last) {
+      out.account = last.adjustmentAccount;
+      const ded = -((last.adjustment || 0) - (last.adjustmentRoundOff || 0));
+      const pct = last.subTotal ? (ded / last.subTotal) * 100 : 0;
+      out.rate = TDS_RATES.find((r) => Math.abs(r - pct) < 0.05) ?? null;
+    }
+  }
+  if (out.rate === null && out.mentioned !== null) out.rate = out.mentioned;
+  return out;
+}
 const iso = (d) => (d ? new Date(new Date(d).getTime() + 5.5 * 3600000).toISOString().slice(0, 10) : "");
 
 router.post(
@@ -58,7 +80,8 @@ router.post(
     let vendor = null;
     if (p.supplierGstin) vendor = await Vendor.findOne({ organization: req.org, gstin: p.supplierGstin }).lean();
     if (!vendor && p.supplierName) vendor = await Vendor.findOne({ organization: req.org, displayName: new RegExp(`^${esc(p.supplierName)}$`, "i") }).lean();
-    res.send({ ...p, date: iso(p.date), dueDate: iso(p.dueDate), vendor: vendor ? { _id: vendor._id, name: vendor.displayName, gstin: vendor.gstin } : null, preview: lines.slice(0, 60), aiAvailable: hasAi });
+    const tds = await tdsHint(req.org, vendor, lines).catch(() => null);
+    res.send({ ...p, tds, date: iso(p.date), dueDate: iso(p.dueDate), vendor: vendor ? { _id: vendor._id, name: vendor.displayName, gstin: vendor.gstin } : null, preview: lines.slice(0, 60), aiAvailable: hasAi });
   })
 );
 
@@ -84,6 +107,9 @@ router.post(
           .default([]),
         rate: Joi.number().min(0).max(100).default(0),
         adjustment: Joi.number().default(0),
+        // TDS deducted (taken off what the vendor is owed, credited to the TDS ledger).
+        tdsAccount: Joi.string().allow("", null),
+        tds: Joi.number().min(0).default(0),
         account: Joi.string().allow(""), // expense account / category
         paidThrough: Joi.string().allow(""),
         status: Joi.string().valid("draft", "open").default("draft"),
@@ -116,7 +142,12 @@ router.post(
         dueDate: d.dueDate ? iso(d.dueDate) : dateIso,
         status: d.status,
         placeOfSupply: pos,
-        adjustment: d.adjustment || 0,
+        ...(d.tdsAccount && d.tds > 0
+          ? (() => {
+              if (Math.abs(d.adjustment || 0) >= 5) throw new HttpError(400, "With TDS, keep the round-off under ₹5 — add other charges as a line on the bill afterwards");
+              return { adjustment: Math.round(((d.adjustment || 0) - d.tds) * 100) / 100, adjustmentAccount: d.tdsAccount, adjustmentRoundOff: d.adjustment || 0 };
+            })()
+          : { adjustment: d.adjustment || 0 }),
         lineItems: d.lines.length
           ? d.lines.map((l) => {
               const q = l.quantity > 0 ? l.quantity : 1;
