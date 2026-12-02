@@ -14,6 +14,12 @@ const addressSchema = new mongoose.Schema(
 const organizationSchema = new mongoose.Schema(
   {
     name: { type: String, required: true, trim: true },
+    // The brand marketplace sellers see (seller login, invite and password emails) instead of the company name.
+    sellerBrand: {
+      name: { type: String, default: "" },
+      website: { type: String, default: "" },
+      logo: { type: String, default: "" },
+    },
     subscriber: { type: mongoose.Schema.Types.ObjectId, ref: "Subscriber" }, // the OrdexaGo subscription this company belongs to
     gstin: { type: String, default: "", uppercase: true, trim: true },
     state: { type: String, required: true }, // GST state code of the business

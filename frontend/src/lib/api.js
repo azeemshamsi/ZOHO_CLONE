@@ -52,20 +52,27 @@ api.interceptors.response.use(
       }
       if (d?.details?.code === "device_not_approved") window.dispatchEvent(new CustomEvent("ordexago:device-blocked", { detail: d }));
     }
+    const loginPath = () => {
+      try {
+        return localStorage.getItem("ordexago_login") === "/seller/login" ? "/seller/login" : "/login";
+      } catch {
+        return "/login";
+      }
+    };
     // Subscription expired / suspended: back to the login page with the reason.
     if (err.response?.status === 402 && !err.config.url.startsWith("/auth/login")) {
       try {
         sessionStorage.setItem("ordexago_blocked", err.response.data?.message || "Your OrdexaGo subscription has expired.");
       } catch {}
       localStorage.removeItem("mgi_token");
-      if (!window.location.pathname.startsWith("/login")) window.location.href = "/login";
+      if (!/\/login$/.test(window.location.pathname)) window.location.href = loginPath();
     }
     if (err.response?.status === 401 && !err.config.url.startsWith("/auth/")) {
       try {
         if (err.response.data?.message) sessionStorage.setItem("ordexago_blocked", err.response.data.message);
       } catch {}
       localStorage.removeItem("mgi_token");
-      window.location.href = "/login";
+      window.location.href = loginPath();
     }
     return Promise.reject(err);
   }

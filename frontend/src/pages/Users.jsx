@@ -768,13 +768,16 @@ export function AcceptInvite() {
     }
   };
   if (pending)
-    return <SignInSteps start={pending} onCancel={() => navigate("/login")} />;
+    return <SignInSteps start={pending} onCancel={() => navigate(info?.brand ? "/seller/login" : "/login")} />;
   return (
     <AuthShell
-      title={info ? `Join ${info.organization}` : "Accept invitation"}
+      brand={info?.brand || null}
+      title={info ? (info.brand ? `Your ${info.brand.name} seller login` : `Join ${info.organization}`) : "Accept invitation"}
       subtitle={
         info
-          ? `You've been invited as ${info.role}. Set a password for ${info.email}.`
+          ? info.brand
+            ? `Set a password for ${info.email} to open your seller dashboard.`
+            : `You've been invited as ${info.role}. Set a password for ${info.email}.`
           : ""
       }
     >

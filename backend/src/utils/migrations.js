@@ -810,6 +810,18 @@ const MIGRATIONS = [
       console.log(`Migration RTO → Shopify: ${ok} of ${list.length} order(s) updated`);
     },
   },
+  {
+    // Sellers see the brand, not the company: Wooden Twist / woodentwist.com on the seller login pages and emails.
+    id: "2026-12-seller-brand-wooden-twist",
+    run: async () => {
+      const Organization = require("../models/Organization");
+      const Seller = require("../models/Seller");
+      const withSellers = (await Seller.find({}, { organization: 1 }).lean()).map((s) => String(s.organization));
+      const orgs = (await Organization.find({}, { name: 1, sellerBrand: 1 }).lean()).filter((o) => /shiraz\s*handicraft/i.test(o.name || "") || withSellers.includes(String(o._id)));
+      for (const o of orgs) if (!o.sellerBrand?.name) await Organization.updateOne({ _id: o._id }, { sellerBrand: { name: "Wooden Twist", website: "woodentwist.com", logo: "/brands/woodentwist.png" } });
+      console.log(`Migration seller brand: set on ${orgs.length} compan(ies)`);
+    },
+  },
 ];
 
 async function runMigrations() {

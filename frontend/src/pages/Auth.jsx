@@ -6,7 +6,69 @@ import { STATES } from "../lib/constants";
 import Logo from "../components/Logo";
 import { Field } from "../components/ui";
 
-export function AuthShell({ title, subtitle, children, footer }) {
+// The brand marketplace sellers see (e.g. Wooden Twist) on their login pages, instead of the company name.
+export function useSellerBrand(on) {
+  const [brand, setBrand] = useState(null);
+  useEffect(() => {
+    if (!on) return;
+    api
+      .get("/auth/seller-brand")
+      .then((r) => setBrand(r.data.brand || { name: "", website: "" }))
+      .catch(() => setBrand({ name: "", website: "" }));
+  }, [on]);
+  return brand;
+}
+const siteUrl = (w) => (/^https?:\/\//.test(w) ? w : `https://${w}`);
+
+function BrandSide({ brand }) {
+  return (
+    <div className="auth-side" style={{ background: "#0b0b0b", color: "#f5d36b" }}>
+      {brand.logo ? <img src={brand.logo} alt={brand.name} style={{ width: 160, height: 160, objectFit: "contain", borderRadius: 12 }} /> : <h2 style={{ margin: 0 }}>{brand.name}</h2>}
+      <div className="auth-pitch">
+        <h2 style={{ color: "#f5d36b" }}>{brand.name} seller dashboard</h2>
+        <ul style={{ color: "#f3e7c4" }}>
+          <li>See your orders and download shipping labels</li>
+          <li>Update your stock and upload product listings</li>
+          <li>Check your purchase orders and payments</li>
+        </ul>
+      </div>
+      <p className="auth-foot" style={{ color: "#f3e7c4" }}>
+        © {new Date().getFullYear()} {brand.name}
+        {brand.website && (
+          <>
+            {" · "}
+            <a href={siteUrl(brand.website)} target="_blank" rel="noreferrer" style={{ color: "inherit" }}>
+              {brand.website}
+            </a>
+          </>
+        )}
+      </p>
+    </div>
+  );
+}
+
+export function AuthShell({ title, subtitle, children, footer, brand }) {
+  if (brand?.name)
+    return (
+      <div className="auth">
+        <BrandSide brand={brand} />
+        <div className="auth-main">
+          <div className="auth-card">
+            <div className="auth-mobile-logo" style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              {brand.logo && <img src={brand.logo} alt="" style={{ width: 44, height: 44, borderRadius: 8 }} />}
+              <div>
+                <strong>{brand.name}</strong>
+                {brand.website && <div className="muted small">{brand.website}</div>}
+              </div>
+            </div>
+            <h1>{title}</h1>
+            {subtitle && <p className="muted">{subtitle}</p>}
+            {children}
+          </div>
+          {footer && <div className="auth-switch">{footer}</div>}
+        </div>
+      </div>
+    );
   return (
     <div className="auth">
       <div className="auth-side">
@@ -210,7 +272,8 @@ export function SignInSteps({ start, onCancel }) {
   );
 }
 
-export function Login() {
+export function Login({ seller = false }) {
+  const brand = useSellerBrand(seller);
   const { signIn } = useAuth();
   const navigate = useNavigate();
   const [form, setForm] = useState({ email: "", password: "" });
@@ -247,15 +310,27 @@ export function Login() {
   };
 
   if (pending) return <SignInSteps start={pending} onCancel={() => setPending(null)} />;
+  if (seller && !brand) return null;
+  const b = seller && brand?.name ? brand : null;
 
   return (
     <AuthShell
-      title="Sign in"
-      subtitle="Welcome back to OrdexaGo."
+      brand={b}
+      title={b ? "Seller sign in" : "Sign in"}
+      subtitle={b ? `Welcome back to the ${b.name} seller dashboard.` : "Welcome back to OrdexaGo."}
       footer={
-        <>
-          Want OrdexaGo for your business? Write to <a href="mailto:help@ordexago.com">help@ordexago.com</a>
-        </>
+        b ? (
+          <>
+            Want to sell on {b.name}? Register at{" "}
+            <a href={siteUrl(b.website || "")} target="_blank" rel="noreferrer">
+              {b.website}
+            </a>
+          </>
+        ) : (
+          <>
+            Want OrdexaGo for your business? Write to <a href="mailto:help@ordexago.com">help@ordexago.com</a>
+          </>
+        )
       }
     >
       <form onSubmit={submit} className="stack">
@@ -266,7 +341,7 @@ export function Login() {
           <input type="password" required autoComplete="current-password" autoCapitalize="none" autoCorrect="off" spellCheck={false} value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
         </Field>
         <div className="right">
-          <Link to="/forgot-password" className="small">
+          <Link to={b ? "/seller/forgot-password" : "/forgot-password"} className="small">
             Forgot password?
           </Link>
         </div>
@@ -355,7 +430,9 @@ export function Signup() {
   );
 }
 
-export function ForgotPassword() {
+export function ForgotPassword({ seller = false }) {
+  const brand = useSellerBrand(seller);
+  const b = seller && brand?.name ? brand : null;
   const [email, setEmail] = useState("");
   const [msg, setMsg] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -373,9 +450,10 @@ export function ForgotPassword() {
   };
   return (
     <AuthShell
+      brand={b}
       title="Reset your password"
       subtitle="Enter your email and we'll send you a reset link."
-      footer={<Link to="/login">Back to sign in</Link>}
+      footer={<Link to={seller ? "/seller/login" : "/login"}>Back to sign in</Link>}
     >
       <form onSubmit={submit} className="stack">
         <Field label="Email">
@@ -390,7 +468,10 @@ export function ForgotPassword() {
   );
 }
 
-export function ResetPassword() {
+export function ResetPassword({ seller = false }) {
+  const brand = useSellerBrand(seller);
+  const b = seller && brand?.name ? brand : null;
+  const signInAt = seller ? "/seller/login" : "/login";
   const { id, token } = useParams();
   const [password, setPassword] = useState("");
   const [msg, setMsg] = useState(null);
@@ -404,10 +485,10 @@ export function ResetPassword() {
     }
   };
   return (
-    <AuthShell title="Choose a new password" footer={<Link to="/login">Back to sign in</Link>}>
+    <AuthShell brand={b} title="Choose a new password" footer={<Link to={signInAt}>Back to sign in</Link>}>
       {msg?.ok ? (
         <div className="alert alert-success">
-          {msg.text} <Link to="/login">Sign in</Link>
+          {msg.text} <Link to={signInAt}>Sign in</Link>
         </div>
       ) : (
         <form onSubmit={submit} className="stack">

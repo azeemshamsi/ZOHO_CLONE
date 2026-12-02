@@ -540,10 +540,12 @@ async function addLogin(req, s, name, rawEmail) {
     const base = env.APP_URL.startsWith("https://") ? env.APP_URL : req.get("origin") || env.APP_URL;
     link = `${base.replace(/\/+$/, "")}/invite/${user._id}/${rawInvite}`;
     try {
+      const brand = (await require("../models/Organization").findById(req.storeOrg, { sellerBrand: 1 }).lean())?.sellerBrand;
+      const bn = brand?.name || "OrdexaGo";
       await require("../utils/sendEmail")(
         email,
-        `Your ${s.name} seller login on OrdexaGo`,
-        `Hi ${name},\n\nYou can now see your orders, download shipping labels, update your stock, upload product listings and see your purchase orders on OrdexaGo.\n\nSet your password: ${link}\n\nThe link works for 14 days. After that, log in at ${base}/login.`,
+        `Your ${s.name} seller login on ${bn}`,
+        `Hi ${name},\n\nYou can now see your orders, download shipping labels, update your stock, upload product listings and see your purchase orders on the ${bn} seller dashboard.\n\nSet your password: ${link}\n\nThe link works for 14 days. After that, log in at ${base}/${brand?.name ? "seller/login" : "login"}.${brand?.name ? `\n\n${bn}${brand.website ? ` · ${brand.website}` : ""}` : ""}`,
       );
       emailed = true;
     } catch (e) {

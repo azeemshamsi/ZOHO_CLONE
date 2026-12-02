@@ -346,13 +346,26 @@ async function findInvite({ id, token }) {
   return user;
 }
 
+// The brand sellers see (seller login / register pages): set on the company that has the sellers.
+async function sellerBrandOf(orgId) {
+  const pick = (o) => (o?.sellerBrand?.name ? { name: o.sellerBrand.name, website: o.sellerBrand.website || "", logo: o.sellerBrand.logo || "" } : null);
+  if (orgId) return pick(await Organization.findById(orgId, { sellerBrand: 1 }).lean());
+  return pick((await Organization.find({}, { sellerBrand: 1 }).lean()).find((o) => o.sellerBrand?.name));
+}
+router.get(
+  "/seller-brand",
+  ah(async (req, res) => res.send({ brand: await sellerBrandOf(null) }))
+);
+
 // Invited user: look up the invite, then set a password to join.
 router.get(
   "/invite/:id/:token",
   ah(async (req, res) => {
     const user = await findInvite(req.params);
     const org = await Organization.findById(user.organization);
-    res.send({ name: user.name, email: user.email, organization: org?.name, role: user.role, rules: P.RULES_TEXT });
+    // A seller sees the brand (e.g. Wooden Twist), never the company's name.
+    const brand = user.role === "seller" ? await sellerBrandOf(user.organization) : null;
+    res.send({ name: user.name, email: user.email, organization: brand ? brand.name : org?.name, brand, role: user.role, rules: P.RULES_TEXT });
   })
 );
 router.post(
@@ -396,7 +409,10 @@ router.post(
       audit.log(req, "password_reset_requested", { user: user._id, organization: user.organization, email: user.email });
       const t = await createToken(user._id, "reset");
       try {
-        await sendEmail(user.email, "Reset your OrdexaGo password", `Hello ${user.name || ""},\n\nReset your OrdexaGo password (the link works for 1 hour):\n${env.APP_URL}/reset-password/${user._id}/${t.token}\n\nIf you didn't ask for this, ignore this email.`);
+        const brand = user.role === "seller" ? await sellerBrandOf(user.organization) : null;
+        if (brand)
+          await sendEmail(user.email, `Reset your ${brand.name} seller password`, `Hello ${user.name || ""},\n\nReset your ${brand.name} seller dashboard password (the link works for 1 hour):\n${env.APP_URL}/seller/reset-password/${user._id}/${t.token}\n\nIf you didn't ask for this, ignore this email.\n\n${brand.name}${brand.website ? ` · ${brand.website}` : ""}`);
+        else await sendEmail(user.email, "Reset your OrdexaGo password", `Hello ${user.name || ""},\n\nReset your OrdexaGo password (the link works for 1 hour):\n${env.APP_URL}/reset-password/${user._id}/${t.token}\n\nIf you didn't ask for this, ignore this email.`);
       } catch {
         throw new HttpError(502, "We couldn't send the email just now. Please try again in a few minutes.");
       }

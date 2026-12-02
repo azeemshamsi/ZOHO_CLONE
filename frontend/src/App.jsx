@@ -90,6 +90,9 @@ export default function App() {
     <>
       <Routes>
         <Route path="/login" element={<PublicOnly><Login /></PublicOnly>} />
+        <Route path="/seller/login" element={<PublicOnly><Login seller /></PublicOnly>} />
+        <Route path="/seller/forgot-password" element={<ForgotPassword seller />} />
+        <Route path="/seller/reset-password/:id/:token" element={<ResetPassword seller />} />
         <Route path="/signup" element={<PublicOnly><Signup /></PublicOnly>} />
         <Route path="/privacy" element={<Privacy />} />
         <Route path="/forgot-password" element={<ForgotPassword />} />

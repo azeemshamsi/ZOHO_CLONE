@@ -274,6 +274,12 @@ export default function Layout() {
   const mod = location.pathname === "/" ? HOME_MODS : moduleOf(location.pathname);
   const isSuper = SUPER_PATHS.some((p) => location.pathname.startsWith(p));
   const isSeller = user?.role === "seller";
+  // Where a signed-out / expired session goes: sellers to their branded login.
+  try {
+    if (user) localStorage.setItem("ordexago_login", isSeller ? "/seller/login" : "/login");
+  } catch {
+    /* storage off */
+  }
   const sellerPage = location.pathname === "/seller" || location.pathname.startsWith("/seller/");
   const level = sellerPage ? (isSeller ? "full" : "none") : isSuper ? (user?.superadmin ? "full" : "none") : mod ? levelOf(user, mod) : "full";
   // A marketplace seller sees only their dashboard.
@@ -380,7 +386,7 @@ export default function Layout() {
                   <button
                     onClick={() => {
                       signOut();
-                      navigate("/login");
+                      navigate(isSeller ? "/seller/login" : "/login");
                     }}
                   >
                     <Icon name="logout" size={16} /> Sign out
