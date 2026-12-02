@@ -28,7 +28,7 @@ function byDay(punches) {
   const sorted = [...punches].sort((a, b) => a.time - b.time);
   let last = null;
   for (const p of sorted) {
-    if (last && p.time - last < 60000) continue;
+    if (last && p.time - last < 180000) continue; // a second press within 3 minutes is the same punch
     last = p.time;
     const d = istDate(p.time);
     if (!out.has(d)) out.set(d, []);
@@ -37,12 +37,17 @@ function byDay(punches) {
   return out;
 }
 
+// Time out between punches is taken off for hourly staff (setting per person; monthly staff: first to last punch
+// unless switched on). Punches pair up in order: in, out, in, out…
+const countsGaps = (emp) => (emp.deductGaps === true || emp.deductGaps === false ? emp.deductGaps : emp.payType !== "monthly");
+
 // One day for one person.
 function dayOf(emp, date, times = [], edit = null, holidays = new Map()) {
   const off = weekday(date) === (emp.weeklyOff ?? 0);
   const holiday = holidays.get(date) || "";
   const kind = off ? "off" : holiday ? "holiday" : "work";
-  const d = { date, kind, holiday, punches: times.map(istHM), in: "", out: "", hours: 0, status: "", edited: !!edit, note: edit?.note || "" };
+  const d = { date, kind, holiday, punches: times.map(istHM), in: "", out: "", hours: 0, away: 0, status: "", edited: !!edit, note: edit?.note || "" };
+  const gaps = countsGaps(emp);
   let mins = null;
   if (edit && edit.status) d.status = edit.status; // leave / absent
   else if (edit && hm(edit.in) !== null && hm(edit.out) !== null) {
@@ -50,6 +55,22 @@ function dayOf(emp, date, times = [], edit = null, holidays = new Map()) {
     d.out = edit.out;
     mins = hm(edit.out) - hm(edit.in);
     if (mins < 0) mins += 1440;
+    if (edit.away > 0) {
+      d.away = r2(edit.away / 60);
+      mins -= edit.away;
+    }
+  } else if (gaps && times.length >= 2) {
+    d.in = istHM(times[0]);
+    d.out = istHM(times[times.length - (times.length % 2 ? 2 : 1)]);
+    mins = 0;
+    const outs = [];
+    for (let i = 0; i + 1 < times.length; i += 2) {
+      mins += (times[i + 1] - times[i]) / 60000;
+      if (i + 2 < times.length) outs.push(`${istHM(times[i + 1])}–${istHM(times[i + 2])}`);
+    }
+    if (outs.length) d.outs = outs;
+    d.away = r2(((times[times.length - (times.length % 2 ? 2 : 1)] - times[0]) / 60000 - mins) / 60);
+    if (times.length % 2) d.incomplete = istHM(times[times.length - 1]); // the last "in" has no "out"
   } else if (times.length >= 2) {
     d.in = istHM(times[0]);
     d.out = istHM(times[times.length - 1]);
@@ -59,7 +80,7 @@ function dayOf(emp, date, times = [], edit = null, holidays = new Map()) {
     d.status = "missing";
   }
   if (mins !== null) {
-    if (mins >= 240 && emp.breakMinutes > 0) mins -= emp.breakMinutes;
+    if (mins >= 240 && emp.breakMinutes > 0 && !d.outs?.length && !d.away) mins -= emp.breakMinutes;
     d.hours = r2(Math.max(0, mins) / 60);
     d.status = "present";
   }
@@ -103,6 +124,7 @@ function monthOf(emp, month, punches, edits = [], holidays = new Map(), adjustme
       t.workHours += d.hours;
       if (d.status === "present") {
         t.present++;
+        if (d.incomplete) t.missing++;
         if (d.hours < daily) t.short += daily - d.hours;
         else t.overtime += d.hours - daily;
       } else {

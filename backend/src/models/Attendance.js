@@ -71,6 +71,7 @@ const Employee = mongoose.model(
       weeklyOff: { type: Number, default: 0 }, // 0 = Sunday
       paidLeaves: { type: Number, default: 0 }, // per month
       breakMinutes: { type: Number, default: 0 }, // taken off a day of 4+ hours
+      deductGaps: { type: Boolean, default: null }, // time out between punches taken off; null = hourly yes, monthly no
       phone: { type: String, default: "" },
       joinDate: { type: String, default: "" }, // YYYY-MM-DD
       leftDate: { type: String, default: "" },
@@ -90,6 +91,7 @@ const AttendanceEdit = mongoose.model(
       date: { type: String, required: true }, // YYYY-MM-DD
       in: { type: String, default: "" }, // HH:MM
       out: { type: String, default: "" },
+      away: { type: Number, default: 0 }, // minutes out during the day, taken off
       status: { type: String, default: "" }, // "" (use times), leave, absent
       note: { type: String, default: "" },
       by: { type: String, default: "" },

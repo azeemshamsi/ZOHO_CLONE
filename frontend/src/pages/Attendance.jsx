@@ -27,6 +27,7 @@ const TABS = [
 function statusPill(d) {
   if (!d) return null;
   if (d.today && d.status === "in") return <span className="pill pill-blue">In since {d.in}</span>;
+  if (d.status === "present" && d.incomplete) return <span className="pill pill-amber">Punch missing after {d.incomplete}</span>;
   if (d.status === "present") return <span className="pill pill-green">Present</span>;
   if (d.status === "missing") return <span className="pill pill-amber">Punch missing</span>;
   if (d.status === "leave") return <span className="pill pill-blue">{d.paidLeave ? "Paid leave" : "Leave"}</span>;
@@ -64,7 +65,7 @@ export default function Attendance() {
   const [v, setV] = useState(0);
   const saveEdit = async (e) => {
     try {
-      await api.put("/attendance/edit", { employee: e.employee, date: e.date, in: e.in || "", out: e.out || "", status: e.status || "", note: e.note || "" });
+      await api.put("/attendance/edit", { employee: e.employee, date: e.date, in: e.in || "", out: e.out || "", away: Math.round(Number(e.away) || 0), status: e.status || "", note: e.note || "" });
       toast("Saved");
       setEdit(null);
       setV((x) => x + 1);
@@ -135,6 +136,11 @@ export default function Attendance() {
                   <input type="time" value={edit.out || ""} onChange={(e) => setEdit({ ...edit, out: e.target.value })} />
                 </Field>
               </div>
+            )}
+            {!edit.status && (
+              <Field label="Time out in between (minutes)" hint="Lunch or going out, taken off the hours">
+                <input type="number" min="0" max="1440" value={edit.away ?? ""} onChange={(e) => setEdit({ ...edit, away: e.target.value })} />
+              </Field>
             )}
             <Field label="Note">
               <input value={edit.note || ""} onChange={(e) => setEdit({ ...edit, note: e.target.value })} placeholder="e.g. forgot to punch out" />
@@ -207,6 +213,11 @@ function Daily({ v, onEdit, emps, goStaff }) {
                   <td>{day.out || "—"}</td>
                   <td className="num">
                     {day.hours ? day.hours.toFixed(2) : "—"}
+                    {day.away > 0 && (
+                      <div className="small muted" title={day.outs?.join(", ")}>
+                        {day.away.toFixed(2)} h out{day.outs?.length ? ` (${day.outs.join(", ")})` : ""}
+                      </div>
+                    )}
                     {day.status === "present" && day.kind === "work" && (
                       <div className="small" style={{ color: day.hours >= e.dailyHours ? "#15803d" : "#b91c1c" }}>
                         {day.hours >= e.dailyHours ? `+${(day.hours - e.dailyHours).toFixed(2)} OT` : `−${(e.dailyHours - day.hours).toFixed(2)} short`}
@@ -218,7 +229,7 @@ function Daily({ v, onEdit, emps, goStaff }) {
                     {day.edited && <div className="muted small">corrected{day.note ? `: ${day.note}` : ""}</div>}
                   </td>
                   <td>
-                    <button className="link-btn small" onClick={() => onEdit({ employee: e._id, name: e.name, date, in: day.in, out: day.out, status: day.edited && ["leave", "absent"].includes(day.status) ? day.status : "", note: day.note, punches: day.punches, edited: day.edited })}>
+                    <button className="link-btn small" onClick={() => onEdit({ employee: e._id, name: e.name, date, in: day.in, out: day.out, away: day.away ? Math.round(day.away * 60) : "", status: day.edited && ["leave", "absent"].includes(day.status) ? day.status : "", note: day.note, punches: day.punches, edited: day.edited })}>
                       Correct
                     </button>
                   </td>
@@ -251,7 +262,7 @@ function MonthSheet({ v, onEdit }) {
   const cell = (day) => {
     if (day.kind === "out" || day.future) return { t: "", bg: "" };
     if (day.today && day.status === "in") return { t: "in", bg: "#dbeafe" };
-    if (day.hours) return { t: day.hours.toFixed(1), bg: day.kind !== "work" ? "#e0e7ff" : "" };
+    if (day.hours) return { t: day.hours.toFixed(1), bg: day.incomplete ? "#fef3c7" : day.kind !== "work" ? "#e0e7ff" : "" };
     if (day.status === "missing") return { t: "?", bg: "#fef3c7" };
     if (day.status === "leave" || day.paidLeave) return { t: day.paidLeave ? "PL" : "L", bg: "#e0f2fe" };
     if (day.kind === "off") return { t: "WO", bg: "#f3f4f6" };
@@ -294,9 +305,9 @@ function MonthSheet({ v, onEdit }) {
                       <td
                         key={day.date}
                         className="num"
-                        title={`${day.date}${day.punches?.length ? ` · punches ${day.punches.join(", ")}` : ""}${day.edited ? " · corrected" : ""}`}
+                        title={`${day.date}${day.punches?.length ? ` · punches ${day.punches.join(", ")}` : ""}${day.away ? ` · ${day.away} h out` : ""}${day.edited ? " · corrected" : ""}`}
                         style={{ padding: "4px 3px", background: c.bg, cursor: day.kind === "out" || day.future ? "default" : "pointer", fontWeight: day.edited ? 700 : undefined }}
-                        onClick={() => day.kind !== "out" && !day.future && onEdit({ employee: r.employee._id, name: r.employee.name, date: day.date, in: day.in, out: day.out, status: day.edited && ["leave", "absent"].includes(day.status) ? day.status : "", note: day.note, punches: day.punches, edited: day.edited })}
+                        onClick={() => day.kind !== "out" && !day.future && onEdit({ employee: r.employee._id, name: r.employee.name, date: day.date, in: day.in, out: day.out, away: day.away ? Math.round(day.away * 60) : "", status: day.edited && ["leave", "absent"].includes(day.status) ? day.status : "", note: day.note, punches: day.punches, edited: day.edited })}
                       >
                         {c.t}
                       </td>
@@ -551,6 +562,7 @@ function Payslip({ s }) {
             <th>Date</th>
             <th>In</th>
             <th>Out</th>
+            <th className="num">Out between</th>
             <th className="num">Hours</th>
             <th></th>
           </tr>
@@ -565,6 +577,7 @@ function Payslip({ s }) {
                 </td>
                 <td>{d.in}</td>
                 <td>{d.out}</td>
+                <td className="num">{d.away ? `${d.away} h` : ""}</td>
                 <td className="num">{d.hours || ""}</td>
                 <td>{d.hours ? (d.kind !== "work" ? "overtime (off day)" : "") : d.status === "leave" || d.paidLeave ? (d.paidLeave ? "paid leave" : "leave") : d.kind === "off" ? "weekly off" : d.kind === "holiday" ? d.holiday : d.status === "missing" ? "punch missing" : d.today ? "" : "absent"}</td>
               </tr>
@@ -575,7 +588,7 @@ function Payslip({ s }) {
   );
 }
 
-const blank = { name: "", deviceUserId: "", devId: "", category: "", payType: "hourly", rate: "", dailyHours: 8, weeklyOffPaid: true, weeklyOff: 0, paidLeaves: 0, breakMinutes: 0, phone: "", joinDate: "", leftDate: "", active: true, notes: "" };
+const blank = { name: "", deviceUserId: "", devId: "", category: "", payType: "hourly", rate: "", dailyHours: 8, weeklyOffPaid: true, weeklyOff: 0, paidLeaves: 0, breakMinutes: 0, deductGaps: null, phone: "", joinDate: "", leftDate: "", active: true, notes: "" };
 function Staff({ emps, devs, reload }) {
   const [f, setF] = useState(null);
   const [del, setDel] = useState(null);
@@ -764,10 +777,19 @@ function Staff({ emps, devs, reload }) {
               <Field label="Extra paid leaves a month" hint="Absent days up to this many are paid">
                 <input type="number" min="0" max="31" step="0.5" value={f.paidLeaves} onChange={set("paidLeaves")} />
               </Field>
-              <Field label="Break to deduct (minutes)" hint="Taken off a day of 4+ hours (first to last punch). 0 if they punch out for lunch… or if lunch is paid">
-                <input type="number" min="0" max="240" value={f.breakMinutes} onChange={set("breakMinutes")} />
+              <Field label="Time out between punches">
+                <select value={f.deductGaps === null || f.deductGaps === undefined ? "" : String(f.deductGaps)} onChange={(e) => setF({ ...f, deductGaps: e.target.value === "" ? null : e.target.value === "true" })}>
+                  <option value="">{f.payType === "monthly" ? "Monthly staff: not taken off (first to last punch)" : "Hourly staff: taken off (lunch, going out)"}</option>
+                  <option value="true">Always taken off</option>
+                  <option value="false">Never — count first to last punch</option>
+                </select>
               </Field>
             </div>
+            {(f.deductGaps === false || (f.deductGaps !== true && f.payType === "monthly")) && (
+              <Field label="Lunch break to deduct (minutes)" hint="Taken off a day of 4+ hours when they don't punch out for lunch. 0 if lunch is paid">
+                <input type="number" min="0" max="240" value={f.breakMinutes} onChange={set("breakMinutes")} />
+              </Field>
+            )}
             <div className="row-2">
               <Field label="Joined on">
                 <input type="date" value={f.joinDate} onChange={set("joinDate")} />

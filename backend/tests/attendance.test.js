@@ -131,3 +131,21 @@ test("a big answer sent in numbered blocks is put back together before reading",
   }
   assert.deepEqual(saved.punches.map((p) => p.userId), ["101", "102", "103", "104", "105"]);
 });
+
+test("hourly staff: time out between punches is taken off; monthly staff: first to last", () => {
+  const p = ["10:00", "12:00", "14:00", "20:00"].map((t) => ({ time: ist(`2026-12-02T${t}:00`) }));
+  const h = C.monthOf({ payType: "hourly", rate: 100, dailyHours: 8, weeklyOffPaid: false, weeklyOff: 0 }, "2026-12", p, [], new Map(), [], "2026-12-03");
+  const d = h.days[1];
+  assert.equal(d.hours, 8);
+  assert.equal(d.away, 2);
+  assert.deepEqual(d.outs, ["12:00–14:00"]);
+  assert.equal(d.out, "20:00");
+  const m = C.monthOf({ payType: "monthly", rate: 30000, dailyHours: 9, weeklyOffPaid: true, weeklyOff: 0 }, "2026-12", p, [], new Map(), [], "2026-12-03");
+  assert.equal(m.days[1].hours, 10);
+  // Forgot the evening punch: the morning stretch counts, the day is flagged.
+  const q = ["10:00", "12:00", "14:00"].map((t) => ({ time: ist(`2026-12-02T${t}:00`) }));
+  const x = C.monthOf({ payType: "hourly", rate: 100, dailyHours: 8, weeklyOff: 0 }, "2026-12", q, [], new Map(), [], "2026-12-03");
+  assert.equal(x.days[1].hours, 2);
+  assert.equal(x.days[1].incomplete, "14:00");
+  assert.equal(x.totals.missing, 1);
+});

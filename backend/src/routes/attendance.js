@@ -150,6 +150,7 @@ const empSchema = Joi.object({
   weeklyOff: Joi.number().integer().min(0).max(6).default(0),
   paidLeaves: Joi.number().min(0).max(31).default(0),
   breakMinutes: Joi.number().integer().min(0).max(240).default(0),
+  deductGaps: Joi.boolean().allow(null).default(null),
   phone: Joi.string().allow("").max(20).default(""),
   joinDate: Joi.string().pattern(DATE).allow("").default(""),
   leftDate: Joi.string().pattern(DATE).allow("").default(""),
@@ -279,6 +280,7 @@ router.put(
         date: Joi.string().pattern(DATE).required(),
         in: Joi.string().pattern(/^\d{1,2}:\d{2}$/).allow("").default(""),
         out: Joi.string().pattern(/^\d{1,2}:\d{2}$/).allow("").default(""),
+        away: Joi.number().integer().min(0).max(1440).default(0),
         status: Joi.string().valid("", "leave", "absent", "clear").default(""),
         note: Joi.string().allow("").max(200).default(""),
       }),
@@ -292,7 +294,7 @@ router.put(
       return res.send({ ok: true });
     }
     if (!d.status && (!d.in || !d.out)) throw new HttpError(400, "Enter both the in and out times, or mark leave / absent");
-    await AttendanceEdit.findOneAndUpdate({ organization: req.org, employee: emp._id, date: d.date }, { $set: { in: d.in, out: d.out, status: d.status, note: d.note, by: req.user?.name || "" } }, { upsert: true });
+    await AttendanceEdit.findOneAndUpdate({ organization: req.org, employee: emp._id, date: d.date }, { $set: { in: d.in, out: d.out, away: d.status ? 0 : d.away, status: d.status, note: d.note, by: req.user?.name || "" } }, { upsert: true });
     audit(req, "attendance_edited", { name: emp.name, date: d.date, in: d.in, out: d.out, status: d.status });
     res.send({ ok: true });
   })
@@ -363,8 +365,8 @@ router.get(
     const grid = [["Staff", ...m.days.map((d) => d.slice(8)), "Hours"]];
     for (const r of m.rows) grid.push([r.employee.name, ...r.days.map((d) => (d.kind === "out" || d.future ? "" : d.hours ? d.hours : d.status === "leave" ? "L" : d.paidLeave ? "PL" : d.kind !== "work" ? (d.kind === "off" ? "WO" : "H") : d.status === "missing" ? "?" : d.status === "absent" ? "A" : "")), r.totals.worked]);
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(grid), "Hours by day");
-    const punch = [["Date", "Staff", "In", "Out", "Hours", "All punches", "Status", "Note"]];
-    for (const r of m.rows) for (const d of r.days) if (d.kind !== "out" && !d.future && (d.punches?.length || d.edited)) punch.push([d.date, r.employee.name, d.in, d.out, d.hours, (d.punches || []).join(" "), d.edited ? "corrected" : d.status, d.note]);
+    const punch = [["Date", "Staff", "In", "Out", "Time out (h)", "Out between", "Hours", "All punches", "Status", "Note"]];
+    for (const r of m.rows) for (const d of r.days) if (d.kind !== "out" && !d.future && (d.punches?.length || d.edited)) punch.push([d.date, r.employee.name, d.in, d.out, d.away || "", (d.outs || []).join(", "), d.hours, (d.punches || []).join(" "), d.edited ? "corrected" : d.incomplete ? `punch missing after ${d.incomplete}` : d.status, d.note]);
     punch.splice(1, punch.length - 1, ...punch.slice(1).sort((a, b) => (a[0] + a[1]).localeCompare(b[0] + b[1])));
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(punch), "Punches");
     res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
