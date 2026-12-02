@@ -29,7 +29,9 @@ const isService = (hsn) => String(hsn || "").startsWith("99");
 // Uttar Pradesh, 226010" → Lucknow).
 const STATE_NAMES = new Set(require("./states").STATES.map(([, n]) => n.toLowerCase()).concat(["india", "up", "u.p.", "orissa", "pondicherry", "uttaranchal"]));
 async function withCity(a) {
-  const addr = { ...(a || {}) };
+  // Mongoose sub-documents (the company's address) must be turned into plain objects before copying.
+  const plain = a && typeof a.toObject === "function" ? a.toObject() : a;
+  const addr = { ...(plain || {}) };
   if (addr.city && addr.city.trim().length >= 3) return addr;
   const p = String(addr.pincode || "").trim();
   if (/^[1-9][0-9]{5}$/.test(p)) {
@@ -91,7 +93,7 @@ async function buildEInvoice(org, doc, kind) {
   // The invoice's billing address; anything missing there (city, PIN) from the customer's saved address.
   const base = doc.billingAddress?.street || doc.billingAddress?.pincode ? doc.billingAddress : customer?.billingAddress || {};
   const cb = customer?.billingAddress || {};
-  const ba = await withCity({ ...base, pincode: base.pincode || cb.pincode, city: base.city || (String(cb.pincode || "") === String(base.pincode || cb.pincode || "") ? cb.city : "") });
+  const ba = await withCity({ ...(typeof base.toObject === "function" ? base.toObject() : base), pincode: base.pincode || cb.pincode, city: base.city || (String(cb.pincode || "") === String(base.pincode || cb.pincode || "") ? cb.city : "") });
   if (!exp) {
     if (!doc.customerGstin || !GSTIN_RX.test(doc.customerGstin)) errors.push("Customer GSTIN is missing or invalid");
     if (!ba.street || ba.street.trim().length < 3) errors.push("Customer address line is missing");
