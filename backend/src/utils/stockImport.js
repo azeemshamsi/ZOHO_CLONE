@@ -343,7 +343,12 @@ async function apply(org, user, buffer, opts = {}) {
       await Item.bulkWrite(ops.slice(i, i + 500), { ordered: false });
     }
   };
-  await bulk(p.virtual.changes.map((v) => ({ updateOne: { filter: { _id: v.item, organization: org }, update: { $set: { virtualStock: v.to } } } })), "Virtual stock");
+  // Items on the Shopify store get stock sync turned on, so the virtual stock reaches Shopify.
+  const onStore = (it) => it && !it.seller && (it.shopifyVariantId || (it.shopifyLinks || []).some((l) => l.variantId));
+  await bulk(
+    p.virtual.changes.map((v) => ({ updateOne: { filter: { _id: v.item, organization: org }, update: { $set: { virtualStock: v.to, ...(onStore(virtual.get(String(v.item))?.item) ? { shopifySync: true } : {}) } } } })),
+    "Virtual stock",
+  );
   // 1b. Zakat cost from the file's cost price (for profit and Shopify's cost per item; not the accounts).
   await bulk(p.zakat.changes.map((z) => ({ updateOne: { filter: { _id: z.item, organization: org }, update: { $set: { zakatCost: z.to } } } })), "ZC");
   step("Racks and opening stock");
@@ -375,6 +380,8 @@ async function apply(org, user, buffer, opts = {}) {
     await RackMove.create({ organization: org, item: m.item, warehouse: m.warehouse?._id || null, from: m.move < 0 ? id : null, to: m.move > 0 ? id : null, qty: Math.abs(m.move), note: "Stock import", user: user?.name || "" });
     moved++;
   }
+  // Send the new stock to Shopify now (in the background).
+  setImmediate(() => require("./shopify/inventory").pushOrg(String(org)).then((r) => console.log(`[stock-import] Shopify push: ${JSON.stringify(r).slice(0, 300)}`)).catch((e) => console.error(`[stock-import] Shopify push failed: ${e.message}`)));
   return { ...strip(p), done: { trackingOn: turnOn.length, itemsCreated: created, zakatSet: p.zakat.changes.length, virtualSet: p.virtual.changes.length, virtualItems: virtual.size, racksCreated: made.size, rackMoves: moved, openingSet, openingValue: p.opening.value, draftsRemoved: drafts.map((a) => a.number) } };
 }
 

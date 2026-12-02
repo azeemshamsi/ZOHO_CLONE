@@ -16,7 +16,7 @@ export default function MergeItems({ onClose, onDone }) {
       .get("/items/duplicates")
       .then((r) => {
         setRows(r.data);
-        setSel(new Set(r.data.filter((x) => x.kind === "exact").map((x) => String(x.from._id))));
+        setSel(new Set()); // nothing is merged unless you tick it
       })
       .catch((e) => (toast(errMsg(e), "error"), setRows([])));
   useEffect(() => {
@@ -48,7 +48,7 @@ export default function MergeItems({ onClose, onDone }) {
   return (
     <Modal open wide title="Merge duplicate items" onClose={onClose}>
       <p className="small muted" style={{ marginTop: 0 }}>
-        Merging moves everything from the duplicate to the item you keep: invoices, bills, credit notes, orders, stock adjustments, transfers, rack stock, opening stock and virtual stock. The duplicate stays (inactive, marked "merged") so
+        Optional — nothing is merged unless you tick it. Merging moves everything from the duplicate to the item you keep: invoices, bills, credit notes, orders, stock adjustments, transfers, rack stock, opening stock and virtual stock. The duplicate stays (inactive, marked "merged") so
         its history isn't lost. Your account totals don't change — only which item the stock and its cost belong to, so the kept item's stock becomes the two added together.
       </p>
       {!rows ? (

@@ -115,7 +115,10 @@ router.post(
     const before = it.virtualStock || 0;
     const after = Math.max(0, r2(before + d.add));
     it.virtualStock = after;
+    // On the Shopify store: sync on, so the virtual stock reaches Shopify.
+    if (!it.seller && (it.shopifyVariantId || (it.shopifyLinks || []).some((l) => l.variantId))) it.shopifySync = true;
     await it.save();
+    require("../utils/shopify/inventory").schedulePush(String(req.org), 2000);
     await require("../utils/audit").log(req, "virtual_stock", { target: it.sku || it.name, meta: { from: before, to: after, note: d.note || "" } });
     fresh(req.org);
     res.send({ virtual: after });

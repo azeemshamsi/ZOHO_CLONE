@@ -822,6 +822,25 @@ const MIGRATIONS = [
       console.log(`Migration seller brand: set on ${orgs.length} compan(ies)`);
     },
   },
+  {
+    // Imported virtual stock never reached Shopify: the items' stock sync was off. Turn it on for store items with
+    // virtual stock and push.
+    id: "2026-12-virtual-stock-to-shopify",
+    run: async () => {
+      const Item = require("../models/Item");
+      const ShopifyStore = require("../models/ShopifyStore");
+      const list = (await Item.find({ virtualStock: { $gt: 0 } }, { organization: 1, shopifySync: 1, shopifyVariantId: 1, "shopifyLinks.variantId": 1, seller: 1 }).lean()).filter((i) => i.shopifySync !== true && !i.seller && (i.shopifyVariantId || (i.shopifyLinks || []).some((l) => l.variantId)));
+      for (let k = 0; k < list.length; k += 500) await Item.bulkWrite(list.slice(k, k + 500).map((i) => ({ updateOne: { filter: { _id: i._id }, update: { $set: { shopifySync: true } } } })), { ordered: false });
+      const orgs = [...new Set(list.map((i) => String(i.organization)))];
+      console.log(`Migration virtual stock → Shopify: sync turned on for ${list.length} item(s)`);
+      for (const org of orgs) {
+        const st = await ShopifyStore.findOne({ organization: org }, { inventorySync: 1, locationId: 1, connected: 1 }).lean();
+        console.log(`Migration virtual stock → Shopify: store sync ${st?.inventorySync ? "on" : "OFF"}, location ${st?.locationId ? "set" : "MISSING"}`);
+        const r = await require("./shopify/inventory").pushOrg(org).catch((e) => ({ error: e.message }));
+        console.log(`Migration virtual stock → Shopify: push ${JSON.stringify(r).slice(0, 400)}`);
+      }
+    },
+  },
 ];
 
 async function runMigrations() {
