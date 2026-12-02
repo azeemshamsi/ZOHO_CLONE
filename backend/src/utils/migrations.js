@@ -822,63 +822,6 @@ const MIGRATIONS = [
       console.log(`Migration seller brand: set on ${orgs.length} compan(ies)`);
     },
   },
-  {
-    // Read-only check: duplicate SKUs (e.g. AFR1449) and items created today, per company.
-    id: "2026-12-diag-duplicate-skus-1",
-    run: async () => {
-      const Item = require("../models/Item");
-      const Organization = require("../models/Organization");
-      const orgs = await Organization.find({}, { name: 1 }).lean();
-      const name = (id) => orgs.find((o) => String(o._id) === String(id))?.name || id;
-      const all = await Item.find({}, { organization: 1, sku: 1, name: 1, source: 1, shopifyVariantId: 1, "shopifyLinks.variantId": 1, "shopifyLinks.sku": 1, createdAt: 1, active: 1, trackInventory: 1, openingStock: 1, virtualStock: 1 }).lean();
-      for (const it of all.filter((i) => /^afr1449$/i.test(String(i.sku || "").trim()) || (i.shopifyLinks || []).some((l) => /^afr1449$/i.test(String(l.sku || "")))))
-        console.log(`Migration diag AFR1449: ${it._id} org=${name(it.organization)} sku=${it.sku} name="${it.name}" source=${it.source} variant=${it.shopifyVariantId || "-"} links=${(it.shopifyLinks || []).length} created=${new Date(it.createdAt).toISOString()} active=${it.active} track=${it.trackInventory} opening=${it.openingStock} virtual=${it.virtualStock}`);
-      const today = new Date(Date.now() - 30 * 3600000);
-      const fresh = all.filter((i) => new Date(i.createdAt) >= today);
-      console.log(`Migration diag: ${fresh.length} item(s) created in the last 30h: ${[...new Set(fresh.map((i) => name(i.organization)))].join(", ")}`);
-      const by = new Map();
-      for (const i of all) {
-        const k = `${i.organization}|${String(i.sku || "").trim().toUpperCase()}`;
-        if (!i.sku) continue;
-        by.set(k, (by.get(k) || 0) + 1);
-      }
-      const dupSame = [...by.entries()].filter(([, n]) => n > 1);
-      console.log(`Migration diag: ${dupSame.length} SKU(s) duplicated within a company; e.g. ${dupSame.slice(0, 10).map(([k, n]) => `${k.split("|")[1]}×${n}`).join(", ")}`);
-      const cross = new Map();
-      for (const i of all) if (i.sku) cross.set(String(i.sku).trim().toUpperCase(), new Set([...(cross.get(String(i.sku).trim().toUpperCase()) || []), String(i.organization)]));
-      const inBoth = [...cross.entries()].filter(([, s]) => s.size > 1);
-      console.log(`Migration diag: ${inBoth.length} SKU(s) exist in more than one company; ${fresh.filter((i) => inBoth.some(([k]) => k === String(i.sku || "").trim().toUpperCase())).length} of today's new items are such`);
-      const dupVar = new Map();
-      for (const i of all) if (i.shopifyVariantId) dupVar.set(i.shopifyVariantId, [...(dupVar.get(i.shopifyVariantId) || []), i]);
-      const dv = [...dupVar.values()].filter((l) => l.length > 1);
-      console.log(`Migration diag: ${dv.length} Shopify variant(s) linked to more than one item; e.g. ${dv.slice(0, 5).map((l) => l.map((i) => `${i.sku}@${name(i.organization)}`).join("/")).join(", ")}`);
-    },
-  },
-  {
-    // Read-only check 2: what looks like AFR1449, and where today's new items came from.
-    id: "2026-12-diag-duplicate-skus-2",
-    run: async () => {
-      const Item = require("../models/Item");
-      const all = await Item.find({}, { organization: 1, sku: 1, name: 1, source: 1, shopifyVariantId: 1, createdAt: 1, active: 1, trackInventory: 1, virtualStock: 1, "shopifyLinks.sku": 1 }).lean();
-      const ref = all.find((i) => i.sku === "AFR1449");
-      for (const it of all.filter((i) => /1449/.test(`${i.sku} ${i.name}`) || (ref && i.name === ref.name && i._id !== ref._id)))
-        console.log(`Migration diag2 like-AFR1449: ${it._id} sku="${it.sku}" name="${String(it.name).slice(0, 70)}" source=${it.source} variant=${it.shopifyVariantId || "-"} created=${new Date(it.createdAt).toISOString()} active=${it.active} virtual=${it.virtualStock}`);
-      const since = new Date(Date.now() - 30 * 3600000);
-      const fresh = all.filter((i) => new Date(i.createdAt) >= since);
-      const count = (f) => {
-        const m = new Map();
-        for (const i of fresh) m.set(f(i), (m.get(f(i)) || 0) + 1);
-        return [...m.entries()].sort((a, b) => b[1] - a[1]).slice(0, 12).map(([k, n]) => `${k}:${n}`).join(", ");
-      };
-      console.log(`Migration diag2 new by source: ${count((i) => i.source || "-")}`);
-      console.log(`Migration diag2 new by hour (UTC): ${count((i) => new Date(i.createdAt).toISOString().slice(0, 13))}`);
-      console.log(`Migration diag2 new sku kind: ${count((i) => (!i.sku ? "no sku" : /^SHOPIFY-/i.test(i.sku) ? "SHOPIFY-id" : "sku"))}`);
-      const names = new Map();
-      for (const i of all) names.set(i.name, [...(names.get(i.name) || []), i]);
-      const sameName = [...names.values()].filter((l) => l.length > 1);
-      console.log(`Migration diag2: ${sameName.length} names used by more than one item; with a new one: ${sameName.filter((l) => l.some((i) => new Date(i.createdAt) >= since)).length}; e.g. ${sameName.filter((l) => l.some((i) => new Date(i.createdAt) >= since)).slice(0, 4).map((l) => l.map((i) => i.sku || "(no sku)").join("/")).join(" | ")}`);
-    },
-  },
 ];
 
 async function runMigrations() {

@@ -75,6 +75,37 @@ router.post(
   })
 );
 
+// Duplicates (e.g. a Tally item named "AFR1449" beside the Shopify item with SKU AFR1449) and merging them. Admins.
+const adminOnly = (req) => {
+  if (!(req.user?.superadmin || req.user?.role === "admin")) throw new HttpError(403, "Only an admin can merge items");
+};
+router.get(
+  "/duplicates",
+  ah(async (req, res) => {
+    adminOnly(req);
+    res.send(await require("../utils/mergeItems").suggestions(req.org));
+  })
+);
+router.post(
+  "/merge",
+  ah(async (req, res) => {
+    adminOnly(req);
+    const d = validate(Joi.object({ pairs: Joi.array().items(Joi.object({ from: Joi.string().hex().length(24).required(), into: Joi.string().hex().length(24).required() })).min(1).max(2000).required() }), req.body);
+    const M = require("../utils/mergeItems");
+    const done = [];
+    const failed = [];
+    for (const p of d.pairs) {
+      try {
+        done.push(await M.merge(req.org, p.from, p.into));
+      } catch (e) {
+        failed.push({ ...p, error: e.message });
+      }
+    }
+    await require("../utils/audit").log(req, "items_merged", { meta: { merged: done.length, failed: failed.length, pairs: done.slice(0, 50).map((x) => `${x.from}→${x.into}`) } }).catch(() => {});
+    res.send({ merged: done.length, failed });
+  })
+);
+
 router.get(
   "/:id",
   ah(async (req, res) => {

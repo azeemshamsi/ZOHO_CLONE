@@ -11,6 +11,7 @@ import ShopifyLookup from "../components/ShopifyLookup";
 import PackagePicker from "../components/PackagePicker";
 import Icon from "../components/Icon";
 import { LinkPicker } from "./Inventory";
+import MergeItems from "../components/MergeItems";
 import { useAuth } from "../lib/auth";
 import { can } from "../components/Layout";
 
@@ -34,10 +35,13 @@ export function ItemList() {
   };
   const dq = useDebounced(q);
   const navigate = useNavigate();
+  const { user } = useAuth();
+  const [merging, setMerging] = useState(false);
+  const [v, setV] = useState(0);
 
   useEffect(() => {
     api.get("/items", { params: { q: dq, status, source } }).then((r) => setRows(r.data));
-  }, [dq, status, source]);
+  }, [dq, status, source, v]);
 
   return (
     <>
@@ -63,10 +67,16 @@ export function ItemList() {
           <option value="seller">Marketplace sellers' items</option>
         </select>
         <SearchBox value={q} onChange={setQ} placeholder="Search items" />
+        {(user?.superadmin || user?.role === "admin") && (
+          <button className="btn" onClick={() => setMerging(true)} title="Merge duplicates, e.g. a Tally item named AFR1449 into the Shopify SKU AFR1449">
+            Merge duplicates
+          </button>
+        )}
         <Link to="/items/new" className="btn btn-primary">
           <Icon name="plus" size={16} /> New
         </Link>
       </PageHeader>
+      {merging && <MergeItems onClose={() => setMerging(false)} onDone={() => setV((x) => x + 1)} />}
       {!rows ? (
         <Spinner />
       ) : rows.length === 0 ? (

@@ -19,6 +19,7 @@ const itemSchema = new mongoose.Schema(
     taxRate: { type: Number, default: 18 }, // GST %
     description: { type: String, default: "" },
     active: { type: Boolean, default: true },
+    mergedInto: { type: mongoose.Schema.Types.ObjectId, ref: "Item", default: null }, // a duplicate merged into this item
     // Inventory (goods only)
     trackInventory: { type: Boolean, default: false },
     openingStock: { type: Number, default: 0 },
