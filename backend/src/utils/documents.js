@@ -9,7 +9,7 @@ const settleInvoice = (inv) => require("./salesDoc").settleInvoice(inv);
 const DOCS = {
   invoice: {
     model: "Invoice", module: "sales", party: "customer", number: "invoiceNumber", title: "TAX INVOICE", label: "Invoice",
-    facts: (d) => [["Invoice Date", fmtDate(d.date)], ["Due Date", fmtDate(d.dueDate)], ["Terms", d.paymentTerms ? `Net ${d.paymentTerms}` : "Due on Receipt"], ["Reference#", d.orderNumber], ...(d.poNumber ? [["PO Number", d.poNumber]] : []), ...(d.poDate ? [["PO Date", fmtDate(d.poDate)]] : [])],
+    facts: (d) => [["Invoice Date", fmtDate(d.date)], ["Reference#", d.orderNumber], ...(d.poNumber ? [["PO Number", d.poNumber]] : []), ...(d.eway?.vehicleNo ? [["Vehicle No", d.eway.vehicleNo]] : [])],
     // No "Payments / Balance Due" on the invoice itself: it shows the invoice total only.
     markSent: (d) => d.status === "draft" && ((d.status = "sent"), settleInvoice(d), true),
     body: (d, org, name) =>

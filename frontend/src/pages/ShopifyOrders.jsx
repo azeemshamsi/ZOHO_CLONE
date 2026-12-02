@@ -2424,7 +2424,6 @@ function OrderModal({ id, couriers, onClose, onChanged, onShip, readOnly: roIn, 
             canInvoice && !fk && !o.invoice && o.status !== "cancelled" ? (
               <div className="order-actions">
                 <input value={po.number} onChange={(e) => setPo({ ...po, number: e.target.value })} placeholder="PO number (optional)" maxLength={100} style={{ width: 150 }} title="The buyer's purchase order number, printed on the invoice" />
-                <input type="date" value={po.date} onChange={(e) => setPo({ ...po, date: e.target.value })} title="PO date (optional)" style={{ width: 140 }} />
                 <button
                   className="btn btn-primary"
                   disabled={busy}
@@ -2514,7 +2513,6 @@ function OrderModal({ id, couriers, onClose, onChanged, onShip, readOnly: roIn, 
               {!fk && !o.invoice && o.status !== "cancelled" && (
                 <>
                   <input value={po.number} onChange={(e) => setPo({ ...po, number: e.target.value })} placeholder="PO number (optional)" maxLength={100} style={{ width: 150 }} title="The buyer's purchase order number, printed on the invoice" />
-                  <input type="date" value={po.date} onChange={(e) => setPo({ ...po, date: e.target.value })} title="PO date (optional)" style={{ width: 140 }} />
                   <button
                     className="btn btn-primary"
                     disabled={busy}

@@ -499,7 +499,8 @@ export function DocForm({ kind, recurring = false }) {
           number: data[kind.numberField] || "",
           ref: data[kind.refField] || "",
           poNumber: data.poNumber || "",
-          poDate: data.poDate ? isoDate(data.poDate) : "",
+          ewayBillNo: copyOf ? "" : data.eway?.ewbNo || "",
+          vehicleNo: data.eway?.vehicleNo || "",
           date: isoDate(data.date),
           paymentTerms: data.paymentTerms ?? 0,
           second:
@@ -740,7 +741,7 @@ export function DocForm({ kind, recurring = false }) {
         [party]: form.customer,
         [kind.numberField]: form.number,
         [kind.refField]: form.ref,
-        ...(kind.key === "invoice" ? { poNumber: form.poNumber || "", poDate: form.poDate || null } : {}),
+        ...(kind.key === "invoice" ? { poNumber: form.poNumber || "", ewayBillNo: (form.ewayBillNo || "").trim(), vehicleNo: (form.vehicleNo || "").trim().toUpperCase() } : {}),
         date: form.date,
         placeOfSupply: form.placeOfSupply,
         ...(!isVendor && form.billingAddress
@@ -1226,7 +1227,7 @@ export function DocForm({ kind, recurring = false }) {
                 </Field>
               </div>
               <div className="row-3">
-                {kind.key !== "expense" && (
+                {kind.key !== "expense" && !kind.noTerms && (
                   <Field label="Payment Terms">
                     <select
                       value={form.paymentTerms}
@@ -1293,16 +1294,19 @@ export function DocForm({ kind, recurring = false }) {
                 </Field>
               </div>
               {kind.key === "invoice" && (
-                <div className="row-2">
+                <div className="row-3">
                   <Field label="PO Number" hint="The buyer's purchase order, if any">
                     <input value={form.poNumber || ""} onChange={set("poNumber")} maxLength={100} />
                   </Field>
-                  <Field label="PO Date">
-                    <input type="date" value={form.poDate || ""} onChange={set("poDate")} />
+                  <Field label="E-way Bill No" hint="12 digits, if one was made">
+                    <input value={form.ewayBillNo || ""} onChange={(e) => setForm({ ...form, ewayBillNo: e.target.value.replace(/\D/g, "").slice(0, 12) })} inputMode="numeric" />
+                  </Field>
+                  <Field label="Vehicle No">
+                    <input value={form.vehicleNo || ""} onChange={(e) => setForm({ ...form, vehicleNo: e.target.value.toUpperCase().replace(/\s/g, "") })} placeholder="e.g. UP11AB1234" maxLength={15} />
                   </Field>
                 </div>
               )}
-              <div className={second?.terms ? "row-3" : "row-2"}>
+              <div className={second?.terms && !kind.noTerms ? "row-3" : "row-2"}>
                 <Field label={kind.dateLabel} required>
                   <input
                     type="date"
@@ -1319,7 +1323,7 @@ export function DocForm({ kind, recurring = false }) {
                     }
                   />
                 </Field>
-                {second?.terms && (
+                {second?.terms && !kind.noTerms && (
                   <Field label="Terms">
                     <select
                       value={form.paymentTerms}
@@ -1346,7 +1350,7 @@ export function DocForm({ kind, recurring = false }) {
                     </select>
                   </Field>
                 )}
-                {second && (
+                {second && !kind.noTerms && (
                   <Field label={second.label} required={second.required}>
                     <input
                       type="date"

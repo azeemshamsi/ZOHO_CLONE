@@ -316,9 +316,10 @@ export function InvoiceView() {
           ribbon={status !== "draft" ? { text: status.replace("_", " "), cls: status } : null}
           meta={[
             ["Invoice Date", date(inv.date)],
-            ["Terms", (PAYMENT_TERMS.find((p) => p[0] === inv.paymentTerms) || [0, `Net ${inv.paymentTerms}`])[1]],
-            ["Due Date", date(inv.dueDate)],
             ["Reference#", inv.orderNumber],
+            ["PO Number", inv.poNumber],
+            ["E-way Bill No", inv.eway?.status === "generated" ? inv.eway.ewbNo : ""],
+            ["Vehicle No", inv.eway?.vehicleNo],
           ]}
         />
         <Attachments docType="invoice" docId={inv._id} />

@@ -12,6 +12,7 @@ export const KINDS = {
     refField: "orderNumber",
     refLabel: "Reference#",
     second: { field: "dueDate", label: "Due Date", required: true, terms: true },
+    noTerms: true, // payment terms / due date not shown: the due date follows the customer's terms behind the scenes
     docTitle: "TAX INVOICE",
     saveButtons: [
       { status: "draft", label: "Save as Draft" },

@@ -36,7 +36,9 @@ export function GstPanel({ kind, doc, onChanged, eligible }) {
   const [modal, setModal] = useState(null);
   const e = doc.einvoice || {};
   const w = doc.eway || {};
-  const einvOn = organization?.einvoicing?.enabled && eligible;
+  // JSON for the portals is always offered (e-invoice: B2B / export documents; e-way bill: invoices with goods),
+  // whether or not e-invoicing / e-way bills are switched on in Settings or a GSP is connected.
+  const einvOn = !!eligible;
   // Recording an IRN by hand (generated on the portal or another software) works even with e-invoicing off in
   // Settings, on any B2B / export document.
   const manualIrn = !einvOn && eligible && e.status !== "generated";
@@ -54,7 +56,7 @@ export function GstPanel({ kind, doc, onChanged, eligible }) {
     setBusy("");
   };
   const goods = (doc.lineItems || []).some((l) => !String(l.hsnSac || "").startsWith("99"));
-  const ewayOn = kind === "invoice" && organization?.ewayBills?.enabled && goods && doc.status !== "draft";
+  const ewayOn = kind === "invoice" && goods && doc.status !== "draft";
   if (!einvOn && !manualIrn && !ewayOn && e.status !== "generated" && w.status !== "generated") return null;
   if (doc.status === "void" && e.status !== "generated") return null;
 
@@ -113,7 +115,7 @@ export function GstPanel({ kind, doc, onChanged, eligible }) {
                 </div>
               </div>
             ) : (
-              <div className="muted small">{clearOn ? "Generate the IRN through Clear in one click, or download the JSON for the portal." : "Download the JSON, upload it on the e-invoice portal, then record the IRN it returns."}</div>
+              <div className="muted small">{clearOn ? "Generate the IRN through Clear in one click, or download the JSON for the portal." : "Download the JSON, upload it on einvoice1.gst.gov.in (Bulk Upload), then record the IRN — or load the portal's response file."}</div>
             )}
           </div>
           <div className="gst-actions">

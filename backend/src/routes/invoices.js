@@ -14,10 +14,33 @@ const schema = Joi.object({
   orderNumber: Joi.string().allow(""),
   poNumber: Joi.string().allow("").max(100),
   poDate: Joi.date().allow(null, ""),
+  // Typed on the invoice form: the e-way bill made on the portal, and the vehicle (stored with the e-way bill details).
+  ewayBillNo: Joi.string().trim().allow("").pattern(/^\d{12}$/).message("E-way bill number is 12 digits"),
+  vehicleNo: Joi.string().trim().uppercase().allow("").max(15),
   paymentTerms: Joi.number().min(0).max(365),
   dueDate: Joi.date().required().label("Due date"),
   status: Joi.string().valid("draft", "sent"),
 });
+
+// The invoice form's e-way bill number / vehicle number → the invoice's e-way bill details.
+function applyEway(invoice, data) {
+  if (data.ewayBillNo === undefined && data.vehicleNo === undefined) return;
+  const w = invoice.eway || {};
+  if (data.vehicleNo !== undefined) w.vehicleNo = data.vehicleNo;
+  if (data.ewayBillNo !== undefined) {
+    if (data.ewayBillNo) {
+      if (w.ewbNo !== data.ewayBillNo) w.ewbDate = w.ewbDate || invoice.date;
+      w.ewbNo = data.ewayBillNo;
+      if (w.status !== "generated") w.status = "generated";
+    } else if (w.status === "generated" && w.via !== "clear") {
+      w.ewbNo = "";
+      w.status = "none";
+      w.ewbDate = undefined;
+    }
+  }
+  invoice.eway = w;
+  invoice.markModified("eway");
+}
 
 async function build(req, data) {
   const out = await prepareDoc(req, data);
@@ -148,7 +171,10 @@ router.put(
         throw new HttpError(400, "This invoice has a credit note; change the customer there first");
     }
     const status = invoice.status === "draft" ? data.status || "draft" : invoice.status;
+    delete fields.ewayBillNo;
+    delete fields.vehicleNo;
     invoice.set({ ...fields, status });
+    applyEway(invoice, data);
     settleInvoice(invoice);
     await invoice.save();
     if (newCustomer && pays.length)
@@ -239,7 +265,10 @@ async function createInvoice(req, body) {
   const data = validate(schema, body);
   const { org, fields } = await build(req, data);
   if (!fields.invoiceNumber) fields.invoiceNumber = await nextNumber(req.org, ...(await require("../utils/salesDoc").branchSeries("invoice", org.invoicePrefix || "INV-", fields.branch)));
+  delete fields.ewayBillNo;
+  delete fields.vehicleNo;
   const invoice = new Invoice({ ...fields, organization: req.org, status: data.status || "draft" });
+  applyEway(invoice, data);
   settleInvoice(invoice);
   await invoice.save();
   return invoice;
