@@ -24,6 +24,31 @@ const UQC = {
 const uqc = (u) => UQC[String(u || "").trim().toLowerCase()] || (String(u || "").length === 3 ? String(u).toUpperCase() : "OTH");
 const isService = (hsn) => String(hsn || "").startsWith("99");
 
+// City missing on an address (e.g. Shopify / marketplace buyers whose city sits inside the address line):
+// the district of the PIN code, else the last place name in the address line ("…, Gomti Nagar, Lucknow,
+// Uttar Pradesh, 226010" → Lucknow).
+const STATE_NAMES = new Set(require("./states").STATES.map(([, n]) => n.toLowerCase()).concat(["india", "up", "u.p.", "orissa", "pondicherry", "uttaranchal"]));
+async function withCity(a) {
+  const addr = { ...(a || {}) };
+  if (addr.city && addr.city.trim().length >= 3) return addr;
+  const p = String(addr.pincode || "").trim();
+  if (/^[1-9][0-9]{5}$/.test(p)) {
+    try {
+      const { district } = await require("./couriers/rates").locatePincode(p);
+      if (district && district.trim().length >= 3) return { ...addr, city: district.trim() };
+    } catch {
+      /* no lookup */
+    }
+  }
+  const parts = String(addr.street || "")
+    .split(/[,\n]/)
+    .map((x) => x.replace(/\b\d{6}\b/g, "").replace(/[-–.]+$/, "").trim())
+    .filter((x) => x && !STATE_NAMES.has(x.toLowerCase()) && /[a-z]/i.test(x));
+  const last = parts[parts.length - 1];
+  if (last && last.length >= 3 && last.length <= 40 && !/\d/.test(last)) return { ...addr, city: last };
+  return addr;
+}
+
 // Seller details: the branch (if any) overrides the organization.
 async function seller(org, doc) {
   let s = { gstin: org.gstin, name: org.name, address: org.address || {}, phone: org.phone, email: org.email };
@@ -59,11 +84,14 @@ async function buildEInvoice(org, doc, kind) {
   if (!needsEInvoice(customer)) errors.push("E-invoices are only for registered, SEZ and export customers (this customer is B2C)");
   if (!s.gstin || !GSTIN_RX.test(s.gstin)) errors.push("Your GSTIN is missing or invalid (Settings, or the branch)");
   if (!/^[A-Za-z1-9][A-Za-z0-9/-]{0,15}$/.test(number || "")) errors.push(`Document number "${number}" must be 1–16 characters (letters, digits, / and -) and can't start with 0`);
-  const sa = s.address || {};
+  const sa = await withCity(s.address || {});
   if (!sa.street || sa.street.trim().length < 3) errors.push("Your address line is missing (at least 3 characters)");
   if (!sa.city || sa.city.trim().length < 3) errors.push("Your city is missing");
   if (!pin(sa.pincode)) errors.push("Your PIN code is missing or invalid");
-  const ba = doc.billingAddress || customer?.billingAddress || {};
+  // The invoice's billing address; anything missing there (city, PIN) from the customer's saved address.
+  const base = doc.billingAddress?.street || doc.billingAddress?.pincode ? doc.billingAddress : customer?.billingAddress || {};
+  const cb = customer?.billingAddress || {};
+  const ba = await withCity({ ...base, pincode: base.pincode || cb.pincode, city: base.city || (String(cb.pincode || "") === String(base.pincode || cb.pincode || "") ? cb.city : "") });
   if (!exp) {
     if (!doc.customerGstin || !GSTIN_RX.test(doc.customerGstin)) errors.push("Customer GSTIN is missing or invalid");
     if (!ba.street || ba.street.trim().length < 3) errors.push("Customer address line is missing");
@@ -148,8 +176,8 @@ async function buildEwayBill(org, doc) {
   const s = await seller(org, doc);
   const rate = Number(doc.exchangeRate) || 1;
   const inr = (n) => r2(n * rate);
-  const sa = s.address || {};
-  const ship = t.shipTo && (t.shipTo.pincode || t.shipTo.city) ? t.shipTo : doc.shipTo && (doc.shipTo.pincode || doc.shipTo.city) ? doc.shipTo : doc.billingAddress || customer?.billingAddress || {};
+  const sa = await withCity(s.address || {});
+  const ship = await withCity(t.shipTo && (t.shipTo.pincode || t.shipTo.city) ? t.shipTo : doc.shipTo && (doc.shipTo.pincode || doc.shipTo.city) ? doc.shipTo : doc.billingAddress || customer?.billingAddress || {});
   const goods = (doc.lineItems || []).filter((l) => !isService(l.hsnSac));
   if (!goods.length) errors.push("E-way bills are for goods; every line here is a service (SAC 99…)");
   if (!s.gstin || !GSTIN_RX.test(s.gstin)) errors.push("Your GSTIN is missing or invalid");
@@ -230,4 +258,4 @@ async function buildEwayBill(org, doc) {
   return { json: bill, errors, value: inr(doc.total) };
 }
 
-module.exports = { buildEInvoice, buildEwayBill, needsEInvoice, isService, uqc, dmy, EWB_THRESHOLD: 50000 };
+module.exports = { _withCity: withCity, buildEInvoice, buildEwayBill, needsEInvoice, isService, uqc, dmy, EWB_THRESHOLD: 50000 };
