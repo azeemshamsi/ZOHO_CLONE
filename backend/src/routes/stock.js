@@ -143,19 +143,44 @@ router.post(
     }
   })
 );
+// The import runs in the background (thousands of items take longer than a web request may last); the page asks
+// for its progress. One import per company at a time.
+const importJobs = new Map(); // id → { org, status, step, result, error, at }
 router.post(
   "/import",
   ah(async (req, res) => {
     if (!(req.user?.superadmin || req.user?.role === "admin")) throw new HttpError(403, "Only an admin can import stock");
     const d = validate(importJoi, req.body);
-    let out;
-    try {
-      out = await require("../utils/stockImport").apply(req.org, req.user, fileBuf(d), { percent: d.percent, date: d.date });
-    } catch (e) {
-      throw new HttpError(400, e.message);
-    }
-    await require("../utils/audit").log(req, "stock_import", { target: d.name, meta: { virtualSet: out.done.virtualSet, rackMoves: out.done.rackMoves, openingItems: out.done.openingSet, openingValue: out.done.openingValue, percent: d.percent, date: d.date } });
-    res.send(out);
+    for (const [id, j] of importJobs) if (j.org === String(req.org) && j.status === "running") return res.status(202).send({ job: id, running: true });
+    const id = require("crypto").randomBytes(8).toString("hex");
+    const job = { org: String(req.org), status: "running", step: "Starting", at: Date.now() };
+    importJobs.set(id, job);
+    for (const [k, j] of importJobs) if (j.status !== "running" && Date.now() - j.at > 6 * 3600000) importJobs.delete(k);
+    const user = req.user;
+    const buf = fileBuf(d);
+    setImmediate(async () => {
+      try {
+        const out = await require("../utils/stockImport").apply(req.org, user, buf, { percent: d.percent, date: d.date, onStep: (s) => (job.step = s) });
+        job.result = out;
+        job.status = "done";
+        console.log(`[stock-import] done: ${out.done.virtualSet} virtual, ${out.done.openingSet} opening (${out.done.openingValue}), ${out.done.rackMoves} rack moves, ${out.done.itemsCreated} items created`);
+        await require("../utils/audit").log(req, "stock_import", { target: d.name, meta: { virtualSet: out.done.virtualSet, rackMoves: out.done.rackMoves, openingItems: out.done.openingSet, openingValue: out.done.openingValue, percent: d.percent, date: d.date } }).catch(() => {});
+      } catch (e) {
+        job.status = "failed";
+        job.error = e.message;
+        console.error(`[stock-import] failed: ${e.message}`);
+      }
+      job.at = Date.now();
+    });
+    res.status(202).send({ job: id });
+  })
+);
+router.get(
+  "/import/job/:id",
+  ah(async (req, res) => {
+    const j = importJobs.get(req.params.id);
+    if (!j || j.org !== String(req.org)) throw new HttpError(404, "That import isn't running any more — reload the page");
+    res.send({ status: j.status, step: j.step, error: j.error || "", result: j.status === "done" ? j.result : null });
   })
 );
 

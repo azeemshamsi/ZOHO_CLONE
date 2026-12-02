@@ -309,12 +309,16 @@ async function preview(org, buffer, opts = {}) {
 }
 
 async function apply(org, user, buffer, opts = {}) {
+  const step = opts.onStep || (() => {});
   // First create the items that are on Shopify but not in OrdexaGo, then work everything out again with them.
+  step("Checking the file");
   const first = await plan(org, buffer, opts);
   let created = 0;
   if (first._internal.toCreate.length) {
     const { itemFor } = require("./shopify/catalog");
+    let i = 0;
     for (const m of first._internal.toCreate) {
+      step(`Creating items from Shopify (${++i} of ${first._internal.toCreate.length})`);
       const { item, created: made } = await itemFor(org, m.line, first._internal.shop);
       if (m.line.inventoryItemId && item.shopifyVariantId === m.line.variantId && !item.shopifyInventoryItemId) await Item.updateOne({ _id: item._id }, { shopifyInventoryItemId: m.line.inventoryItemId });
       if (made) created++;
@@ -323,6 +327,7 @@ async function apply(org, user, buffer, opts = {}) {
   // Inventory tracking on for items with stock on racks (needed to hold stock).
   const turnOn = [...first._internal.trackOn.keys()].filter((id) => !id.startsWith("new:"));
   if (turnOn.length) await Item.updateMany({ _id: { $in: turnOn }, organization: org }, { $set: { trackInventory: true } });
+  if (first._internal.toCreate.length || turnOn.length) step("Checking the file again with the new items");
   const p = first._internal.toCreate.length || turnOn.length ? await plan(org, buffer, opts) : first;
   // Anything still not created (shouldn't happen) is left alone.
   const real = (id) => !String(id).startsWith("new:");
@@ -331,22 +336,32 @@ async function apply(org, user, buffer, opts = {}) {
   p._internal.openingRows = p._internal.openingRows.filter((o) => real(o.item));
   p._internal.rackMoves = p._internal.rackMoves.filter((m) => real(m.item));
   const { virtual, newRacks, rackMoves, openingRows, drafts, opening, rackWh, whKey } = p._internal;
-  // 1. Virtual stock (replaced with the file's total).
-  for (const v of p.virtual.changes) await Item.updateOne({ _id: v.item, organization: org }, { virtualStock: v.to });
+  // 1. Virtual stock (replaced with the file's total) — in batches, so thousands of items take seconds.
+  const bulk = async (ops, label) => {
+    for (let i = 0; i < ops.length; i += 500) {
+      step(`${label} (${Math.min(i + 500, ops.length)} of ${ops.length})`);
+      await Item.bulkWrite(ops.slice(i, i + 500), { ordered: false });
+    }
+  };
+  await bulk(p.virtual.changes.map((v) => ({ updateOne: { filter: { _id: v.item, organization: org }, update: { $set: { virtualStock: v.to } } } })), "Virtual stock");
   // 1b. Zakat cost from the file's cost price (for profit and Shopify's cost per item; not the accounts).
-  for (const z of p.zakat.changes) await Item.updateOne({ _id: z.item, organization: org }, { zakatCost: z.to });
+  await bulk(p.zakat.changes.map((z) => ({ updateOne: { filter: { _id: z.item, organization: org }, update: { $set: { zakatCost: z.to } } } })), "ZC");
+  step("Racks and opening stock");
   // 2. Racks that don't exist yet.
   const made = new Map();
   for (const [k, r] of newRacks) made.set(k, await Rack.create({ organization: org, warehouse: r.wh?._id || null, code: r.code, name: "" }));
   const racks = await Rack.find({ organization: org }).lean();
   const rackId = (wh, code) => racks.find((r) => r.code === code && rackWh(r) === whKey(wh))?._id;
   // 3. Opening stock (added to any the item already has, at the combined average cost).
+  // An item that already got this file's opening stock (a run cut off half-way) isn't given it twice.
   let openingSet = 0;
+  const done = new Set((await Item.find({ _id: { $in: openingRows.map((o) => o.item) }, organization: org }).select("+stockImportRef").lean()).filter((i) => i.stockImportRef === p.hash).map((i) => String(i._id)));
   for (const o of openingRows) {
+    if (done.has(String(o.item))) continue;
     const wh = opening.get(o.item)?.wh;
     await Item.updateOne(
       { _id: o.item, organization: org },
-      { openingStock: o.newOpening, openingStockRate: o.newRate, openingStockDate: new Date(`${o.date}T00:00:00+05:30`), openingWarehouse: wh?._id || null },
+      { openingStock: o.newOpening, openingStockRate: o.newRate, openingStockDate: new Date(`${o.date}T00:00:00+05:30`), openingWarehouse: wh?._id || null, stockImportRef: p.hash },
     );
     openingSet++;
   }

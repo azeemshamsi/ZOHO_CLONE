@@ -30,6 +30,7 @@ export default function StockImport({ open, onClose, onDone }) {
   const [done, setDone] = useState(null);
   const [busy, setBusy] = useState(false);
   const [ok, setOk] = useState(false);
+  const [step, setStep] = useState(""); // progress of a running import
   const [opt, setOpt] = useState({ percent: "30", date: new Date(Date.now() + 19800000).toISOString().slice(0, 10) });
   const run = async (f, real, o = opt) => {
     setBusy(true);
@@ -37,13 +38,33 @@ export default function StockImport({ open, onClose, onDone }) {
       const body = { name: f.name, data: await readB64(f), percent: Number(o.percent) || 30, date: o.date };
       const { data } = await api.post(real ? "/stock/import" : "/stock/import/preview", body);
       if (real) {
-        setOk(false);
-        setDone(data);
-        toast("Stock imported");
-        onDone?.();
+        // Runs on the server in the background: ask for its progress every 2 seconds.
+        setStep("Starting…");
+        for (;;) {
+          await new Promise((res) => setTimeout(res, 2000));
+          let j;
+          try {
+            j = (await api.get(`/stock/import/job/${data.job}`)).data;
+          } catch (e) {
+            if (e.response?.status === 404) throw e;
+            continue; // a blip: ask again
+          }
+          if (j.status === "running") {
+            setStep(j.step);
+            continue;
+          }
+          if (j.status === "failed") throw new Error(j.error || "The import failed");
+          setOk(false);
+          setStep("");
+          setDone(j.result);
+          toast("Stock imported");
+          onDone?.();
+          break;
+        }
       } else setP(data);
     } catch (e) {
       toast(errMsg(e), "error");
+      setStep("");
     }
     setBusy(false);
   };
@@ -281,6 +302,7 @@ export default function StockImport({ open, onClose, onDone }) {
                   <button className="btn btn-primary" disabled={!ok || busy} onClick={() => run(file, true)}>
                     {busy ? "Importing…" : "Import"}
                   </button>
+                  {busy && step && <span className="small muted">{step}</span>}
                 </>
               ) : (
                 <span className="muted">Only an admin can import.</span>
