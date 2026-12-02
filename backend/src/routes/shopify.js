@@ -3269,7 +3269,7 @@ router.get(
   ah(async (req, res) => {
     const rep = await INC().report(req, req.query);
     res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
-    res.setHeader("Content-Disposition", `attachment; filename="staff-incentives-${rep.from}-to-${rep.to}.xlsx"`);
+    res.setHeader("Content-Disposition", `attachment; filename="staff-incentives-${rep.from || "all"}-to-${rep.to || "today"}.xlsx"`);
     res.send(INC().toExcel(rep));
   }),
 );
@@ -3301,11 +3301,22 @@ router.post(
         bankAmount: Joi.number().min(0).max(100000000).required(),
         note: Joi.string().allow("").max(300).default(""),
         user: Joi.string().hex().length(24).allow("", null),
+        // The customer's payment screenshot — needed when the order has none yet.
+        proof: Joi.object({ name: Joi.string().max(200).required(), type: Joi.string().allow("").default(""), data: Joi.string().max(20000000).required() }).allow(null),
       }),
       req.body,
     );
     if (!(d.bankAmount > 0)) throw new HttpError(400, "Enter the amount the customer paid into the bank account");
+    const before = await ShopifyOrder.findOne({ _id: d.order, organization: req.storeOrg }, { paymentProofs: 1 }).lean().catch(() => null);
+    const hasProof = (before?.paymentProofs || []).length > 0;
+    if (!hasProof && !d.proof) throw new HttpError(400, "Attach the customer's payment screenshot — this order has none yet");
     const o = await INC().claim(req, d);
+    if (!hasProof && d.proof) {
+      // Saved on the order (and sent to the Shopify order) like any payment proof.
+      const fresh = await ShopifyOrder.findById(o._id);
+      await addProof(req, fresh, { ...d.proof, reference: d.note || "" });
+      await audit.log(req, "payment_proof_add", { target: o.name, meta: { name: d.proof.name, via: "incentive claim" } });
+    }
     await audit.log(req, "incentive_claim", { target: o.name, meta: { staff: o.incentive.userName, source: d.source, bankAmount: d.bankAmount } });
     res.send(INC().rowOf(o.toObject()));
   }),

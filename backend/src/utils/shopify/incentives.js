@@ -14,7 +14,6 @@ const ShopifyOrder = require("../../models/ShopifyOrder");
 const ShopifyStore = require("../../models/ShopifyStore");
 const { round2 } = require("../http");
 
-const DAY = 86400000;
 const ymd = (d) => (d ? new Date(new Date(d).getTime() + 5.5 * 3600000).toISOString().slice(0, 10) : "");
 const SOURCES = { abandoned: "Abandoned cart", chat: "Chat", other: "Other follow-up" };
 const DEAD = { cancelled: "Order cancelled", rto: "RTO", return_created: "Returned", returned: "Returned" };
@@ -83,9 +82,12 @@ function rowOf(o) {
 async function report(req, q = {}) {
   const org = req.storeOrg;
   const admin = isAdmin(req);
-  const to = /^\d{4}-\d{2}-\d{2}$/.test(q.to || "") ? new Date(`${q.to}T23:59:59.999+05:30`) : new Date();
-  const from = /^\d{4}-\d{2}-\d{2}$/.test(q.from || "") ? new Date(`${q.from}T00:00:00+05:30`) : new Date(to.getTime() - 90 * DAY);
-  const list = await ShopifyOrder.find({ organization: org, "incentive.status": { $in: ["claimed", "approved", "rejected"] }, orderDate: { $gte: from, $lte: to } }, PROJ).lean();
+  // No dates chosen: every claim (an old order can be claimed today). Dates: by order date.
+  const hasTo = /^\d{4}-\d{2}-\d{2}$/.test(q.to || "");
+  const hasFrom = /^\d{4}-\d{2}-\d{2}$/.test(q.from || "");
+  const to = hasTo ? new Date(`${q.to}T23:59:59.999+05:30`) : new Date();
+  const from = hasFrom ? new Date(`${q.from}T00:00:00+05:30`) : null;
+  const list = (await ShopifyOrder.find({ organization: org, "incentive.status": { $in: ["claimed", "approved", "rejected"] } }, PROJ).lean()).filter((o) => (!from || new Date(o.orderDate) >= from) && (!hasTo || new Date(o.orderDate) <= to));
   let rows = list.map(rowOf);
   if (!admin) rows = rows.filter((r) => r.staff === String(req.user._id));
   const all = rows;
@@ -114,8 +116,8 @@ async function report(req, q = {}) {
   return {
     admin,
     rate: await rateOf(org),
-    from: ymd(from),
-    to: ymd(to),
+    from: from ? ymd(from) : "",
+    to: hasTo ? ymd(to) : "",
     rows: rows.slice(0, 3000),
     totals: {
       all: all.length,
@@ -269,7 +271,7 @@ async function markPaid(req, { ids, date, ref, undo }) {
 function toExcel(rep) {
   const head = ["Order", "Order date", "Order status", "Delivered", "Staff", "Source", "Order value", "Paid to bank", "Proofs", "Rate %", "Incentive", "Incentive status", "Approved / rejected by", "Reason", "Paid on", "Payment ref", "Customer", "City", "Note"];
   const body = rep.rows.map((r) => [r.name, ymd(r.orderDate), r.status, ymd(r.deliveredAt), r.staffName, r.sourceLabel, r.value, r.bankAmount, r.proofs, r.rate, r.amount, r.label, r.reviewedByName, r.reason, r.paid ? ymd(r.paid.at) : "", r.paid?.ref || "", r.customer, r.city, r.note]);
-  const ws = XLSX.utils.aoa_to_sheet([[`Staff incentives — orders ${rep.from} to ${rep.to}`], [], head, ...body]);
+  const ws = XLSX.utils.aoa_to_sheet([[`Staff incentives — ${rep.from || rep.to ? `orders ${rep.from || "start"} to ${rep.to || "today"}` : "all claims"}`], [], head, ...body]);
   ws["!cols"] = [12, 11, 12, 11, 18, 14, 11, 11, 7, 7, 10, 28, 18, 24, 11, 16, 20, 14, 30].map((wch) => ({ wch }));
   const ws2 = XLSX.utils.aoa_to_sheet([["Staff", "Orders", "Order value", "Payable", "Paid", "Still to come"], ...rep.people.map((p) => [p.name, p.orders, p.value, p.payable, p.paid, p.pending])]);
   ws2["!cols"] = [22, 8, 12, 10, 10, 12].map((wch) => ({ wch }));

@@ -4,6 +4,7 @@ import { useAuth } from "../lib/auth";
 import { can } from "../components/Layout";
 import { money } from "../lib/format";
 import { PageHeader, Spinner, toast } from "../components/ui";
+import { readForUpload } from "../lib/upload";
 
 // Store → Staff Incentives: staff claim the orders they converted (abandoned cart / chat → payment into the bank
 // account); an admin approves; once delivered the incentive (default 1% of the order value) is payable.
@@ -23,6 +24,7 @@ export function ClaimForm({ order: fixed, isAdmin, onDone, onCancel }) {
   const [staff, setStaff] = useState(null);
   const [c, setC] = useState({ source: "abandoned", bankAmount: "", note: "", user: "" });
   const [busy, setBusy] = useState(false);
+  const [proof, setProof] = useState(null); // payment screenshot, when the order has none
   useEffect(() => {
     if (!order.trim()) return setInfo(null);
     const t = setTimeout(
@@ -49,7 +51,13 @@ export function ClaimForm({ order: fixed, isAdmin, onDone, onCancel }) {
   const save = async () => {
     setBusy(true);
     try {
-      await api.post("/shopify/incentives/claim", { order: info._id, source: c.source, bankAmount: Number(c.bankAmount) || 0, note: c.note, user: isAdmin ? c.user || "" : "" });
+      let file = null;
+      if (proof && !info.proofs) {
+        if (proof.size > 10 * 1024 * 1024) throw new Error(`${proof.name} is over 10 MB`);
+        const u = await readForUpload(proof);
+        file = { name: u.name || proof.name || "payment.png", type: u.type || "", data: u.data };
+      }
+      await api.post("/shopify/incentives/claim", { order: info._id, source: c.source, bankAmount: Number(c.bankAmount) || 0, note: c.note, user: isAdmin ? c.user || "" : "", proof: file });
       toast(`${info.name} claimed — waiting for an admin to approve`);
       onDone?.();
     } catch (e) {
@@ -115,9 +123,19 @@ export function ClaimForm({ order: fixed, isAdmin, onDone, onCancel }) {
                 Note (UTR, chat name…)
                 <input value={c.note} onChange={(e) => setC({ ...c, note: e.target.value })} maxLength={300} style={{ display: "block", width: "100%" }} />
               </label>
-              <div className="muted small">Add the customer's payment screenshot on the order (Payment proof) so the admin can check it.</div>
+              {info.proofs > 0 ? (
+                <div className="small" style={{ color: "#15803d" }}>
+                  ✓ Payment screenshot already on the order ({info.proofs})
+                </div>
+              ) : (
+                <label className="small">
+                  Customer's payment screenshot <span style={{ color: "#b91c1c" }}>*</span>
+                  <input type="file" accept="image/*,application/pdf" onChange={(e) => setProof(e.target.files?.[0] || null)} style={{ display: "block" }} />
+                  <span className="muted">This order has no payment proof yet — it's saved on the order (and the Shopify order).</span>
+                </label>
+              )}
               <div style={{ display: "flex", gap: 8 }}>
-                <button className="btn btn-primary btn-sm" disabled={busy || !(Number(c.bankAmount) > 0)} onClick={save}>
+                <button className="btn btn-primary btn-sm" disabled={busy || !(Number(c.bankAmount) > 0) || (!info.proofs && !proof)} onClick={save}>
                   {busy ? "Saving…" : info.claim ? "Update claim" : "Claim incentive"}
                 </button>
                 {onCancel && (
@@ -349,7 +367,7 @@ export function StaffIncentives() {
         <span className="muted">to</span>
         <input type="date" value={f.to} onChange={set("to")} />
         <input value={f.q} onChange={set("q")} placeholder="Order no. / customer" style={{ width: 180 }} />
-        {d && <span className="small muted">{d.from && !f.from ? `from ${fmt(d.from)}` : ""}</span>}
+        {d && !f.from && !f.to && <span className="small muted">all claims</span>}
       </div>
 
       {admin && sel.size > 0 && (
