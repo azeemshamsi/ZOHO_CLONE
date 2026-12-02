@@ -189,6 +189,26 @@ const transportSchema = Joi.object({
   shipTo: Joi.object({ street: Joi.string().allow(""), city: Joi.string().allow(""), state: Joi.string().allow(""), pincode: Joi.string().allow("") }).default({}),
 });
 
+// Pre-fill for Transport Details: the invoice's Ship To, and the distance used last time to the same delivery PIN.
+router.get(
+  "/eway/:id/suggest",
+  ah(async (req, res) => {
+    const d = await findDoc(req, "invoice", req.params.id);
+    const st = d.shipTo?.street || d.shipTo?.pincode ? d.shipTo : null;
+    const { STATES } = require("../utils/states");
+    const code = (n) => (STATES.find(([c, nm]) => nm.toLowerCase() === String(n || "").trim().toLowerCase() || c === String(n || "").trim()) || [])[0] || "";
+    const shipTo = st ? { street: st.street || "", city: st.city || "", state: code(st.state), pincode: st.pincode || "" } : null;
+    const pinTo = String(shipTo?.pincode || d.billingAddress?.pincode || "").trim();
+    let distance = null;
+    if (pinTo) {
+      const M = MODEL.invoice;
+      const prev = (await M.find({ organization: req.org, _id: { $ne: d._id }, "eway.distance": { $gt: 0 } }, { eway: 1, shipTo: 1, billingAddress: 1, date: 1 }).sort({ date: -1 }).limit(300).lean()).find((x) => String(x.eway?.shipTo?.pincode || x.shipTo?.pincode || x.billingAddress?.pincode || "").trim() === pinTo);
+      if (prev) distance = prev.eway.distance;
+    }
+    res.send({ shipTo, distance });
+  })
+);
+
 router.put(
   "/eway/:id/transport",
   ah(async (req, res) => {

@@ -335,6 +335,22 @@ function TransportModal({ doc, onClose, onSaved }) {
   const ship = w.shipTo || {};
   const [f, setF] = useState({ transMode: w.transMode || "1", distance: w.distance || "", transporterName: w.transporterName || "", transporterId: w.transporterId || "", vehicleNo: w.vehicleNo || "", vehicleType: w.vehicleType || "R", transDocNo: w.transDocNo || "", transDocDate: w.transDocDate ? isoDate(w.transDocDate) : "", shipTo: { street: ship.street || "", city: ship.city || "", state: ship.state || "", pincode: ship.pincode || "" } });
   const [errors, setErrors] = useState([]);
+  const [hint, setHint] = useState("");
+  // Nothing saved yet: fill the invoice's Ship To and the distance used last time to the same delivery PIN.
+  useEffect(() => {
+    if (ship.street || ship.pincode) return;
+    api
+      .get(`/gst/eway/${doc._id}/suggest`)
+      .then(({ data }) => {
+        setF((x) => ({
+          ...x,
+          ...(data.shipTo && !x.shipTo.street && !x.shipTo.pincode ? { shipTo: data.shipTo } : {}),
+          ...(data.distance && !x.distance ? { distance: String(data.distance) } : {}),
+        }));
+        if (data.distance && !w.distance) setHint(`same as your last e-way bill to this PIN`);
+      })
+      .catch(() => {});
+  }, [doc._id]); // eslint-disable-line react-hooks/exhaustive-deps
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const save = async () => {
     try {
@@ -361,8 +377,8 @@ function TransportModal({ doc, onClose, onSaved }) {
               ))}
             </select>
           </Field>
-          <Field label="Approx. Distance (km)" required hint="From your PIN to the delivery PIN">
-            <input type="number" min="1" max="4000" value={f.distance} onChange={set("distance")} />
+          <Field label="Approx. Distance (km)" hint={hint || "From your PIN to the delivery PIN — leave blank (0) and the e-way bill portal works it out"}>
+            <input type="number" min="0" max="4000" value={f.distance} onChange={set("distance")} placeholder="0 = portal works it out" />
           </Field>
           {f.transMode === "1" && (
             <Field label="Vehicle No" hint="Leave blank to let the transporter fill Part B">

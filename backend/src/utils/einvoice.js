@@ -218,7 +218,8 @@ async function buildEwayBill(org, doc) {
   if (!pin(sa.pincode)) errors.push("Your PIN code is missing or invalid");
   if (!pin(ship.pincode)) errors.push("Delivery PIN code is missing or invalid");
   const distance = Number(t.distance) || 0;
-  if (!(distance > 0 && distance <= 4000)) errors.push("Approximate distance (km) is required, up to 4000");
+  // 0 = the e-way bill portal works out the PIN-to-PIN distance itself.
+  if (!(distance >= 0 && distance <= 4000)) errors.push("Approximate distance (km) is up to 4000 (or 0 to let the portal work it out)");
   const mode = String(t.transMode || "1");
   if (mode === "1" && !t.vehicleNo && !t.transporterId) errors.push("Enter the vehicle number, or a transporter ID to let the transporter fill Part B");
   if (t.vehicleNo && !/^[A-Z]{2}[0-9]{1,2}[A-Z]{0,3}[0-9]{4}$|^TM[0-9A-Z]{6}$/.test(t.vehicleNo.replace(/[\s-]/g, "").toUpperCase())) errors.push("Vehicle number looks wrong (e.g. MH12AB1234)");
