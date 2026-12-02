@@ -155,14 +155,33 @@ const pending = (devId) => (queues.get(devId) || []).length;
 async function savePunches(devId, rows, source) {
   const { BioPunch, BioSeen } = require("../../models/Attendance");
   if (!rows.length) return 0;
+  // Skip punches already saved (the database rejects a whole batch if one of them is a repeat).
+  const sorted = [...rows].sort((a, b) => a.time - b.time);
+  const have = new Set();
+  const lo = sorted[0].time,
+    hi = sorted[sorted.length - 1].time;
+  for (const p of await BioPunch.find({ devId, time: { $gte: lo, $lte: hi } }, { userId: 1, time: 1 }).lean()) have.add(`${p.userId}|${p.time.getTime()}`);
+  const fresh = [];
+  for (const r of sorted) {
+    const k = `${r.userId}|${r.time.getTime()}`;
+    if (have.has(k)) continue;
+    have.add(k);
+    fresh.push({ devId, userId: r.userId, time: r.time, ioMode: r.ioMode || 0, verifyMode: r.verifyMode || 0, source });
+  }
   let added = 0;
-  for (let i = 0; i < rows.length; i += 500) {
-    const docs = rows.slice(i, i + 500).map((r) => ({ devId, userId: r.userId, time: r.time, ioMode: r.ioMode || 0, verifyMode: r.verifyMode || 0, source }));
+  for (let i = 0; i < fresh.length; i += 500) {
+    const docs = fresh.slice(i, i + 500);
     try {
-      const res = await BioPunch.insertMany(docs, { ordered: false });
-      added += res.length;
-    } catch (e) {
-      added += e.insertedDocs?.length ?? e.result?.insertedCount ?? e.result?.nInserted ?? 0; // already saved ones are skipped
+      await BioPunch.insertMany(docs, { ordered: false });
+      added += docs.length;
+    } catch {
+      for (const d of docs)
+        try {
+          await BioPunch.create(d);
+          added++;
+        } catch {
+          /* a repeat */
+        }
     }
   }
   const last = rows.reduce((m, r) => (r.time > m ? r.time : m), new Date(0));
@@ -183,13 +202,10 @@ async function catchUp(devId) {
   const { BioDevice, BioSeen } = require("../../models/Attendance");
   if (!(await BioDevice.exists({ devId }))) return;
   let seen = await BioSeen.findById(devId).lean();
-  if (seen && seen.logFormat !== 3) {
-    // Old punches fetched before big answers were put back together were read block by block (unreliable): drop
-    // them (live punches stay) and fetch again.
-    const { BioPunch } = require("../../models/Attendance");
-    const del = await BioPunch.deleteMany({ devId, source: "pull" });
-    await BioSeen.updateOne({ _id: devId }, { $set: { logFormat: 3 }, $unset: { lastPull: "" } });
-    console.log(`${tag} ${devId}: cleared ${del.deletedCount} fetched punches; fetching them again`);
+  if (seen && seen.logFormat !== 4) {
+    // Fetch the old punches again: earlier fetches lost a batch that repeated a live punch.
+    await BioSeen.updateOne({ _id: devId }, { $set: { logFormat: 4 }, $unset: { lastPull: "" } });
+    console.log(`${tag} ${devId}: fetching old punches again`);
     seen = await BioSeen.findById(devId).lean();
   }
   if (!seen?.users?.length) queue(devId, "GET_USER_ID_LIST", null, "users");

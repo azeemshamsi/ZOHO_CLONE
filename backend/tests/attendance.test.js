@@ -10,7 +10,7 @@ require.cache[modelPath] = {
   filename: modelPath,
   loaded: true,
   exports: {
-    BioPunch: { insertMany: async (docs) => (saved.punches.push(...docs), docs) },
+    BioPunch: { insertMany: async (docs) => (saved.punches.push(...docs), docs), find: () => ({ lean: async () => [] }), create: async (d) => saved.punches.push(d) },
     BioSeen: { updateOne: async (...a) => (saved.seen.push(a), {}), findById: () => ({ lean: async () => null }) },
   },
 };
