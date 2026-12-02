@@ -116,14 +116,38 @@ function parseBill(lines, { ownGstins = [], fileName = "" } = {}) {
     if (m && (dueDate = parseDate(m[1].replace(/,/g, "")))) break;
   }
 
+  // "Payment Terms: NET 30" with no due date on the bill: the bill date + 30 days.
+  if (!dueDate && date) {
+    const n = (text.match(/\bnet\s*(\d{1,3})\b/i) || [])[1];
+    if (n && Number(n) <= 180) dueDate = new Date(new Date(date).getTime() + Number(n) * 86400000);
+  }
+
   // Amounts
   const cgst = Math.max(0, ...amountAfter(lines, /\bC\.?GST\b|central tax/i));
   const sgst = Math.max(0, ...amountAfter(lines, /\b(S|UT)\.?GST\b|state tax|ut tax/i));
   const igst = Math.max(0, ...amountAfter(lines, /\bI\.?GST\b|integrated (gst|tax)/i));
-  const totals = amountAfter(lines, /grand total|invoice total|total amount|amount payable|net payable|total payable|total value|amount due|balance due|\btotal\b/i, { pick: "max" });
-  let total = totals.length ? Math.max(...totals) : 0;
   let taxable = Math.max(0, ...amountAfter(lines, /taxable (value|amount)|sub\s?-?total|total before tax|assessable value|net amount/i));
   let tax = round2(igst || cgst + sgst);
+  // The total: a clear label first ("Invoice Total", "Grand Total"…) — the amount right after it, so an HSN / SAC
+  // code or another figure on the same line (e.g. a table header "… SAC 998365 … Total") isn't taken.
+  const after = (rx) => {
+    const out = [];
+    for (const l of lines) {
+      const m = rx.exec(l);
+      if (!m) continue;
+      const rest = l.slice(m.index + m[0].length).replace(/\d+(\.\d+)?\s*%/g, " ");
+      const a = rest.match(new RegExp(String.raw`^[\s:.\-–(]*(?:in\s+)?(?:₹|Rs\.?|INR)?\s*\(?(?:₹|Rs\.?|INR)?\s*(-?[\d,]+(?:\.\d{1,2})?)`, "i"));
+      if (a && Math.abs(num(a[1])) >= 1) out.push(num(a[1]));
+    }
+    return out;
+  };
+  const strong = /grand\s*total|invoice\s*total|total\s*invoice\s*(value|amount)|total\s*amount(\s*(payable|due))?|amount\s*payable|net\s*payable|total\s*payable|total\s*value|amount\s*due|balance\s*due/i;
+  let totals = after(strong);
+  if (!totals.length) totals = after(/\btotal\b/i).filter((n) => !lines.some((l) => /\b(HSN|SAC)\b/i.test(l) && l.includes(String(n))));
+  if (!totals.length) totals = amountAfter(lines.filter((l) => !/\b(HSN|SAC)\b/i.test(l)), strong, { pick: "max" });
+  // Several candidates: the one that matches taxable + GST, else the largest.
+  const expect = taxable && tax ? round2(taxable + tax) : 0;
+  let total = totals.length ? (expect && totals.find((t) => Math.abs(t - expect) <= Math.max(2, expect * 0.01))) || Math.max(...totals) : 0;
   if (!taxable && total && tax) taxable = round2(total - tax);
   if (!total && taxable) total = round2(taxable + tax);
   if (taxable && total && tax > total) {
