@@ -841,6 +841,17 @@ const MIGRATIONS = [
       }
     },
   },
+  {
+    // The push after turning sync on was cut short by a restart: push again (only what differs from Shopify).
+    id: "2026-12-virtual-stock-to-shopify-push",
+    run: async () => {
+      const ShopifyStore = require("../models/ShopifyStore");
+      for (const st of await ShopifyStore.find({ inventorySync: true, connected: true }, { organization: 1 }).lean()) {
+        const r = await require("./shopify/inventory").pushOrg(String(st.organization)).catch((e) => ({ error: e.message }));
+        console.log(`Migration virtual stock push: ${JSON.stringify(r).slice(0, 500)}`);
+      }
+    },
+  },
 ];
 
 async function runMigrations() {
