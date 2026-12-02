@@ -35,6 +35,7 @@ const BioSeen = mongoose.model(
       model: String,
       users: { type: [{ _id: false, userId: String, name: String }], default: [] },
       lastPull: { at: Date, logs: Number, users: Number, error: String },
+      logFormat: Number,
     },
     { timestamps: true }
   ),

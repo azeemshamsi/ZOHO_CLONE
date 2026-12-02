@@ -115,3 +115,19 @@ test("a hand correction replaces the day; today's single punch isn't counted as 
   assert.equal(m.totals.missing, 0);
   assert.equal(m.totals.gross, 550);
 });
+
+test("a big answer sent in numbered blocks is put back together before reading", async () => {
+  saved.punches.length = 0;
+  const recs = Buffer.concat([1, 2, 3, 4, 5].map((i) => record(String(100 + i), 2026, 11, i, 9, 0, 0)));
+  const lenBuf = Buffer.alloc(4);
+  lenBuf.writeUInt32LE(recs.length, 0);
+  const whole = body({ log_array: "BIN_1", log_count: 5, one_log_size: 32 }, Buffer.concat([lenBuf, recs]));
+  const size = 50;
+  const parts = [];
+  for (let i = 0; i < whole.length; i += size) parts.push(whole.slice(i, i + size));
+  for (let i = 0; i < parts.length; i++) {
+    const last = i === parts.length - 1;
+    await fk.handle(req({ request_code: "send_cmd_result", dev_id: "DEV2", blk_no: String(last ? 0 : i + 1), cmd_return_code: last ? "OK" : "" }), fakeRes(), parts[i]);
+  }
+  assert.deepEqual(saved.punches.map((p) => p.userId), ["101", "102", "103", "104", "105"]);
+});

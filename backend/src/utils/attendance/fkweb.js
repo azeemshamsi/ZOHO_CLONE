@@ -131,6 +131,7 @@ function usersIn(j, out = []) {
 /* ---------- commands ---------- */
 const queues = new Map(); // devId → [{ cmd, body, kind }]
 const sent = new Map(); // trans_id → { devId, cmd, kind, at }
+const blocks = new Map(); // devId → parts of a big answer
 const lastSent = new Map(); // devId → the last command sent (if the machine's answer doesn't carry our trans_id)
 let seq = Math.floor(Date.now() / 1000) % 100000;
 const SAFE = new Set(["GET_LOG_DATA", "GET_USER_ID_LIST", "GET_USER_INFO", "GET_DEVICE_STATUS", "SET_TIME"]);
@@ -177,7 +178,16 @@ async function saveUsers(devId, users) {
 async function catchUp(devId) {
   const { BioDevice, BioSeen } = require("../../models/Attendance");
   if (!(await BioDevice.exists({ devId }))) return;
-  const seen = await BioSeen.findById(devId).lean();
+  let seen = await BioSeen.findById(devId).lean();
+  if (seen && seen.logFormat !== 2) {
+    // Old punches fetched before big answers were put back together were read block by block (unreliable): drop
+    // them (live punches stay) and fetch again.
+    const { BioPunch } = require("../../models/Attendance");
+    const del = await BioPunch.deleteMany({ devId, source: "pull" });
+    await BioSeen.updateOne({ _id: devId }, { $set: { logFormat: 2 }, $unset: { lastPull: "" } });
+    console.log(`${tag} ${devId}: cleared ${del.deletedCount} old punches read in pieces; fetching them again`);
+    seen = await BioSeen.findById(devId).lean();
+  }
   if (!seen?.users?.length) queue(devId, "GET_USER_ID_LIST", null, "users");
   else if (seen.users.some((u) => !u.name)) for (const u of seen.users.filter((x) => !x.name)) queue(devId, "GET_USER_INFO", { user_id: u.userId }, "users");
   if (!seen?.lastPull?.at) queue(devId, "GET_LOG_DATA", { begin_time: `${new Date().getUTCFullYear() - 1}0401000000`, end_time: istStamp() }, "logs");
@@ -257,9 +267,24 @@ async function handle(req, res, buf) {
   if (code === "send_cmd_result") {
     const s = sent.get(transId) || lastSent.get(devId) || {};
     const ret = String(req.headers.cmd_return_code || "");
-    const blk = req.headers.blk_no;
-    console.log(`${tag} ${devId} answer to ${s.cmd || "?"}: trans_id=${transId} return=${ret} blk_no=${blk ?? ""} ${buf.length} bytes json=${JSON.stringify(json).slice(0, 200)}`);
-    await onResult(devId, s, ret, json, buf, end, blk).catch((e) => console.log(`${tag} result failed ${devId} ${s.cmd}: ${e.message}`));
+    const blk = Number(req.headers.blk_no) || 0;
+    // A big answer comes in 51200-byte blocks numbered 1, 2, 3…; the last one has blk_no 0. Put them back together.
+    if (blk > 0) {
+      const parts = blocks.get(devId) || [];
+      if (blk === 1) parts.length = 0;
+      parts[blk - 1] = buf;
+      blocks.set(devId, parts);
+      return reply(res, transId);
+    }
+    let whole = buf;
+    const parts = blocks.get(devId);
+    if (parts?.length) {
+      whole = Buffer.concat([...parts.filter(Boolean), buf]);
+      blocks.delete(devId);
+    }
+    const parsed = parts?.length ? extractJson(whole) : { json, end };
+    console.log(`${tag} ${devId} answer to ${s.cmd || "?"}: return=${ret} ${parts?.length ? `${parts.length + 1} blocks, ` : ""}${whole.length} bytes json=${JSON.stringify(parsed.json).slice(0, 200)}`);
+    await onResult(devId, s, ret, parsed.json, whole, parsed.end, null).catch((e) => console.log(`${tag} result failed ${devId} ${s.cmd}: ${e.message}`));
     return reply(res, transId);
   }
   console.log(`${tag} ${devId} ${code} (${buf.length} bytes): ${JSON.stringify(json).slice(0, 300)}`);
@@ -279,7 +304,9 @@ async function onResult(devId, s, ret, json, buf, end, blk) {
     const size = Number(json?.one_log_size) || 32;
     const d = decodeLogs(buf, end, count, size);
     const added = await savePunches(devId, d.rows, "pull");
-    console.log(`${tag} ${devId} old punches${blk ? ` block ${blk}` : ""}: ${count} sent, ${d.ok} read (offset ${d.off}), ${added} new. json=${JSON.stringify(json).slice(0, 160)}${d.ok < count ? ` head=${buf.slice(end, end + 72).toString("hex")}` : ""}`);
+    const times = d.rows.map((x) => x.time.getTime());
+    const first = d.rows.slice(0, 3).map((x) => `${x.userId}@${istStamp(x.time)}`).join(" ");
+    console.log(`${tag} ${devId} old punches: ${count} sent, ${d.ok} read (offset ${d.off}), ${added} new, ${times.length ? `${istStamp(new Date(Math.min(...times))).slice(0, 8)}–${istStamp(new Date(Math.max(...times))).slice(0, 8)}` : ""} first: ${first} head=${buf.slice(end, end + 48).toString("hex")}`);
     await BioSeen.updateOne({ _id: devId }, { $set: { "lastPull.at": new Date(), "lastPull.error": d.ok || !count ? "" : "Couldn't read the punches" }, $inc: { "lastPull.logs": added } });
     return;
   }
