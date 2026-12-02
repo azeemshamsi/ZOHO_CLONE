@@ -852,6 +852,22 @@ const MIGRATIONS = [
       }
     },
   },
+  {
+    // IRNs recorded by hand / from the portal's response file: the Ack time was read as UTC (5h30m late). Fix them.
+    id: "2026-12-irn-ack-time-ist",
+    run: async () => {
+      let n = 0;
+      for (const name of ["Invoice", "CreditNote"]) {
+        const M = require(`../models/${name}`);
+        const docs = (await M.find({ "einvoice.status": "generated" }, { einvoice: 1 }).lean()).filter((d) => d.einvoice?.ackDate && !d.einvoice.via);
+        for (const d of docs) {
+          await M.collection.updateOne({ _id: d._id }, { $set: { "einvoice.ackDate": new Date(new Date(d.einvoice.ackDate).getTime() - 330 * 60000) } });
+          n++;
+        }
+      }
+      console.log(`Migration IRN ack time: ${n} document(s) corrected to Indian time`);
+    },
+  },
 ];
 
 async function runMigrations() {

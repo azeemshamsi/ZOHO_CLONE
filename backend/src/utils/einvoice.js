@@ -51,6 +51,21 @@ async function withCity(a) {
   return addr;
 }
 
+// GST state code ("30" for Goa) of an address: from its state name, else its PIN code.
+async function stateCode(a) {
+  const { STATES } = require("./states");
+  const byName = (n) => (STATES.find(([, nm]) => nm.toLowerCase() === String(n || "").trim().toLowerCase()) || [])[0];
+  let c = byName(a.state);
+  if (!c && /^[1-9][0-9]{5}$/.test(String(a.pincode || ""))) {
+    try {
+      c = byName((await require("./couriers/rates").locatePincode(String(a.pincode))).state);
+    } catch {
+      /* no lookup */
+    }
+  }
+  return c ? String(c).padStart(2, "0") : "";
+}
+
 // Seller details: the branch (if any) overrides the organization.
 async function seller(org, doc) {
   let s = { gstin: org.gstin, name: org.name, address: org.address || {}, phone: org.phone, email: org.email };
@@ -162,6 +177,23 @@ async function buildEInvoice(org, doc, kind) {
     ItemList: items,
     ValDtls: val,
   };
+  // Ship To, when the goods go somewhere other than the billing address (e.g. a store order's customer).
+  const st = doc.shipTo && typeof doc.shipTo.toObject === "function" ? doc.shipTo.toObject() : doc.shipTo || {};
+  if (!exp && (st.street || st.pincode) && (pin(st.pincode) !== pin(ba.pincode) || String(st.street || "").trim() !== String(ba.street || "").trim())) {
+    const sh = await withCity(st);
+    const code = await stateCode(sh);
+    if (!code) errors.push("Ship To: state is missing");
+    if (!pin(sh.pincode)) errors.push("Ship To: PIN code is missing");
+    const name = (sh.name || doc.customerName || "").trim();
+    json.ShipDtls = {
+      LglNm: name.slice(0, 100),
+      Addr1: (sh.street || "").slice(0, 100),
+      ...(String(sh.street || "").length > 100 ? { Addr2: String(sh.street).slice(100, 200) } : {}),
+      Loc: (sh.city || "").slice(0, 50),
+      Pin: pin(sh.pincode),
+      Stcd: code,
+    };
+  }
   if (exp) json.ExpDtls = { ...(doc.currency && doc.currency !== "INR" ? { ForCur: doc.currency } : {}), CntCode: (ba.countryCode || "").toUpperCase() || undefined };
   if (kind === "creditNote" && doc.invoice) {
     const inv = await require("../models/Invoice").findById(doc.invoice).lean();

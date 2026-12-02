@@ -94,7 +94,7 @@ router.post(
 const irnSchema = Joi.object({
   irn: Joi.string().trim().lowercase().pattern(/^[0-9a-f]{64}$/).required().label("IRN").messages({ "string.pattern.base": "IRN is the 64-character code from the e-invoice portal" }),
   ackNo: Joi.string().trim().pattern(/^[0-9]{10,20}$/).required().label("Ack No").messages({ "string.pattern.base": "Ack No is a number (usually 15 digits)" }),
-  ackDate: Joi.date().required().label("Ack Date"),
+  ackDate: Joi.string().trim().required().label("Ack Date"),
   signedQr: Joi.string().trim().allow("").label("Signed QR code"),
 });
 
@@ -106,7 +106,11 @@ router.post(
     if (d.einvoice?.status === "generated") throw new HttpError(400, "This document already has an IRN");
     const M = MODEL[req.params.kind];
     if (await M.exists({ organization: req.org, "einvoice.irn": data.irn, _id: { $ne: d._id } })) throw new HttpError(409, "That IRN is already recorded on another document");
-    d.einvoice = { status: "generated", irn: data.irn, ackNo: data.ackNo, ackDate: data.ackDate, signedQr: data.signedQr };
+    // The portal's Ack date ("2026-12-02 14:16:00") is Indian time; a date without a time zone is read as IST.
+    const raw = data.ackDate.replace(" ", "T");
+    const ackDate = new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(raw) ? raw : `${raw.length === 16 ? `${raw}:00` : raw}+05:30`);
+    if (isNaN(ackDate)) throw new HttpError(400, "Ack Date isn't a valid date");
+    d.einvoice = { status: "generated", irn: data.irn, ackNo: data.ackNo, ackDate, signedQr: data.signedQr };
     if (req.params.kind === "invoice" && d.status === "draft") d.status = "sent";
     await d.save();
     res.send(d);
