@@ -166,8 +166,9 @@ function History({ item, rackList, canEdit, onClose, onChanged }) {
   const doVirtual = async () => {
     setBusy(true);
     try {
-      const { data } = await api.post(`/stock-room/${item._id}/virtual`, { add: Number(vs.add), note: vs.note || "" });
-      toast(`Virtual stock now ${data.virtual}`);
+      const n = Math.abs(Number(vs.add));
+      const { data } = await api.post(`/stock-room/${item._id}/virtual`, { add: vs.remove ? -n : n, note: vs.note || "" });
+      toast(`Virtual stock now ${data.virtual} — updating Shopify`);
       setVs(null);
       setV((x) => x + 1);
       onChanged();
@@ -195,9 +196,14 @@ function History({ item, rackList, canEdit, onClose, onChanged }) {
                 Move between racks
               </button>
             )}
-            <button className="btn btn-sm btn-primary" onClick={() => setVs({ add: "", note: "" })}>
+            <button className="btn btn-sm btn-primary" onClick={() => setVs({ add: "", note: "", remove: false })}>
               Add virtual stock
             </button>
+            {d.virtual > 0 && (
+              <button className="btn btn-sm" onClick={() => setVs({ add: "", note: "", remove: true })}>
+                Remove virtual stock
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -246,16 +252,16 @@ function History({ item, rackList, canEdit, onClose, onChanged }) {
           {vs && (
             <div className="card" style={{ padding: 10, marginBottom: 10, display: "flex", gap: 8, flexWrap: "wrap", alignItems: "end" }}>
               <label className="small">
-                Add (use − to reduce)
-                <input type="number" step="1" value={vs.add} onChange={(e) => setVs({ ...vs, add: e.target.value })} style={{ display: "block", width: 110 }} autoFocus />
+                {vs.remove ? `Remove (max ${d.virtual})` : "Add"}
+                <input type="number" min="1" max={vs.remove ? d.virtual : undefined} step="1" value={vs.add} onChange={(e) => setVs({ ...vs, add: e.target.value.replace("-", "") })} style={{ display: "block", width: 110 }} autoFocus />
               </label>
               <label className="small">
                 Note
                 <input value={vs.note} onChange={(e) => setVs({ ...vs, note: e.target.value })} style={{ display: "block", width: 200 }} />
               </label>
-              <span className="small muted">Virtual stock is made-to-order quantity shown on Shopify; it isn't in the books.</span>
-              <button className="btn btn-sm btn-primary" disabled={busy || !Number(vs.add)} onClick={doVirtual}>
-                {busy ? "Saving…" : "Save"}
+              <span className="small muted">Virtual stock is made-to-order quantity shown on Shopify (updated straight away); it isn't in the books.</span>
+              <button className={`btn btn-sm ${vs.remove ? "btn-danger" : "btn-primary"}`} disabled={busy || !(Number(vs.add) > 0) || (vs.remove && Number(vs.add) > d.virtual)} onClick={doVirtual}>
+                {busy ? "Saving…" : vs.remove ? `Remove ${vs.add || ""}` : `Add ${vs.add || ""}`}
               </button>
               <button className="link-btn small" onClick={() => setVs(null)}>
                 Cancel
