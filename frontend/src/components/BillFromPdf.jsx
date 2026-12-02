@@ -35,15 +35,53 @@ export default function BillFromPdf({ kind = "bill", onClose }) {
   const [cats, setCats] = useState([]);
   const [busy, setBusy] = useState(false);
   const [tdsLedgers, setTdsLedgers] = useState([]);
+  const [ledgers, setLedgers] = useState({ purchase: [], expense: [] });
   useEffect(() => {
     api.get("/vendors").then((r) => setVendors(r.data)).catch(() => {});
     if (kind === "bill")
       api
         .get("/accounts")
-        .then((r) => setTdsLedgers(r.data.filter(isTdsLedger).map((a) => ({ code: a.code, name: a.name }))))
+        .then((r) => {
+          setTdsLedgers(r.data.filter(isTdsLedger).map((a) => ({ code: a.code, name: a.name })));
+          const live = r.data.filter((a) => a.active !== false);
+          setLedgers({
+            purchase: live.filter((a) => a.ledgerKind === "purchase"),
+            expense: live.filter((a) => a.ledgerKind !== "purchase" && ["Expense", "Other Expense", "Cost Of Goods Sold"].includes(a.group) && a.code !== "cogs"),
+          });
+        })
         .catch(() => {});
     if (kind === "expense") api.get("/expenses/categories").then((r) => setCats(r.data)).catch(() => {});
   }, [kind]);
+  // Fill in what the vendor's earlier bills / expenses used (ledger, description, HSN, narration, due days, TDS).
+  const applyLearned = (base, learned, tdsHint, { replace = false } = {}) => {
+    const n = { ...base, learnedFrom: learned ? `${learned.number ? `bill ${learned.number} of ` : ""}${learned.from}` : "" };
+    if (tdsHint?.account && (replace || !n.tdsAccount)) Object.assign(n, { tdsAccount: tdsHint.account, tdsRate: tdsHint.rate !== null && tdsHint.rate !== undefined ? String(tdsHint.rate) : "", tdsAmount: "" });
+    else if (replace) Object.assign(n, { tdsAccount: "", tdsRate: "", tdsAmount: "" });
+    if (!learned) return n;
+    if (learned.description && (replace || !n.description)) n.description = learned.description;
+    if (kind === "bill") {
+      if (learned.hsn && (replace || !n.hsn)) n.hsn = learned.hsn;
+      if (replace || !n.ledgerSel) n.ledgerSel = learned.ledger ? `ledger:${learned.ledger}` : learned.account ? `account:${learned.account}` : "";
+      if (learned.narration && (replace || !n.narration)) n.narration = learned.narration;
+      if (!n.dueDate && learned.dueDays > 0 && n.date) n.dueDate = new Date(new Date(`${n.date}T12:00:00`).getTime() + learned.dueDays * 86400000).toISOString().slice(0, 10);
+    } else {
+      if (learned.category) n.account = learned.category;
+      if (learned.paidThrough) n.paidThrough = learned.paidThrough;
+    }
+    if ((!n.rate && n.rate !== 0) || (!base.taxable && learned.taxRate !== null && learned.taxRate !== undefined)) n.rate = learned.taxRate;
+    return n;
+  };
+  const chooseVendor = async (id) => {
+    const nf = { ...f, vendorId: id, vendorName: id ? vendors.find((v) => v._id === id)?.displayName || "" : f.vendorName };
+    setF(nf);
+    if (!id) return;
+    try {
+      const { data: l } = await api.get("/bill-scan/learn", { params: { vendor: id, date: nf.date, kind } });
+      setF((cur) => applyLearned({ ...cur, vendorId: id }, l.learned, l.tds, { replace: true }));
+    } catch {
+      /* nothing learned */
+    }
+  };
   const pick = async (fl, ai = false) => {
     if (!fl) return;
     setFile(fl);
@@ -52,9 +90,9 @@ export default function BillFromPdf({ kind = "bill", onClose }) {
     try {
       const b64 = ai && data ? data : await readB64(fl);
       setData(b64);
-      const { data: p } = await api.post("/bill-scan/read", { name: fl.name, data: b64, ai });
+      const { data: p } = await api.post("/bill-scan/read", { name: fl.name, data: b64, ai, kind });
       const today = new Date().toISOString().slice(0, 10);
-      setF({
+      setF(applyLearned({
         scanned: !!p.scanned,
         ai: !!p.ai,
         aiAvailable: !!p.aiAvailable,
@@ -85,7 +123,9 @@ export default function BillFromPdf({ kind = "bill", onClose }) {
         tdsAmount: "",
         paidThrough: "bank",
         status: "draft",
-      });
+        ledgerSel: "",
+        narration: "",
+      }, p.learned, null));
     } catch (e) {
       toast(errMsg(e), "error");
     }
@@ -125,7 +165,7 @@ export default function BillFromPdf({ kind = "bill", onClose }) {
   const create = async () => {
     setBusy(true);
     try {
-      const { data: r } = await api.post("/bill-scan/create", { kind, ...f, ai: undefined, aiAvailable: undefined, scanned: undefined, message: undefined, notes: undefined, total: undefined, cgst: undefined, sgst: undefined, igst: undefined, lines: kind === "bill" && multi ? f.lines.map((l) => ({ description: l.description || "", hsn: l.hsn || "", quantity: Number(l.quantity) || 1, unit: l.unit || "", taxable: Number(l.taxable) || 0, rate: Number(l.rate) || 0 })) : [], taxable: multi ? taxable : Number(f.taxable) || 0, rate: Number(f.rate) || 0, adjustment: kind === "bill" ? Number(f.adjustment) || 0 : 0, tdsAccount: kind === "bill" && tds > 0 ? f.tdsAccount : "", tds: kind === "bill" ? tds : 0, tdsRate: undefined, tdsAmount: undefined, tdsMentioned: undefined, dueDate: f.dueDate || null, name: file?.name, data, paidThrough: f.paidThrough === "cash" ? "cash" : "bank" });
+      const { data: r } = await api.post("/bill-scan/create", { kind, ...f, ai: undefined, aiAvailable: undefined, scanned: undefined, message: undefined, notes: undefined, total: undefined, cgst: undefined, sgst: undefined, igst: undefined, lines: kind === "bill" && multi ? f.lines.map((l) => ({ description: l.description || "", hsn: l.hsn || "", quantity: Number(l.quantity) || 1, unit: l.unit || "", taxable: Number(l.taxable) || 0, rate: Number(l.rate) || 0 })) : [], taxable: multi ? taxable : Number(f.taxable) || 0, rate: Number(f.rate) || 0, adjustment: kind === "bill" ? Number(f.adjustment) || 0 : 0, tdsAccount: kind === "bill" && tds > 0 ? f.tdsAccount : "", tds: kind === "bill" ? tds : 0, tdsRate: undefined, tdsAmount: undefined, tdsMentioned: undefined, ledgerSel: undefined, learnedFrom: undefined, ledger: kind === "bill" && f.ledgerSel?.startsWith("ledger:") ? f.ledgerSel.slice(7) : "", lineAccount: kind === "bill" && f.ledgerSel?.startsWith("account:") ? f.ledgerSel.slice(8) : "", narration: f.narration || "", dueDate: f.dueDate || null, name: file?.name, data, paidThrough: f.paidThrough === "cash" ? "cash" : "bank" });
       toast(`${r.docType === "bill" ? "Bill" : "Expense"} created${r.attachment ? " with the PDF attached" : ""}`);
       onClose();
       nav(r.docType === "bill" ? `/bills/${r._id}` : `/expenses/${r._id}/edit`);
@@ -169,6 +209,7 @@ export default function BillFromPdf({ kind = "bill", onClose }) {
           {!f.scanned && (
             <div className="alert alert-info">
               {f.ai ? "Read by Google Gemini" : "Read"} from {file?.name}. Check each field before creating.{f.notes.length ? ` ${f.notes.join(". ")}.` : ""}
+              {f.learnedFrom && <div>Ledger, description, narration{kind === "bill" ? ", HSN and TDS" : " and account"} filled the same way as your last one from this supplier ({f.learnedFrom}).</div>}
               {!f.ai && f.aiAvailable && (
                 <>
                   {" "}
@@ -184,7 +225,7 @@ export default function BillFromPdf({ kind = "bill", onClose }) {
               <SearchSelect
                 value={f.vendorId}
                 options={partyOptions(vendors)}
-                onChange={(id) => setF({ ...f, vendorId: id, vendorName: id ? vendors.find((v) => v._id === id)?.displayName || "" : f.vendorName })}
+                onChange={chooseVendor}
                 placeholder={f.vendorName ? `New: ${f.vendorName} — or search vendors` : "Search vendors by name or GSTIN"}
               />
             </Field>
@@ -324,6 +365,34 @@ export default function BillFromPdf({ kind = "bill", onClose }) {
               <input readOnly value={money(total)} />
             </Field>
           </div>
+          )}
+          {kind === "bill" && (
+            <div className="row-2">
+              <Field label="Ledger" hint="Where the bill posts (blank = Purchases / Cost of Goods Sold)">
+                <select value={f.ledgerSel || ""} onChange={set("ledgerSel")}>
+                  <option value="">Purchases (default)</option>
+                  {ledgers.purchase.length > 0 && (
+                    <optgroup label="Purchase ledgers">
+                      {ledgers.purchase.map((a) => (
+                        <option key={a.code} value={`ledger:${a.code}`}>
+                          {a.name}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  <optgroup label="Expense ledgers (advertising, freight, rent…)">
+                    {ledgers.expense.map((a) => (
+                      <option key={a.code} value={`account:${a.code}`}>
+                        {a.name}
+                      </option>
+                    ))}
+                  </optgroup>
+                </select>
+              </Field>
+              <Field label="Narration">
+                <input value={f.narration || ""} onChange={set("narration")} placeholder="e.g. Meta ads for Nov-26" />
+              </Field>
+            </div>
           )}
           {kind === "bill" && (
             <div className="card" style={{ padding: 10 }}>

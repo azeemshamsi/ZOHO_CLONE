@@ -37,12 +37,60 @@ async function tdsHint(org, vendor, lines) {
   if (out.rate === null && out.mentioned !== null) out.rate = out.mentioned;
   return out;
 }
+// Learn from the vendor's earlier bills / expenses: ledger, expense account, description, HSN, GST rate,
+// narration, due days and TDS — so a new upload from the same vendor comes pre-filled the same way. Month names
+// in the old description / narration ("Ads Nov-26") move to the new bill's month.
+const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+function shiftMonth(text, from, to) {
+  if (!text || !from || !to) return text || "";
+  const a = new Date(new Date(from).getTime() + 19800000);
+  const b = new Date(new Date(to).getTime() + 19800000);
+  if (a.getUTCMonth() === b.getUTCMonth() && a.getUTCFullYear() === b.getUTCFullYear()) return text;
+  const fm = a.getUTCMonth(), tm = b.getUTCMonth(), fy = a.getUTCFullYear(), ty = b.getUTCFullYear();
+  const cap = (x) => x[0].toUpperCase() + x.slice(1);
+  const keepCase = (src, word) => (src === src.toUpperCase() ? word.toUpperCase() : src[0] === src[0].toUpperCase() ? cap(word) : word);
+  let t = text;
+  // Month name (full or short) with an optional year right after it.
+  t = t.replace(new RegExp(`\\b(${MONTHS[fm]}|${MONTHS[fm].slice(0, 3)})\\b(\\s*[-'’/ ]?\\s*)(${fy}|${String(fy).slice(2)})?(?!\\d)`, "gi"), (m, mon, sep, yr) => {
+    const word = mon.length > 3 ? MONTHS[tm] : MONTHS[tm].slice(0, 3);
+    const y = yr ? (yr.length === 4 ? String(ty) : String(ty).slice(2)) : "";
+    return keepCase(mon, word) + (yr ? sep + y : sep);
+  });
+  // 11/2026, 11-2026
+  t = t.replace(new RegExp(`\\b0?${fm + 1}([/-])${fy}\\b`, "g"), (m, sep) => `${String(tm + 1).padStart(2, "0")}${sep}${ty}`);
+  return t;
+}
+async function learnFrom(org, vendorId, kind, date) {
+  if (!vendorId) return null;
+  if (kind === "expense") {
+    const Expense = require("../models/Expense");
+    const e = await Expense.findOne({ organization: org, vendor: vendorId }).sort({ date: -1, createdAt: -1 }).lean();
+    if (!e) return null;
+    return { from: iso(e.date), number: e.reference || "", category: e.category, description: shiftMonth(e.notes, e.date, date), paidThrough: e.paidThrough === "cash" ? "cash" : "bank", taxRate: e.taxRate };
+  }
+  const Bill = require("../models/Bill");
+  const b = (await Bill.find({ organization: org, vendor: vendorId, opening: { $ne: true } }, { billNumber: 1, date: 1, dueDate: 1, ledger: 1, lineItems: 1, customerNotes: 1, status: 1 }).sort({ date: -1 }).limit(5).lean()).find((x) => x.status !== "void");
+  if (!b) return null;
+  const lines = b.lineItems || [];
+  const accts = [...new Set(lines.map((l) => l.account || ""))];
+  return {
+    from: iso(b.date),
+    number: b.billNumber || "",
+    ledger: b.ledger || "",
+    account: accts.length === 1 ? accts[0] : "",
+    description: shiftMonth(lines[0]?.name || "", b.date, date),
+    hsn: lines[0]?.hsnSac || "",
+    taxRate: lines.length ? lines[0].taxRate : null,
+    narration: shiftMonth(b.customerNotes || "", b.date, date),
+    dueDays: b.dueDate && b.date ? Math.round((new Date(b.dueDate) - new Date(b.date)) / 86400000) : null,
+  };
+}
 const iso = (d) => (d ? new Date(new Date(d).getTime() + 5.5 * 3600000).toISOString().slice(0, 10) : "");
 
 router.post(
   "/read",
   ah(async (req, res) => {
-    const d = validate(Joi.object({ name: Joi.string().required(), data: Joi.string().required(), ai: Joi.boolean().default(false) }), req.body);
+    const d = validate(Joi.object({ name: Joi.string().required(), data: Joi.string().required(), ai: Joi.boolean().default(false), kind: Joi.string().valid("bill", "expense").default("bill") }), req.body);
     const buf = Buffer.from(d.data.replace(/^data:.*?;base64,/, ""), "base64");
     if (buf.length > 10 * 1024 * 1024) throw new HttpError(400, "Files can be up to 10 MB");
     const isPdf = buf.slice(0, 5).toString() === "%PDF-";
@@ -81,7 +129,22 @@ router.post(
     if (p.supplierGstin) vendor = await Vendor.findOne({ organization: req.org, gstin: p.supplierGstin }).lean();
     if (!vendor && p.supplierName) vendor = await Vendor.findOne({ organization: req.org, displayName: new RegExp(`^${esc(p.supplierName)}$`, "i") }).lean();
     const tds = await tdsHint(req.org, vendor, lines).catch(() => null);
-    res.send({ ...p, tds, date: iso(p.date), dueDate: iso(p.dueDate), vendor: vendor ? { _id: vendor._id, name: vendor.displayName, gstin: vendor.gstin } : null, preview: lines.slice(0, 60), aiAvailable: hasAi });
+    const learned = vendor ? await learnFrom(req.org, vendor._id, req.body.kind === "expense" ? "expense" : "bill", p.date || new Date()).catch(() => null) : null;
+    res.send({ ...p, tds, learned, date: iso(p.date), dueDate: iso(p.dueDate), vendor: vendor ? { _id: vendor._id, name: vendor.displayName, gstin: vendor.gstin } : null, preview: lines.slice(0, 60), aiAvailable: hasAi });
+  })
+);
+
+// What the vendor's earlier bills / expenses suggest (when the vendor is chosen by hand).
+router.get(
+  "/learn",
+  ah(async (req, res) => {
+    const vendorId = String(req.query.vendor || "");
+    if (!/^[0-9a-f]{24}$/i.test(vendorId)) return res.send({ learned: null, tds: null });
+    const vendor = await Vendor.findOne({ _id: vendorId, organization: req.org }).lean();
+    if (!vendor) return res.send({ learned: null, tds: null });
+    const date = req.query.date ? new Date(`${req.query.date}T12:00:00+05:30`) : new Date();
+    const kind = req.query.kind === "expense" ? "expense" : "bill";
+    res.send({ learned: await learnFrom(req.org, vendor._id, kind, date), tds: kind === "bill" ? await tdsHint(req.org, vendor, []) : null });
   })
 );
 
@@ -110,6 +173,9 @@ router.post(
         // TDS deducted (taken off what the vendor is owed, credited to the TDS ledger).
         tdsAccount: Joi.string().allow("", null),
         tds: Joi.number().min(0).default(0),
+        ledger: Joi.string().allow("", null), // purchase ledger (bill)
+        lineAccount: Joi.string().allow("", null), // expense ledger the line posts to (bill)
+        narration: Joi.string().allow("").max(2000).default(""),
         account: Joi.string().allow(""), // expense account / category
         paidThrough: Joi.string().allow(""),
         status: Joi.string().valid("draft", "open").default("draft"),
@@ -148,12 +214,14 @@ router.post(
               return { adjustment: Math.round(((d.adjustment || 0) - d.tds) * 100) / 100, adjustmentAccount: d.tdsAccount, adjustmentRoundOff: d.adjustment || 0 };
             })()
           : { adjustment: d.adjustment || 0 }),
+        ...(d.ledger ? { ledger: d.ledger } : {}),
+        ...(d.narration ? { customerNotes: d.narration } : {}),
         lineItems: d.lines.length
           ? d.lines.map((l) => {
               const q = l.quantity > 0 ? l.quantity : 1;
-              return { name: (l.description || d.description || "Item").slice(0, 200), hsnSac: l.hsn || "", quantity: q, unit: l.unit || "", rate: Math.round((l.taxable / q) * 10000) / 10000, taxRate: l.rate };
+              return { name: (l.description || d.description || "Item").slice(0, 200), hsnSac: l.hsn || "", quantity: q, unit: l.unit || "", rate: Math.round((l.taxable / q) * 10000) / 10000, taxRate: l.rate, ...(d.lineAccount ? { account: d.lineAccount } : {}) };
             })
-          : [{ name: d.description || `As per bill ${d.billNumber || ""}`.trim(), hsnSac: d.hsn || "", quantity: 1, rate: d.taxable, taxRate: d.rate }],
+          : [{ name: d.description || `As per bill ${d.billNumber || ""}`.trim(), hsnSac: d.hsn || "", quantity: 1, rate: d.taxable, taxRate: d.rate, ...(d.lineAccount ? { account: d.lineAccount } : {}) }],
       });
       docType = "bill";
     } else {
@@ -168,7 +236,7 @@ router.post(
         vendor: vendor ? String(vendor._id) : null,
         paidThrough: d.paidThrough === "cash" ? "cash" : "bank_transfer",
         reference: (d.billNumber || "").slice(0, 100),
-        notes: d.description || "",
+        notes: [d.description, d.narration].filter(Boolean).join(" — "),
       });
       docType = "expense";
     }
@@ -179,3 +247,4 @@ router.post(
 );
 
 module.exports = router;
+module.exports._shiftMonth = shiftMonth;

@@ -23,3 +23,14 @@ test("total: 'Invoice Total' wins over a table header with a SAC code and the wo
   assert.strictEqual(r.adjustment, 0);
   assert.strictEqual(r.dueDate.toISOString().slice(0, 10), "2026-12-31");
 });
+
+test("learning from the last bill: month names move to the new bill's month", () => {
+  const { _shiftMonth: s } = require("../src/routes/billScan");
+  const a = new Date("2026-11-01T00:00:00+05:30");
+  const b = new Date("2026-12-01T00:00:00+05:30");
+  assert.strictEqual(s("Meta ads Nov-26", a, b), "Meta ads Dec-26");
+  assert.strictEqual(s("Advertising November 2026", a, b), "Advertising December 2026");
+  assert.strictEqual(s("Rent for 11/2026", a, b), "Rent for 12/2026");
+  assert.strictEqual(s("Novelty items", a, b), "Novelty items");
+  assert.strictEqual(s("Ads Dec 2026", new Date("2026-12-05T00:00:00+05:30"), new Date("2027-01-05T00:00:00+05:30")), "Ads Jan 2027");
+});
