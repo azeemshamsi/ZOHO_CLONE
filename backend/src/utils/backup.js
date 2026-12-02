@@ -144,12 +144,14 @@ async function runBackup({ client, now = new Date() } = {}) {
     const names = (await db.listCollections({}, { nameOnly: true }).toArray()).map((x) => x.name).filter((n) => !n.startsWith("system.")).sort();
     const manifest = { app: "OrdexaGo", version: 1, createdAt: now.toISOString(), folder, encryption: "AES-256-GCM (BACKUP_KEY), file = 'OXBK1' | iv(12) | ciphertext | tag(16)", format: "gzip of newline-delimited canonical Extended JSON", collections: [] };
     let bytes = 0;
+    const blobs = new Map(); // kept for the one-file copy (Google Drive)
     for (const name of names) {
       const { gz, count } = await dumpDocs(db.collection(name).find({}));
       const enc = encryptBlob(gz, key);
       const Key = `${prefix}${encodeURIComponent(name)}.ndjson.gz.enc`;
       await cli.send(new PutObjectCommand({ Bucket: c.bucket, Key, Body: enc, ContentType: "application/octet-stream" }));
       manifest.collections.push({ name, count, key: Key, bytes: enc.length, sha256: sha256(enc), gzSha256: sha256(gz) });
+      blobs.set(name, enc);
       bytes += enc.length;
     }
     manifest.totalBytes = bytes;
@@ -162,6 +164,8 @@ async function runBackup({ client, now = new Date() } = {}) {
     for (const o of all) if (old.some((f) => o.Key.startsWith(`${ROOT}${f}/`))) (await cli.send(new DeleteObjectCommand({ Bucket: c.bucket, Key: o.Key })), deleted++);
     const r = { ok: true, at: now, folder, collections: names.length, records: manifest.totalRecords, bytes, seconds: Math.round((Date.now() - started) / 1000), deletedOld: old.length, error: "" };
     await saveStatus({ last: r, lastOkAt: now, lastDay: folder.slice(0, 10) });
+    // Copy to Google Drive (one file + Excel books), in the background.
+    setImmediate(() => require("./backupDrive").copyBackup(folder, require("./backupBundle").pack(manifest, blobs)).catch(() => {}));
     console.log(`Backup ${folder}: ${names.length} collections, ${manifest.totalRecords} records, ${(bytes / 1048576).toFixed(1)} MB${old.length ? `; removed ${old.length} old backup(s)` : ""}`);
     return r;
   } catch (e) {
@@ -211,4 +215,20 @@ function startSchedule() {
   setInterval(() => tick().catch((e) => console.error("Backup check failed:", e.message)), 5 * 60 * 1000).unref();
 }
 
-module.exports = { config, backupKey, encryptBlob, decryptBlob, sha256, dumpDocs, loadDocs, s3, getObject, listAll, folderOf, expiredFolders, status, runBackup, due, tick, startSchedule, ROOT, RETAIN_DAYS };
+// Backups in the bucket (newest first) and one of them as a single .oxbk file.
+async function listBackups() {
+  const c = config();
+  if (!c.configured) return [];
+  const objects = await listAll(s3(c), c.bucket, ROOT);
+  return [...new Set(objects.map((o) => o.Key.slice(ROOT.length).split("/")[0]))].filter((f) => objects.some((o) => o.Key === `${ROOT}${f}/manifest.json`)).sort().reverse();
+}
+async function bundleOf(folder) {
+  const c = config();
+  const cli = s3(c);
+  const manifest = JSON.parse((await getObject(cli, c.bucket, `${ROOT}${folder}/manifest.json`)).toString("utf8"));
+  const blobs = new Map();
+  for (const col of manifest.collections) blobs.set(col.name, await getObject(cli, c.bucket, col.key));
+  return require("./backupBundle").pack(manifest, blobs);
+}
+
+module.exports = { listBackups, bundleOf, config, backupKey, encryptBlob, decryptBlob, sha256, dumpDocs, loadDocs, s3, getObject, listAll, folderOf, expiredFolders, status, runBackup, due, tick, startSchedule, ROOT, RETAIN_DAYS };

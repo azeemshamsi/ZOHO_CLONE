@@ -112,6 +112,17 @@ app.use("/api", require("./utils/audit").trail);
 app.use("/api/auth", require("./routes/auth"));
 // Public: Google OAuth redirect, email unsubscribe pages, signed media links for Meta.
 app.use("/api/integrations", require("./routes/integrations").publicRouter);
+// Google sends the browser back here after connecting Google Drive for backups (signed state, no session).
+app.get("/api/backup-drive/callback", async (req, res) => {
+  const back = (q) => res.redirect(`/superadmin?tab=backups&${q}`);
+  if (req.query.error) return back(`drive=error&reason=${encodeURIComponent(String(req.query.error).slice(0, 100))}`);
+  try {
+    await require("./utils/backupDrive").callback(String(req.query.code || ""), String(req.query.state || ""));
+    back("drive=connected");
+  } catch (e) {
+    back(`drive=error&reason=${encodeURIComponent(e.message.slice(0, 200))}`);
+  }
+});
 app.use(
   "/api/unsubscribe",
   express.urlencoded({ extended: false, limit: "10kb" }),

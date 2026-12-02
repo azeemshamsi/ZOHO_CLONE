@@ -29,6 +29,153 @@ router.post(
   })
 );
 
+/* ---------- Backups: Google Drive copy, download, Excel books, check & restore a company ---------- */
+const express = require("express");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+router.get(
+  "/backup/drive",
+  ah(async (req, res) => res.send(await require("../utils/backupDrive").status()))
+);
+router.put(
+  "/backup/drive/client",
+  ah(async (req, res) => {
+    const d = validate(Joi.object({ clientId: Joi.string().allow("").max(300), clientSecret: Joi.string().allow("").max(300) }), req.body);
+    await require("../utils/backupDrive").setClient(d);
+    res.send(await require("../utils/backupDrive").status());
+  })
+);
+router.get(
+  "/backup/drive/auth-url",
+  ah(async (req, res) => {
+    try {
+      res.send({ url: await require("../utils/backupDrive").authUrl(String(req.user._id)) });
+    } catch (e) {
+      throw new HttpError(400, e.message);
+    }
+  })
+);
+router.delete(
+  "/backup/drive",
+  ah(async (req, res) => {
+    await require("../utils/backupDrive").disconnect();
+    res.send({ ok: true });
+  })
+);
+router.get(
+  "/backup/list",
+  ah(async (req, res) => res.send(await require("../utils/backup").listBackups()))
+);
+// One backup as a single file (still encrypted) for a laptop.
+router.get(
+  "/backup/download/:folder",
+  ah(async (req, res) => {
+    if (!/^\d{4}-\d{2}-\d{2}T\d{4}$/.test(req.params.folder)) throw new HttpError(400, "Unknown backup");
+    const buf = await require("../utils/backup").bundleOf(req.params.folder);
+    res.setHeader("Content-Type", "application/octet-stream");
+    res.setHeader("Content-Disposition", `attachment; filename="OrdexaGo-backup-${req.params.folder}.oxbk"`);
+    res.send(buf);
+  })
+);
+// The company's books in Excel, made now.
+router.get(
+  "/backup/excel",
+  ah(async (req, res) => {
+    const org = String(req.query.org || req.org);
+    if (!(await Membership.exists({ user: req.user._id, organization: org }))) throw new HttpError(403, "Not one of your companies");
+    const w = await require("../utils/backupReports").workbook(org);
+    res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    res.setHeader("Content-Disposition", `attachment; filename="${encodeURIComponent(`${w.name} - books ${new Date().toISOString().slice(0, 10)}.xlsx`)}"`);
+    res.send(w.buffer);
+  })
+);
+// Check a backup: from the server's list (?folder=) or a file uploaded from a laptop (kept for 2 hours to restore).
+const uploads = new Map(); // id → { file, at }
+const tmpOf = (id) => path.join(os.tmpdir(), `ordexago-restore-${id}.oxbk`);
+const sweep = () => {
+  for (const [id, u] of uploads)
+    if (Date.now() - u.at > 2 * 3600000) {
+      fs.rm(u.file, () => {});
+      uploads.delete(id);
+    }
+};
+router.post(
+  "/backup/check",
+  express.raw({ type: "application/octet-stream", limit: "100mb" }),
+  ah(async (req, res) => {
+    sweep();
+    let buf;
+    let id;
+    if (req.query.folder) {
+      if (!/^\d{4}-\d{2}-\d{2}T\d{4}$/.test(String(req.query.folder))) throw new HttpError(400, "Unknown backup");
+      buf = await require("../utils/backup").bundleOf(String(req.query.folder));
+    } else {
+      if (!Buffer.isBuffer(req.body) || !req.body.length) throw new HttpError(400, "Choose the backup file (.oxbk)");
+      buf = req.body;
+    }
+    let sum;
+    try {
+      sum = require("../utils/backupRestore").summary(buf);
+    } catch (e) {
+      throw new HttpError(400, e.message);
+    }
+    id = crypto.randomBytes(12).toString("hex");
+    fs.writeFileSync(tmpOf(id), buf);
+    uploads.set(id, { file: tmpOf(id), at: Date.now() });
+    res.send({ ...sum, upload: id });
+  })
+);
+// Restore ONE company from a checked backup. Superadmin's password + the company's name typed to confirm.
+const restoreJobs = new Map();
+router.post(
+  "/backup/restore",
+  ah(async (req, res) => {
+    const d = validate(Joi.object({ upload: Joi.string().hex().length(24).required(), org: Joi.string().hex().length(24).required(), confirm: Joi.string().required(), password: Joi.string().required() }), req.body);
+    const bcrypt = require("bcryptjs");
+    const me = await User.findById(req.user._id);
+    if (!me?.password || !(await bcrypt.compare(d.password, me.password))) throw new HttpError(400, "Wrong password");
+    const u = uploads.get(d.upload);
+    if (!u || !fs.existsSync(u.file)) throw new HttpError(400, "Check the backup again — the checked file has expired");
+    const buf = fs.readFileSync(u.file);
+    const sum = require("../utils/backupRestore").summary(buf);
+    const co = sum.companies.find((c) => c._id === d.org);
+    if (!co) throw new HttpError(400, "That company isn't in this backup");
+    if (d.confirm.trim().toLowerCase() !== String(co.name).trim().toLowerCase()) throw new HttpError(400, `Type the company name exactly: ${co.name}`);
+    for (const [, j] of restoreJobs) if (j.status === "running") throw new HttpError(409, "A restore is already running");
+    const id = crypto.randomBytes(8).toString("hex");
+    const job = { status: "running", step: "Starting", at: Date.now() };
+    restoreJobs.set(id, job);
+    await require("../utils/audit").log(req, "backup_restore_started", { target: co.name, meta: { backup: sum.folder } }).catch(() => {});
+    setImmediate(async () => {
+      try {
+        job.result = await require("../utils/backupRestore").restoreCompany(buf, d.org, { onStep: (s) => (job.step = s) });
+        job.status = "done";
+        job.step = "Restored — OrdexaGo restarts in a few seconds";
+        console.log(`[restore] ${co.name} restored from ${sum.folder}: ${job.result.records} records`);
+        await require("../utils/audit").log(req, "backup_restored", { target: co.name, meta: { backup: sum.folder, records: job.result.records } }).catch(() => {});
+        fs.rm(u.file, () => {});
+        uploads.delete(d.upload);
+        // Restart so nothing cached from before the restore is used.
+        setTimeout(() => process.exit(0), 4000);
+      } catch (e) {
+        job.status = "failed";
+        job.error = e.message;
+        console.error(`[restore] failed: ${e.message}`);
+      }
+    });
+    res.status(202).send({ job: id });
+  })
+);
+router.get(
+  "/backup/restore/:id",
+  ah(async (req, res) => {
+    const j = restoreJobs.get(req.params.id);
+    if (!j) throw new HttpError(404, "OrdexaGo has restarted — the restore finished. Reload the page.");
+    res.send({ status: j.status, step: j.step, error: j.error || "", result: j.result || null });
+  })
+);
+
 const limit = Joi.number().integer().min(0).allow(null, "");
 const nil = (v) => (v === "" || v === undefined ? null : v);
 

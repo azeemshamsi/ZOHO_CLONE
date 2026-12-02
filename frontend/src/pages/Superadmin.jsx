@@ -4,6 +4,7 @@ import { STATES, stateName } from "../lib/constants";
 import { money, date, isoDate } from "../lib/format";
 import { PageHeader, Spinner, Empty, Field, Modal, Confirm, SearchBox, toast } from "../components/ui";
 import Icon from "../components/Icon";
+import BackupTools from "../components/BackupTools";
 
 // OrdexaGo superadmin: the businesses that subscribe to OrdexaGo, their plans, validity and payments.
 
@@ -56,7 +57,7 @@ function StateBadge({ s }) {
 }
 
 export default function Superadmin() {
-  const [tab, setTab] = useState("subscribers");
+  const [tab, setTab] = useState(() => (new URLSearchParams(window.location.search).get("tab") === "backups" ? "backups" : "subscribers"));
   const [plans, setPlans] = useState(null);
   const loadPlans = () => api.get("/superadmin/plans").then((r) => setPlans(r.data));
   useEffect(() => {
@@ -76,7 +77,12 @@ export default function Superadmin() {
           Backups
         </button>
       </div>
-      {tab === "backups" ? <Backups /> : !plans ? <Spinner /> : tab === "subscribers" ? <Subscribers plans={plans} /> : <Plans plans={plans} reload={loadPlans} />}
+      {tab === "backups" ? (
+        <>
+          <Backups />
+          <BackupTools />
+        </>
+      ) : !plans ? <Spinner /> : tab === "subscribers" ? <Subscribers plans={plans} /> : <Plans plans={plans} reload={loadPlans} />}
     </>
   );
 }
