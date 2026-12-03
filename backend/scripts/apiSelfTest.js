@@ -23,6 +23,8 @@ const BASE = `http://127.0.0.1:${process.env.PORT || 8090}/api/integration/v1`;
 const PUBLIC = `${(process.env.APP_URL || "").replace(/\/$/, "")}/api/integration/v1`;
 const results = [];
 let KEY = "";
+const EXAMPLES = new Map();
+const trim = (v, d = 0) => (Array.isArray(v) ? v.slice(0, 2).map((x) => trim(x, d + 1)) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, k === "events" && Array.isArray(x) ? x.slice(0, 2) : trim(x, d + 1)])) : v);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function call(method, path, { body, key = KEY, headers = {}, raw } = {}) {
@@ -41,6 +43,10 @@ async function call(method, path, { body, key = KEY, headers = {}, raw } = {}) {
   } catch {
     j = { raw: text.slice(0, 200) };
   }
+  // One example per endpoint + status for the hand-over document (made-up data; no keys).
+  const route = `${method} ${path.split("?")[0].replace(/[a-f0-9]{24}/g, "{id}").replace(/%23\d+|\/\d{10,}/g, (m) => (m.startsWith("/") ? "/{ref}" : "{ref}"))}`;
+  const ek = `${route} ${r.status}`;
+  if (!EXAMPLES.has(ek) && !raw && route.indexOf("/sandbox/webhook-echo") < 0) EXAMPLES.set(ek, { method, path, request: body ?? null, idempotency: headers["idempotency-key"] ? true : undefined, status: r.status, response: trim(j) });
   return { status: r.status, body: j, headers: r.headers };
 }
 function check(name, ok, detail = "") {
@@ -261,6 +267,13 @@ async function main() {
   const leaked = await AuditLog.countDocuments({ action: "app_api_write", "meta.phone": { $exists: true } });
   check("audit log keeps no phone numbers", leaked === 0);
 
+  if (process.env.EXAMPLES === "1") {
+    console.log("=== EXAMPLES BEGIN");
+    console.log(JSON.stringify([...EXAMPLES.values()]));
+    const echo = (await call("GET", "/sandbox/webhook-echo")).body.data || [];
+    console.log(JSON.stringify(echo.slice(0, 40).map((e) => ({ event: e.headers.event, body: e.body }))));
+    console.log("=== EXAMPLES END");
+  }
   await AppKey.updateMany({ name: /^Self-test/, organization: org._id, active: true }, { $set: { active: false, revokedAt: new Date(), revokedByName: "self-test" } });
   await expect("switched-off key → 401 immediately", "GET", "/me", 401);
   const fails = results.filter((r) => !r.ok);

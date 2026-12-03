@@ -29,6 +29,9 @@ function check(schema, data) {
   return value;
 }
 const phoneJ = Joi.string().trim().max(20);
+// Shopify's codes for Indian states (for writing an address back to Shopify).
+const PROVINCE = { "andaman and nicobar islands": "AN", "andhra pradesh": "AP", "arunachal pradesh": "AR", assam: "AS", bihar: "BR", chandigarh: "CH", chhattisgarh: "CG", "dadra and nagar haveli and daman and diu": "DN", "dadra and nagar haveli": "DN", "daman and diu": "DD", delhi: "DL", goa: "GA", gujarat: "GJ", haryana: "HR", "himachal pradesh": "HP", "jammu and kashmir": "JK", jharkhand: "JH", karnataka: "KA", kerala: "KL", ladakh: "LA", lakshadweep: "LD", "madhya pradesh": "MP", maharashtra: "MH", manipur: "MN", meghalaya: "ML", mizoram: "MZ", nagaland: "NL", odisha: "OR", orissa: "OR", puducherry: "PY", pondicherry: "PY", punjab: "PB", rajasthan: "RJ", sikkim: "SK", "tamil nadu": "TN", telangana: "TS", tripura: "TR", "uttar pradesh": "UP", uttarakhand: "UK", "west bengal": "WB" };
+const provinceCode = (p) => (/^[A-Z]{2}$/.test(String(p || "").trim()) ? String(p).trim() : PROVINCE[String(p || "").trim().toLowerCase()] || "");
 
 /* ---------- public: OpenAPI and signed file links (no key) ---------- */
 router.get("/openapi.json", (req, res) => res.json(require("../utils/integration/openapi").spec()));
@@ -188,8 +191,9 @@ router.patch(
       const store = await ShopifyStore.findOne({ organization: o.organization });
       const { gql } = require("../utils/shopify/client");
       const [first, ...rest] = String(next.name || "").split(/\s+/);
+      const pc = provinceCode(next.province);
       const r = await gql(store, `mutation($input: OrderInput!) { orderUpdate(input: $input) { order { id } userErrors { field message } } }`, {
-        input: { id: o.shopifyId, shippingAddress: { firstName: first || "", lastName: rest.join(" "), address1: next.address1 || "", address2: next.address2 || "", city: next.city || "", province: next.province || "", zip: next.zip || "", country: next.country || "India", phone: next.phone || "" } },
+        input: { id: o.shopifyId, shippingAddress: { firstName: first || "", lastName: rest.join(" "), company: next.company || "", address1: next.address1 || "", address2: next.address2 || "", city: next.city || "", ...(pc ? { provinceCode: pc } : {}), zip: next.zip || "", countryCode: "IN", phone: next.phone || "" } },
       });
       const errs = r.orderUpdate?.userErrors || [];
       if (errs.length) throw new ApiError(422, "shopify_rejected", `Shopify: ${errs.map((e) => e.message).join("; ")}`);
@@ -218,7 +222,8 @@ router.post(
     else {
       const store = await ShopifyStore.findOne({ organization: o.organization });
       const { gql } = require("../utils/shopify/client");
-      const r = await gql(store, `mutation($id: ID!, $note: String) { orderCancel(orderId: $id, reason: CUSTOMER, refund: false, restock: true, notifyCustomer: true, staffNote: $note) { job { id } orderCancelUserErrors { message } } }`, { id: o.shopifyId, note: `Cancelled from the app${d.reason ? `: ${d.reason}` : ""}`.slice(0, 250) });
+      // No refundMethod: Shopify refunds nothing (staff decide the refund); restock the items.
+      const r = await gql(store, `mutation($id: ID!, $note: String) { orderCancel(orderId: $id, reason: CUSTOMER, restock: true, notifyCustomer: true, staffNote: $note) { job { id } orderCancelUserErrors { message } } }`, { id: o.shopifyId, note: `Cancelled from the app${d.reason ? `: ${d.reason}` : ""}`.slice(0, 250) });
       const errs = r.orderCancel?.orderCancelUserErrors || [];
       if (errs.length) throw new ApiError(422, "shopify_rejected", `Shopify: ${errs.map((e) => e.message).join("; ")}`);
       shopify = { done: true, note: "" };
