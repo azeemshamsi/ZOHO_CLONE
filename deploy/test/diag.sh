@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Read-only checks printed in the test deploy log: DNS for ordexago.com from several resolvers and its own
+# name servers, disk space, and the web server's upload size / timeout settings. Changes nothing.
+set +e
+command -v dig >/dev/null || sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq dnsutils >/dev/null 2>&1
+
+echo "== DIAG DNS"
+NS=$(dig +short NS ordexago.com @a.gtld-servers.net +norecurse 2>/dev/null; dig +noall +authority NS ordexago.com @a.gtld-servers.net +norecurse | awk '{print $5}')
+NS=$(echo "$NS" | sort -u | grep -v '^$')
+echo "delegation (.com servers): $(echo $NS)"
+echo "DS at .com: $(dig +short DS ordexago.com @a.gtld-servers.net +norecurse)"
+for name in ordexago.com www.ordexago.com test.ordexago.com; do
+  for t in A AAAA; do
+    for r in 8.8.8.8 1.1.1.1 9.9.9.9; do
+      out=$(dig +time=4 +tries=1 @$r $name $t +dnssec 2>&1)
+      st=$(echo "$out" | sed -n 's/.*status: \([A-Z]*\).*/\1/p' | head -1)
+      ans=$(echo "$out" | awk '$4=="'$t'"||$4=="CNAME"{print $4" "$5}' | tr '\n' ' ')
+      ede=$(echo "$out" | grep -i "EDE" | head -1)
+      echo "$name $t @$r: $st $ans $ede"
+    done
+    for n in $NS; do
+      out=$(dig +time=4 +tries=1 @$n $name $t +norecurse 2>&1)
+      st=$(echo "$out" | sed -n 's/.*status: \([A-Z]*\).*/\1/p' | head -1)
+      fl=$(echo "$out" | sed -n 's/.*flags: \([a-z ]*\);.*/\1/p' | head -1)
+      ans=$(echo "$out" | awk '$4=="'$t'"||$4=="CNAME"{print $4" "$5}' | tr '\n' ' ')
+      echo "$name $t @$n: $st [$fl] $ans"
+    done
+  done
+done
+for t in SOA NS MX TXT CAA DNSKEY; do
+  for n in $(echo $NS | awk '{print $1}'); do
+    out=$(dig +time=4 +tries=1 @$n ordexago.com $t +norecurse 2>&1)
+    echo "ordexago.com $t @$n: $(echo "$out" | sed -n 's/.*status: \([A-Z]*\).*/\1/p' | head -1) $(echo "$out" | awk '$4=="'$t'"{$1=$2=$3="";print}' | tr '\n' '|' | cut -c1-300)"
+  done
+  echo "ordexago.com $t @8.8.8.8: $(dig +short @8.8.8.8 ordexago.com $t | tr '\n' '|' | cut -c1-300)"
+done
+echo "-- 1.1.1.1 full answer for ordexago.com A:"
+dig +time=4 +tries=1 @1.1.1.1 ordexago.com A | sed -n '/HEADER/,/SERVER/p' | grep -v '^$' | head -25
+echo "-- trace:"
+dig +trace +time=4 ordexago.com A 2>&1 | grep -vE '^;|^$|RRSIG' | head -40
+
+echo "== DIAG DISK"
+df -hT -x tmpfs -x devtmpfs -x squashfs -x overlay 2>/dev/null
+lsblk -o NAME,SIZE,TYPE,MOUNTPOINT 2>/dev/null | head -20
+sudo du -sh /var/lib/mongodb /opt/ordexago /opt/ordexago-test 2>/dev/null
+echo "memory: $(free -m | awk '/Mem:/ {print $2" MB total, "$7" MB available"}')"
+
+echo "== DIAG NGINX (size and timeout settings)"
+sudo grep -HnE 'client_max_body_size|proxy_read_timeout|proxy_send_timeout|client_body_timeout|proxy_request_buffering|client_body_buffer_size|server_name' /etc/nginx/nginx.conf /etc/nginx/sites-enabled/* 2>/dev/null
+echo "== DIAG END"
