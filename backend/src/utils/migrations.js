@@ -937,6 +937,28 @@ const MIGRATIONS = [
       }
     },
   },
+  {
+    // The courier estimates for the orders above (cut short by a restart): COD orders with a rate-card estimate.
+    id: "2026-12-03-cod-orders-estimates",
+    run: async () => {
+      const ShopifyOrder = require("../models/ShopifyOrder");
+      const list = await ShopifyOrder.find({ paymentMode: "cod", orderDate: { $gte: new Date("2026-04-01T00:00:00+05:30") } }, { organization: 1, shipment: 1, extraShipments: 1 }).lean();
+      const byOrg = new Map();
+      const est = (x) => /^rate card \(estimated\)/.test(x?.chargeSource || "") && !(x?.chargeBasis?.cod > 0);
+      for (const o of list) {
+        const k = String(o.organization);
+        const ids = byOrg.get(k) || byOrg.set(k, []).get(k);
+        if (o.shipment?.awb && est(o.shipment)) ids.push(`${o._id}|shipment`);
+        (o.extraShipments || []).forEach((x, i) => x.awb && est(x) && ids.push(`${o._id}|extraShipments.${i}`));
+      }
+      const CC = require("./shopify/courierCharges");
+      for (const [org, ids] of byOrg) {
+        if (!ids.length) continue;
+        const r = await CC.estimateCharges(org, ids, { recalc: true });
+        console.log(`[cc-diag] COD courier estimates redone: ${r.set} of ${ids.length}`);
+      }
+    },
+  },
 ];
 
 async function runMigrations() {
