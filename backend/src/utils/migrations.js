@@ -868,6 +868,26 @@ const MIGRATIONS = [
       console.log(`Migration IRN ack time: ${n} document(s) corrected to Indian time`);
     },
   },
+  {
+    id: "2026-12-03-dtdc-charge-diagnose",
+    run: async () => {
+      const ShopifyOrder = require("../models/ShopifyOrder");
+      for (const awb of ["7D138941409", "7D143203498", "7D143203446", "7D143203514", "7D143203492"]) {
+        const o = await ShopifyOrder.findOne({ $or: [{ "shipment.awb": awb }, { "extraShipments.awb": awb }] }).lean();
+        if (!o) {
+          console.log(`[cc-diag] ${awb}: not found`);
+          continue;
+        }
+        const sh = o.shipment?.awb === awb ? o.shipment : (o.extraShipments || []).find((x) => x.awb === awb);
+        console.log(`[cc-diag] ${awb} ${o.name} pay=${o.paymentMode} fin=${o.financialStatus} total=${o.total} cod=${sh.codAmount} gw=${JSON.stringify(o.paymentGateways || o.gateways || "")} w=${sh.weight} dims=${sh.length}x${sh.breadth}x${sh.height} basis=${JSON.stringify(sh.chargeBasis)} charge=${sh.charge} bill=${JSON.stringify((sh.bill?.lines || []).map((l) => ({ ...l, file: undefined })))}`.slice(0, 1500));
+      }
+      const CourierAccount = require("../models/CourierAccount");
+      for (const a of await CourierAccount.find({ carrier: /dtdc/i }).lean()) {
+        const rc = a.rateCard || {};
+        console.log(`[cc-diag] acct ${a.name}: divisor=${rc.volumetric_divisor || rc.vol_divisor} rate_type=${rc.rate_type} extras=${JSON.stringify(rc.extras || {}).slice(0, 600)} zoneA=${JSON.stringify((rc.zones || []).find((z) => z.zone === "A")).slice(0, 600)}`);
+      }
+    },
+  },
 ];
 
 async function runMigrations() {
