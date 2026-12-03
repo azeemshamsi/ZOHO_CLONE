@@ -21,17 +21,33 @@ function Media({ list }) {
   );
 }
 function MediaThumb({ m }) {
+  // A short-lived link, so the browser streams the video (and can skip through it) instead of downloading it all first.
   const [url, setUrl] = useState("");
+  const [failed, setFailed] = useState(false);
   useEffect(() => {
-    let u = "";
     api
-      .get(`/app-requests/media/${m.id}`, { responseType: "blob" })
-      .then((r) => setUrl((u = URL.createObjectURL(r.data))))
-      .catch(() => {});
-    return () => u && URL.revokeObjectURL(u);
+      .get(`/app-requests/media/${m.id}/link`)
+      .then((r) => setUrl(r.data.url))
+      .catch(() => setFailed(true));
   }, [m.id]);
+  const mb = m.size ? ` · ${(m.size / 1048576).toFixed(m.size < 1048576 ? 2 : 0)} MB` : "";
+  if (failed) return <div className="muted small">{m.kind} not available</div>;
   if (!url) return <div className="muted small">loading {m.kind}…</div>;
-  return m.kind === "video" ? <video src={url} controls style={{ maxWidth: 320, maxHeight: 240 }} /> : <a href={url} target="_blank" rel="noreferrer"><img src={url} alt="" style={{ maxWidth: 160, maxHeight: 160, borderRadius: 6 }} /></a>;
+  return m.kind === "video" ? (
+    <div>
+      <video src={url} controls preload="metadata" style={{ maxWidth: 320, maxHeight: 240, background: "#000", borderRadius: 6 }} />
+      <div className="small muted">
+        video{mb} ·{" "}
+        <a href={url} target="_blank" rel="noreferrer">
+          open full size
+        </a>
+      </div>
+    </div>
+  ) : (
+    <a href={url} target="_blank" rel="noreferrer">
+      <img src={url} alt="" style={{ maxWidth: 160, maxHeight: 160, borderRadius: 6 }} />
+    </a>
+  );
 }
 
 function Requests() {
@@ -655,11 +671,11 @@ function Policy({ admin }) {
       </div>
       <h4 className="section-title">Uploads, reviews, delivery estimate</h4>
       <div className="row-4">
-        <Field label="Photo max MB">
-          <input {...num("uploads", "imageMaxMb")} />
+        <Field label="Photo max MB (up to 20)">
+          <input {...num("uploads", "imageMaxMb")} min={1} max={20} />
         </Field>
-        <Field label="Video max MB">
-          <input {...num("uploads", "videoMaxMb")} />
+        <Field label="Video max MB (up to 300)">
+          <input {...num("uploads", "videoMaxMb")} min={1} max={300} />
         </Field>
         <Field label="Files per request">
           <input {...num("uploads", "maxFilesPerRequest")} />

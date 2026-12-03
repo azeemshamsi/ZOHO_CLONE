@@ -159,10 +159,31 @@ async function main() {
   const up3 = await expect("upload video 2", "POST", "/uploads", 201, { raw: mp4, headers: { "content-type": "video/mp4" } });
   await expect("upload text file → 415", "POST", "/uploads", 415, { raw: Buffer.from("hello this is not a picture"), headers: { "content-type": "image/jpeg" } });
   await expect("upload too large photo → 413", "POST", "/uploads", 413, { raw: Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(11 * 1024 * 1024)]), headers: { "content-type": "image/jpeg" } });
+  const big = Buffer.concat([Buffer.from([0, 0, 0, 0x18]), Buffer.from("ftypisom"), crypto.randomBytes(70 * 1024 * 1024)]);
+  await expect("upload 70 MB video in one request (streamed to disk)", "POST", "/uploads", 201, { raw: big, headers: { "content-type": "video/mp4" } }, (r) => (r.body.data.size === big.length ? true : `size ${r.body.data.size}`));
+  // Resumable: a 20 MB video in 8 MB chunks, with a repeated chunk and a resume check.
+  const vid = Buffer.concat([Buffer.from([0, 0, 0, 0x18]), Buffer.from("ftypisom"), crypto.randomBytes(20 * 1024 * 1024)]);
+  const ses = await expect("start resumable upload", "POST", "/uploads/sessions", 201, { body: { size: vid.length, content_type: "video/mp4" } }, (r) => (r.body.data.chunk_size === 8388608 && r.body.data.received === 0 ? true : JSON.stringify(r.body.data)));
+  const sid = ses.body.data.id;
+  const CH = ses.body.data.chunk_size;
+  const put = (from, to, buf = vid) => call("PUT", `/uploads/sessions/${sid}`, { raw: buf.slice(from, to + 1), headers: { "content-type": "application/octet-stream", "content-range": `bytes ${from}-${to}/${vid.length}` } });
+  let pr = await put(0, CH - 1);
+  check("chunk 1 accepted", pr.status === 200 && pr.body.data.received === CH, `HTTP ${pr.status}`);
+  pr = await put(0, CH - 1);
+  check("same chunk again → 409 wrong_offset (says where to carry on)", pr.status === 409 && pr.body.error.code === "wrong_offset", `HTTP ${pr.status} ${pr.body.error?.code}`);
+  await expect("where the upload stands (resume)", "GET", `/uploads/sessions/${sid}`, 200, {}, (r) => (r.body.data.received === CH && r.body.data.state === "uploading" ? true : JSON.stringify(r.body.data)));
+  pr = await put(CH, 2 * CH - 1);
+  pr = await put(2 * CH, vid.length - 1);
+  check("last chunk completes the upload → 201 with media", pr.status === 201 && pr.body.data.state === "complete" && pr.body.data.media?.kind === "video" && pr.body.data.media.size === vid.length, `HTTP ${pr.status} ${JSON.stringify(pr.body.data || pr.body.error)}`);
+  const upR = pr.body.data.media;
+  await expect("resumable upload over the video limit → 413", "POST", "/uploads/sessions", 413, { body: { size: 301 * 1024 * 1024, content_type: "video/mp4" } });
+  const ses2 = (await call("POST", "/uploads/sessions", { body: { size: 5000, content_type: "image/jpeg" } })).body.data;
+  const bad1 = await call("PUT", `/uploads/sessions/${ses2.id}`, { raw: Buffer.alloc(5000, 65), headers: { "content-type": "application/octet-stream", "content-range": "bytes 0-4999/5000" } });
+  check("resumable upload that isn't a photo / video → 415", bad1.status === 415, `HTTP ${bad1.status}`);
 
   /* returns (after a minute's pause, so the 60-writes-a-minute limit isn't reached mid-test) */
   await sleep(61000);
-  await expect("returns policy", "GET", "/returns/policy", 200, {}, (r) => (r.body.data.window_days === 7 && r.body.data.video_required === true ? true : "wrong"));
+  await expect("returns policy", "GET", "/returns/policy", 200, {}, (r) => (r.body.data.window_days === 7 && r.body.data.video_required === true && r.body.data.uploads.video_max_mb === 300 ? true : "wrong"));
   const dlv = await mk(PH(5), "cod_tagged", [{ sku: "TEST-CHAIR-01", price: 8999 }, { sku: "TEST-SALE-05", price: 3999, discount: 800 }], 3 * 24 * 60);
   for (const to of ["shipped", "delivered"]) await call("POST", `/sandbox/orders/${dlv.id}/advance`, { body: { to, days_ago: 1 } });
   const el = await expect("eligibility per line", "GET", `/orders/${dlv.id}/returns/eligibility?phone=${PH(5)}`, 200, {}, (r) => (r.body.data.eligible && r.body.data.lines[1].allowed_types.join() === "replacement" ? true : JSON.stringify(r.body.data.lines.map((l) => l.allowed_types))));
@@ -173,12 +194,15 @@ async function main() {
   await expect("change-of-mind return on sale line → 409", "POST", `/orders/${dlv.id}/returns`, 409, { body: { phone: PH(5), type: "return", reason: "other", items: [{ line_id: l2.line_id, quantity: 1 }], media_ids: [up2.body.data.id] } });
   const rr = await expect("return request with video + photo", "POST", `/orders/${dlv.id}/returns`, 201, { body: { phone: PH(5), type: "return", reason: "other", items: [{ line_id: l1.line_id, quantity: 1 }], note: "doesn't fit", media_ids: [up2.body.data.id, up1.body.data.id] }, headers: { "idempotency-key": `selftest-${runId}-rr1` } }, (r) => (r.body.data.status === "requested" && r.body.data.media.length === 2 && r.body.data.media[0].url ? true : "wrong"));
   await expect("same upload can't be attached twice → 400", "POST", `/orders/${dlv.id}/returns`, 400, { body: { phone: PH(5), type: "replacement", reason: "damaged_in_transit", items: [{ line_id: l2.line_id, quantity: 1 }], media_ids: [up2.body.data.id] } });
-  const rr2 = await expect("replacement for damaged sale line", "POST", `/orders/${dlv.id}/returns`, 201, { body: { phone: PH(5), type: "replacement", reason: "damaged_in_transit", items: [{ line_id: l2.line_id, quantity: 1 }], media_ids: [up3.body.data.id] } });
+  const rr2 = await expect("replacement for damaged sale line", "POST", `/orders/${dlv.id}/returns`, 201, { body: { phone: PH(5), type: "replacement", reason: "damaged_in_transit", items: [{ line_id: l2.line_id, quantity: 1 }], media_ids: [upR?.id || up3.body.data.id] } });
   await expect("quantity already requested → 409", "POST", `/orders/${dlv.id}/returns`, 409, { body: { phone: PH(5), type: "return", reason: "other", items: [{ line_id: l1.line_id, quantity: 1 }], media_ids: [] } });
   await expect("list returns by phone", "GET", `/returns?phone=${PH(5)}`, 200, {}, (r) => (r.body.data.length === 2 ? true : `got ${r.body.data.length}`));
   await expect("get return", "GET", `/returns/${rr.body.data.id}`, 200);
   const media = await fetch(rr.body.data.media[1].url.replace(PUBLIC, BASE));
   check("signed media link serves the file", media.status === 200 && media.headers.get("content-type") === "image/jpeg", `HTTP ${media.status}`);
+  const vr = await fetch(rr.body.data.media[0].url.replace(PUBLIC, BASE), { headers: { range: "bytes=0-99" } });
+  check("video link supports seeking (Range → 206)", vr.status === 206 && vr.headers.get("content-length") === "100" && /^bytes 0-99\//.test(vr.headers.get("content-range") || ""), `HTTP ${vr.status}`);
+  await vr.arrayBuffer();
   const bad = await fetch(rr.body.data.media[1].url.replace(PUBLIC, BASE).replace(/.$/, "x"));
   check("altered media link → 404", bad.status === 404, `HTTP ${bad.status}`);
   await expect("update return note", "PATCH", `/returns/${rr.body.data.id}`, 200, { body: { phone: PH(5), note: "too big for the room" } }, (r) => (r.body.data.note === "too big for the room" ? true : "not saved"));

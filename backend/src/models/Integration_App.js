@@ -118,7 +118,7 @@ const AppPolicy = mongoose.model(
       },
       uploads: {
         imageMaxMb: { type: Number, default: 10 },
-        videoMaxMb: { type: Number, default: 50 },
+        videoMaxMb: { type: Number, default: 300 },
         maxFilesPerRequest: { type: Number, default: 6 },
       },
       reviews: { enabled: { type: Boolean, default: true }, maxPhotos: { type: Number, default: 5 } },
@@ -213,4 +213,27 @@ const AppCancel = mongoose.model(
   )
 );
 
-module.exports = { AppKey, AppIdem, AppWebhook, AppWebhookDelivery, AppPolicy, AppReturn, AppReview, AppCancel };
+// Photos / videos from the app. The bytes are files on the server's disk (MEDIA_DIR), never in the database;
+// this record says whose they are. Uploads arrive in one request or in resumable chunks (state "uploading").
+const AppMedia = mongoose.model(
+  "AppMedia",
+  new mongoose.Schema(
+    {
+      organization: { type: mongoose.Schema.Types.ObjectId, ref: "Organization", index: true },
+      key: { type: mongoose.Schema.Types.ObjectId },
+      state: { type: String, enum: ["uploading", "ready", "expired"], default: "uploading", index: true },
+      kind: String,
+      type: { type: String },
+      ext: String,
+      size: { type: Number, default: 0 }, // final size (declared for a resumable upload)
+      received: { type: Number, default: 0 },
+      sha256: String,
+      file: String, // path below MEDIA_DIR
+      attached: { type: Boolean, default: false },
+      expiresAt: Date, // unfinished resumable uploads
+    },
+    { timestamps: true }
+  )
+);
+
+module.exports = { AppKey, AppIdem, AppWebhook, AppWebhookDelivery, AppPolicy, AppReturn, AppReview, AppCancel, AppMedia };

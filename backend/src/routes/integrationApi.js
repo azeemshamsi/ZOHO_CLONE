@@ -40,7 +40,7 @@ router.get(
   ah(async (req, res) => {
     const v = C.readLink(req.params.token);
     if (!v) throw new ApiError(404, "link_expired", "This link has expired — ask the API for a new one");
-    if (v.k === "media") return M.stream(v.i, res);
+    if (v.k === "media") return M.stream(v.i, res, { req });
     if (v.k === "invoice") {
       const Organization = require("../models/Organization");
       const Invoice = require("../models/Invoice");
@@ -70,10 +70,9 @@ if (sandbox.on) {
 
 /* ---------- everything else needs a key ---------- */
 router.use(C.keyAuth, C.auditWrites);
-router.post("/uploads", express.raw({ type: () => true, limit: "60mb" }));
 router.use(C.idempotency);
 
-router.get("/me", (req, res) => res.json({ key: { name: req.appKey.name, prefix: req.appKey.prefix, scopes: req.appKey.scopes, environment: req.appKey.env }, sandbox: sandbox.on, limits: { reads_per_minute: C.LIMITS.read, writes_per_minute: C.LIMITS.write } }));
+router.get("/me", (req, res) => res.json({ key: { name: req.appKey.name, prefix: req.appKey.prefix, scopes: req.appKey.scopes, environment: req.appKey.env }, sandbox: sandbox.on, limits: { reads_per_minute: C.LIMITS.read, writes_per_minute: C.LIMITS.write, upload_chunks_per_minute: C.LIMITS.chunk } }));
 
 /* ---------- orders ---------- */
 // An order by its OrdexaGo id, Shopify id (number or gid) or name ("#200128" / "200128").
@@ -368,14 +367,43 @@ router.get(
 );
 
 /* ---------- uploads (photos / videos for returns and reviews) ---------- */
+// One request: the file's bytes are the body (streamed to disk, never held in memory).
 router.post(
   "/uploads",
   ah(async (req, res) => {
-    if (!Buffer.isBuffer(req.body) || !req.body.length) throw new ApiError(400, "empty_upload", "Send the file's bytes as the request body (Content-Type: image/jpeg, video/mp4 …)");
+    if (req.is("application/json") || req.is("multipart/form-data")) throw new ApiError(400, "raw_body_required", "Send the file's bytes as the request body with Content-Type: image/jpeg, video/mp4 … (not JSON or a form)");
     const policy = await R.policyOf(req.org);
-    const f = await M.save(req.org, req.appKey._id, req.body, policy);
+    const f = await M.saveStream(req.org, req.appKey._id, req, policy);
     res.locals.changed = { upload: f.id, kind: f.kind, size: f.size };
     res.status(201).json({ data: f });
+  })
+);
+// Resumable (recommended for videos): start a session, then PUT chunks of up to 8 MB with Content-Range.
+router.post(
+  "/uploads/sessions",
+  ah(async (req, res) => {
+    const d = check(Joi.object({ size: Joi.number().integer().min(12).max(M.HARD_MAX).required(), content_type: Joi.string().valid("image/jpeg", "image/png", "image/webp", "image/heic", "video/mp4", "video/quicktime").required() }), req.body || {});
+    const policy = await R.policyOf(req.org);
+    const s = await M.startSession(req.org, req.appKey._id, d, policy);
+    res.locals.changed = { uploadSession: s.id, size: s.size };
+    res.status(201).json({ data: s });
+  })
+);
+router.get(
+  "/uploads/sessions/:id",
+  ah(async (req, res) => {
+    const r = await M.session(req.org, req.params.id);
+    if (!r) throw new ApiError(404, "upload_not_found", "Upload not found");
+    res.json({ data: M.sessionOut(r) });
+  })
+);
+router.put(
+  "/uploads/sessions/:id",
+  ah(async (req, res) => {
+    const policy = await R.policyOf(req.org);
+    const r = await M.putChunk(req.org, req.params.id, req, policy);
+    res.locals.changed = { uploadSession: req.params.id, received: r.out.received, done: r.done };
+    res.status(r.done ? 201 : 200).json({ data: { ...r.out, ...(r.done ? { media: r.media } : {}) } });
   })
 );
 async function mediaList(org, ids, policy, { requireVideo = false } = {}) {

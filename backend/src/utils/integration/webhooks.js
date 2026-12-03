@@ -114,7 +114,10 @@ function start() {
   if (started || process.env.NODE_ENV === "test") return;
   started = true;
   setInterval(() => tick().catch((e) => console.error(`[app-webhooks] ${e.message}`)), 20000).unref();
-  setInterval(() => require("./core").purgeIdem(), 3600000).unref();
+  setInterval(() => {
+    require("./core").purgeIdem();
+    require("./media").expireSessions().catch((e) => console.error(`[app-media] ${e.message}`));
+  }, 3600000).unref();
   require("./events").listen();
 }
 

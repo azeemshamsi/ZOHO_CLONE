@@ -101,7 +101,17 @@ router.get(
   ah(async (req, res) => {
     const m = await M.info(storeOrg(req), req.params.id);
     if (!m) throw new HttpError(404, "File not found");
-    await M.stream(m.id, res);
+    await M.stream(m.id, res, { req });
+  })
+);
+// A 30-minute link to play / view the file in the browser without downloading it whole first (videos up to 300 MB).
+router.get(
+  "/media/:id/link",
+  ah(async (req, res) => {
+    const m = await M.info(storeOrg(req), req.params.id);
+    if (!m) throw new HttpError(404, "File not found");
+    const l = require("../utils/integration/core").signLink("media", m.id, 30);
+    res.json({ url: new URL(l.url).pathname, kind: m.kind, size: m.size, expires_at: l.expires_at });
   })
 );
 
@@ -227,7 +237,7 @@ router.put(
           policyText: Joi.string().allow("").max(5000),
         }),
         cancel: Joi.object({ windowMinutes: Joi.number().integer().min(0).max(60 * 24 * 30), beforeBookingOnly: Joi.boolean(), saleNoCancel: Joi.boolean() }),
-        uploads: Joi.object({ imageMaxMb: Joi.number().min(1).max(20), videoMaxMb: Joi.number().min(1).max(55), maxFilesPerRequest: Joi.number().integer().min(1).max(20) }),
+        uploads: Joi.object({ imageMaxMb: Joi.number().min(1).max(20), videoMaxMb: Joi.number().min(1).max(300), maxFilesPerRequest: Joi.number().integer().min(1).max(20) }),
         reviews: Joi.object({ enabled: Joi.boolean(), maxPhotos: Joi.number().integer().min(0).max(10) }),
         delivery: Joi.object({ minDays: Joi.number().integer().min(0).max(60), maxDays: Joi.number().integer().min(0).max(90) }),
       }),

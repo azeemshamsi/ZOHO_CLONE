@@ -85,6 +85,9 @@ DB_POOL_SIZE=5
 ENV
   chmod 600 "$ENVF"
 fi
+# Photos / videos from the app are files on disk here (not in the database).
+sudo mkdir -p /opt/ordexago-test-media && sudo chown "$USER":"$USER" /opt/ordexago-test-media && chmod 700 /opt/ordexago-test-media
+grep -q '^MEDIA_DIR=' "$ENVF" || echo "MEDIA_DIR=/opt/ordexago-test-media" >> "$ENVF"
 # Never a live credential here: fail if any key from the live list appears.
 if grep -qE '^(BREVO_API_KEY|RESEND_API_KEY|SMTP_PASS|GEMINI_API_KEY|GOOGLE_CLIENT_SECRET|META_APP_SECRET|BACKUP_KEY)=' "$ENVF" || grep -q 'oraclecloud' "$ENVF"; then
   echo "STOP: a live credential is in the test settings"; exit 1
@@ -151,6 +154,14 @@ NGX
   sudo ln -sf /etc/nginx/sites-available/ordexago-test /etc/nginx/sites-enabled/ordexago-test
   if sudo nginx -t 2>/dev/null; then sudo systemctl reload nginx; else sudo rm -f /etc/nginx/sites-enabled/ordexago-test; echo "nginx rejected the test site — removed"; fi
 fi
+# Uploads up to 300 MB on the test site: nginx keeps the incoming body on disk (not memory) and passes it on
+# when complete; slow phone uploads get time. Only the test site's file is changed.
+if [ -f /etc/nginx/sites-available/ordexago-test ] && ! grep -q 'client_max_body_size 310m' /etc/nginx/sites-available/ordexago-test; then
+  sudo cp /etc/nginx/sites-available/ordexago-test /tmp/ordexago-test.nginx.bak
+  sudo sed -i 's/client_max_body_size 100m;/client_max_body_size 310m;\n  client_body_timeout 120s;\n  proxy_send_timeout 300s;/' /etc/nginx/sites-available/ordexago-test
+  sudo sed -i 's/proxy_read_timeout 180s;/proxy_read_timeout 300s;/' /etc/nginx/sites-available/ordexago-test
+  if sudo nginx -t 2>/dev/null; then sudo systemctl reload nginx && echo "test site: uploads up to 310 MB"; else sudo cp /tmp/ordexago-test.nginx.bak /etc/nginx/sites-available/ordexago-test; echo "nginx rejected the change — put back"; fi
+fi
 if [ -n "$DNS" ] && [ "$DNS" = "$IP" ]; then
   if ! sudo test -d /etc/letsencrypt/live/test.ordexago.com; then
     sudo certbot --nginx -d test.ordexago.com --redirect --agree-tos -m admin@ordexago.com -n >/dev/null 2>&1 && echo "HTTPS certificate issued" || echo "certificate failed (DNS not ready?)"
@@ -172,3 +183,12 @@ sudo journalctl -u ordexago-test --since "-20 min" --no-pager 2>/dev/null | grep
 
 echo "== 9. Read-only checks (DNS, disk, web server limits)"
 bash "$T/deploy/test/diag.sh" || true
+
+echo "== 10. Screens clicked through in a headless browser (temporary admin, made-up data)"
+U=/opt/ordexago-uicheck
+if [ ! -d "$U/node_modules/playwright" ]; then
+  sudo mkdir -p "$U" && sudo chown "$USER":"$USER" "$U"
+  (cd "$U" && echo '{"private":true}' > package.json && nice -n 15 npm i -s --no-audit --no-fund playwright@1.49.1 >/dev/null 2>&1 && sudo "$U/node_modules/.bin/playwright" install-deps chromium >/dev/null 2>&1; nice -n 15 "$U/node_modules/.bin/playwright" install chromium >/dev/null 2>&1) || echo "browser install failed"
+fi
+# Capped like the test copy: 1 core, 2 GB, low priority — live keeps its share.
+sudo systemd-run --quiet --scope -p CPUQuota=100% -p MemoryMax=2G -- sudo -u "$USER" HOME="$HOME" bash -c "cd '$T/backend' && set -a && . ./.env && set +a && NODE_PATH='$U/node_modules' nice -n 15 timeout 900 node scripts/uiCheck.js" || echo "UI check did not finish"

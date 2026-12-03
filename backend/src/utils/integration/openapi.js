@@ -85,6 +85,7 @@ function spec() {
         },
       ],
     },
+    UploadSession: { type: "object", properties: { id: { type: "string", description: "Also the media id once complete" }, state: { type: "string", enum: ["uploading", "complete", "expired"] }, size: { type: "integer" }, received: { type: "integer" }, chunk_size: { type: "integer", example: 8388608 }, expires_at: { type: "string", format: "date-time", nullable: true }, media: ref("Media") } },
     Media: { type: "object", properties: { id: { type: "string" }, kind: { type: "string", enum: ["image", "video"] }, type: { type: "string" }, size: { type: "integer" }, url: { type: "string", description: "Signed link, valid 60 minutes" }, expires_at: { type: "string", format: "date-time" } } },
     Return: {
       type: "object",
@@ -141,11 +142,13 @@ function spec() {
       [401, "Missing, wrong or switched-off API key"],
       [403, "Not allowed (read-only key, or the phone number doesn't match)"],
       [404, "Not found"],
-      [409, "Not possible in the current state (rules, window, already done)"],
+      [409, "Not possible in the current state (rules, window, already done; for a chunk: wrong offset)"],
+      [410, "Gone (a resumable upload that expired)"],
       [413, "Too large"],
       [415, "Unsupported file type"],
       [422, "Rejected (Idempotency-Key reused with a different body, or Shopify refused)"],
       [429, "Rate limit — see Retry-After"],
+      [507, "Uploads paused: the server is short of space — try later"],
     ].map(([c, d]) => [`E${c}`, { description: d, content: { "application/json": { schema: ref("Error") } } }])
   );
   const paths = {
@@ -204,10 +207,27 @@ function spec() {
     "/returns/{id}/cancel": { post: { summary: "Customer withdraws the request (requested / approved only)", parameters: [idPath(), idem], requestBody: body({ type: "object", required: ["phone"], properties: { phone, reason: { type: "string" } } }), responses: { 200: ok(ref("Return")), ...errs(401, 403, 404, 409) } } },
     "/uploads": {
       post: {
-        summary: "Upload one photo or video (raw bytes as the body). Photos JPEG/PNG/WEBP/HEIC up to 10 MB, videos MP4/MOV up to 50 MB (admin settings). Returns an id for media_ids.",
+        summary: "Upload one photo or video in a single request (raw bytes as the body, streamed to disk). Photos JPEG/PNG/WEBP/HEIC up to 10 MB, videos MP4/MOV up to 300 MB (admin settings, see /returns/policy). Returns an id for media_ids. For videos over ~50 MB on mobile data, use a resumable upload (/uploads/sessions).",
         parameters: [idem],
         requestBody: { required: true, content: { "image/jpeg": { schema: { type: "string", format: "binary" } }, "image/png": { schema: { type: "string", format: "binary" } }, "video/mp4": { schema: { type: "string", format: "binary" } }, "video/quicktime": { schema: { type: "string", format: "binary" } } } },
-        responses: { 201: ok({ type: "object", properties: { id: { type: "string" }, kind: { type: "string" }, type: { type: "string" }, size: { type: "integer" } } }, "Created"), ...errs(400, 401, 413, 415) },
+        responses: { 201: ok(ref("Media"), "Created"), ...errs(400, 401, 413, 415, 507) },
+      },
+    },
+    "/uploads/sessions": {
+      post: {
+        summary: "Start a resumable upload. Then PUT the bytes to /uploads/sessions/{id} in chunks of up to chunk_size (8 MB) with Content-Range. Unfinished uploads expire after 24 h.",
+        parameters: [idem],
+        requestBody: body({ type: "object", required: ["size", "content_type"], properties: { size: { type: "integer", description: "Total bytes" }, content_type: { type: "string", enum: ["image/jpeg", "image/png", "image/webp", "image/heic", "video/mp4", "video/quicktime"] } } }),
+        responses: { 201: ok(ref("UploadSession"), "Created"), ...errs(400, 401, 413, 415, 507) },
+      },
+    },
+    "/uploads/sessions/{id}": {
+      get: { summary: "Where a resumable upload stands (received bytes) — use it to carry on after a dropped connection", parameters: [idPath()], responses: { 200: ok(ref("UploadSession")), ...errs(401, 404) } },
+      put: {
+        summary: "Send the next chunk: raw bytes, header Content-Range: bytes <start>-<end>/<total>. <start> must equal received. 200 while more is needed; 201 with media when the last chunk completes it. 409 wrong_offset says where to carry on.",
+        parameters: [idPath(), { name: "Content-Range", in: "header", required: true, schema: { type: "string", example: "bytes 0-8388607/157286400" } }],
+        requestBody: { required: true, content: { "application/octet-stream": { schema: { type: "string", format: "binary" } } } },
+        responses: { 200: ok(ref("UploadSession")), 201: ok(ref("UploadSession"), "Complete (includes media)"), ...errs(400, 401, 404, 409, 410, 413, 415) },
       },
     },
     "/customers": { get: { summary: "What OrdexaGo knows of a customer from their orders (Shopify holds the customer record)", parameters: [q("phone", { type: "string" }, "", true)], responses: { 200: { description: "OK (data null if no orders)" }, ...errs(400, 401) } } },

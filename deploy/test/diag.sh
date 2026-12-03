@@ -34,6 +34,21 @@ for t in SOA NS MX TXT CAA DNSKEY; do
   done
   echo "ordexago.com $t @8.8.8.8: $(dig +short @8.8.8.8 ordexago.com $t | tr '\n' '|' | cut -c1-300)"
 done
+echo "-- types that resolvers ask for (CAA: certificates; HTTPS/type65: browsers), 3 tries each"
+for name in ordexago.com www.ordexago.com test.ordexago.com; do
+  for t in CAA TYPE65 TXT MX SOA; do
+    line="$name $t:"
+    for n in $NS; do
+      for i in 1 2 3; do line="$line $(dig +time=3 +tries=1 @$n $name $t +norecurse 2>&1 | sed -n 's/.*status: \([A-Z]*\).*/\1/p' | head -1 | cut -c1-4)"; done
+      line="$line $(dig +tcp +time=3 +tries=1 @$n $name $t +norecurse 2>&1 | sed -n 's/.*status: \([A-Z]*\).*/\1/p' | head -1 | cut -c1-4)(tcp) |"
+    done
+    for r in 8.8.8.8 1.1.1.1 9.9.9.9; do line="$line $r:$(dig +time=4 +tries=1 @$r $name $t 2>&1 | sed -n 's/.*status: \([A-Z]*\).*/\1/p' | head -1)"; done
+    echo "$line"
+  done
+done
+echo "-- certificates (renewal checks CAA):"
+sudo certbot certificates 2>/dev/null | grep -E "Certificate Name|Domains|Expiry" || true
+sudo grep -h "CAA\|caa" /var/log/letsencrypt/letsencrypt.log* 2>/dev/null | tail -5 || true
 echo "-- 1.1.1.1 full answer for ordexago.com A:"
 dig +time=4 +tries=1 @1.1.1.1 ordexago.com A | sed -n '/HEADER/,/SERVER/p' | grep -v '^$' | head -25
 echo "-- trace:"

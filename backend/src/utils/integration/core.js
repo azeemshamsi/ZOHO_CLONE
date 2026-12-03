@@ -49,7 +49,7 @@ setInterval(() => {
   const now = Date.now();
   for (const [k, b] of buckets) if (b.reset <= now) buckets.delete(k);
 }, 120000).unref();
-const LIMITS = { read: 600, write: 60 };
+const LIMITS = { read: 600, write: 60, chunk: 600 }; // chunk: PUTs of a resumable upload (a 300 MB video is 38 of them)
 
 async function keyAuth(req, res, next) {
   try {
@@ -61,7 +61,8 @@ async function keyAuth(req, res, next) {
     if (!key || !key.active) throw new ApiError(401, "key_disabled", "This API key is not valid or has been switched off");
     const write = !["GET", "HEAD", "OPTIONS"].includes(req.method);
     if (write && !key.scopes.includes("write")) throw new ApiError(403, "read_only_key", "This key can only read");
-    const lim = hit(String(key._id), write ? "write" : "read", write ? LIMITS.write : LIMITS.read);
+    const kind = req.method === "PUT" && /^\/uploads\/sessions\/[^/]+$/.test(req.path) ? "chunk" : write ? "write" : "read";
+    const lim = hit(String(key._id), kind, LIMITS[kind]);
     res.setHeader("X-RateLimit-Remaining", String(lim.left));
     if (!lim.ok) {
       res.setHeader("Retry-After", String(lim.retry));
@@ -155,7 +156,8 @@ function errorHandler(err, req, res, next) { // eslint-disable-line no-unused-va
   let message = err.message || "Something went wrong";
   if (err.type === "entity.too.large") (status = 413), (code = "too_large"), (message = "File or body too large");
   if (err.type === "entity.parse.failed") (status = 400), (code = "invalid_json"), (message = "Body is not valid JSON");
-  if (status >= 500) {
+  if (!req.complete) res.setHeader("Connection", "close"); // refused part-way through an upload: don't wait for the rest
+  if (status >= 500 && status !== 507) {
     console.error(`[app-api] ${req.method} ${req.originalUrl.split("?")[0]}: ${err.stack || err.message}`);
     message = "Something went wrong on our side — it was logged";
   }
