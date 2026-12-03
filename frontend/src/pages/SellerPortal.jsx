@@ -181,11 +181,10 @@ export default function SellerPortal() {
             <dd>{s.pickup?.phone || s.phone || "—"}</dd>
             <dt>GSTIN</dt>
             <dd>{s.gstin || "—"}</dd>
-            <dt>Purchase rate</dt>
+            <dt>Transfer price</dt>
             <dd>
-              The cost price agreed for each product; where a product has none,{" "}
-              {s.rate}% of the sale price (GST included, before the
-              marketplace's discounts)
+              The price agreed for each product; where a product has none,{" "}
+              {s.rate}% (GST included)
             </dd>
           </dl>
           <p className="small muted">
@@ -267,7 +266,7 @@ function Orders({ counts }) {
                 <th>Your products</th>
                 <th>Ship to</th>
                 <th>Status</th>
-                <th className="num">Your amount</th>
+                <th className="num">Transfer price</th>
                 <th />
               </tr>
             </thead>
@@ -310,7 +309,10 @@ function Orders({ counts }) {
                             {l.quantity} × {l.title}
                             {l.variantTitle ? ` - ${l.variantTitle}` : ""}
                           </div>
-                          <div className="muted">{l.sku}</div>
+                          <div className="muted">
+                            {l.sku}
+                            {l.transfer ? ` · ${money(l.transfer)} each` : ""}
+                          </div>
                         </div>
                       </div>
                     ))}
@@ -493,7 +495,7 @@ function Stock() {
               <tr>
                 <th>Product</th>
                 <th>SKU</th>
-                <th className="num">Price</th>
+                <th className="num">Transfer price</th>
                 <th className="num">Available</th>
                 <th />
               </tr>
@@ -539,7 +541,7 @@ function Stock() {
                       </div>
                     </td>
                     <td className="small">{v.sku || "—"}</td>
-                    <td className="num">{amount(v.price)}</td>
+                    <td className="num">{v.transfer != null ? amount(v.transfer) : "—"}</td>
                     <td className="num">
                       <input
                         type="number"

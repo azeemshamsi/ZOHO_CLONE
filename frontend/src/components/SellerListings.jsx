@@ -261,8 +261,7 @@ export default function SellerListings({ brands = [] }) {
               <tr>
                 <th>Product</th>
                 <th>SKU</th>
-                <th className="num">Your price to us</th>
-                <th className="num">Selling price</th>
+                <th className="num">Transfer price</th>
                 <th>Status</th>
                 <th>Uploaded</th>
               </tr>
@@ -307,17 +306,8 @@ export default function SellerListings({ brands = [] }) {
                     <td data-label="SKU" className="small">
                       {l.variants.map((v) => v.sku).join(", ")}
                     </td>
-                    <td data-label="Your price" className="num">
-                      {money(l.variants[0]?.cost)}
-                    </td>
-                    <td data-label="Selling price" className="num">
-                      {l.status === "approved" ? (
-                        money(l.variants[0]?.finalPrice ?? l.variants[0]?.price)
-                      ) : (
-                        <span className="muted">
-                          {money(l.variants[0]?.price)} suggested
-                        </span>
-                      )}
+                    <td data-label="Transfer price" className="num">
+                      {money(l.variants[0]?.transfer)}
                     </td>
                     <td data-label="Status">
                       <span className={`pill ${pill}`}>{label}</span>

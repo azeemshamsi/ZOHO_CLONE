@@ -33,5 +33,6 @@ test("seller purchase price: Shopify cost first, else rate% of the sale price", 
   assert.equal(S.linePurchase(seller, l, new Map([["gid://shopify/ProductVariant/1", 1800]])), 3600);
   assert.equal(S.linePurchase(seller, l, new Map()), 4910);
   assert.equal(S.linePurchase(seller, l), 4910);
-  assert.match(S.priceNote(seller, l, new Map([[l.variantId, 1800]])), /Shopify cost ₹1800/);
+  assert.match(S.priceNote(seller, l, new Map([[l.variantId, 1800]])), /transfer price ₹1800/);
+  assert.doesNotMatch(S.priceNote(seller, l, new Map()), /4910|₹/);
 });

@@ -64,19 +64,9 @@ const COLUMNS = [
   ["Variant Grams", "yes", "Packed weight in grams (1.5 kg = 1500)."],
   ["Variant Inventory Qty", "yes", "Stock you can ship now (0 or more)."],
   [
-    "Variant Price",
+    "Transfer Price",
     "yes",
-    "Your suggested selling price in ₹, GST included. We set the final price on the website.",
-  ],
-  [
-    "Variant Compare At Price",
-    "",
-    "MRP in ₹ (higher than the selling price), shown struck through.",
-  ],
-  [
-    "Cost per item",
-    "yes",
-    "Your price to WoodenTwist in ₹ (what you're paid for one piece), GST included.",
+    "Your price to WoodenTwist in ₹ for one piece (what you're paid), GST included. We set the selling price on the website.",
   ],
   ["Variant Barcode", "", "EAN / UPC barcode, if the product has one."],
   [
@@ -116,9 +106,7 @@ const SAMPLE = [
     "Variant SKU": "ABC-CT-001",
     "Variant Grams": 14000,
     "Variant Inventory Qty": 10,
-    "Variant Price": 8999,
-    "Variant Compare At Price": 12999,
-    "Cost per item": 6000,
+    "Transfer Price": 6000,
     "Image Src": "https://example.com/images/coffee-table-front.jpg",
     "Image Position": 1,
     "Image Alt Text": "Sheesham wood coffee table front view",
@@ -146,9 +134,7 @@ const SAMPLE = [
     "Variant SKU": "ABC-CC-BLU",
     "Variant Grams": 600,
     "Variant Inventory Qty": 25,
-    "Variant Price": 999,
-    "Variant Compare At Price": 1499,
-    "Cost per item": 550,
+    "Transfer Price": 550,
     "Image Src": "https://example.com/images/cushion-blue.jpg",
     "Image Position": 1,
     "HSN Code": "6304",
@@ -163,9 +149,7 @@ const SAMPLE = [
     "Variant SKU": "ABC-CC-GRY",
     "Variant Grams": 600,
     "Variant Inventory Qty": 20,
-    "Variant Price": 999,
-    "Variant Compare At Price": 1499,
-    "Cost per item": 550,
+    "Transfer Price": 550,
     "Image Src": "https://example.com/images/cushion-grey.jpg",
     "Image Position": 2,
     "HSN Code": "6304",
@@ -183,7 +167,7 @@ function sampleXlsx(seller) {
     ...r,
     Vendor: r.Title ? brand : r.Vendor || "",
   }));
-  const ws = XLSX.utils.json_to_sheet(rows, { header: HEADERS });
+  const ws = XLSX.utils.json_to_sheet(rows, { header: [...HEADERS] });
   ws["!cols"] = HEADERS.map((h) => ({
     wch: Math.min(40, Math.max(12, h.length + 2)),
   }));
@@ -194,7 +178,7 @@ function sampleXlsx(seller) {
       "Delete the example rows, add your products and upload the file from your dashboard → Listings. You can save it as .xlsx or .csv.",
     ],
     [
-      "Rows of one product share its Handle: the first row has the product details; each extra row is another variant (Option values + SKU + price) or another image (only Image Src).",
+      "Rows of one product share its Handle: the first row has the product details; each extra row is another variant (Option values + SKU + transfer price) or another image (only Image Src).",
     ],
     [
       "Your products are created as drafts. We check them, set the selling price and make them live — you'll see the status in your dashboard.",
@@ -299,6 +283,8 @@ function readRows(base64) {
     );
   const head = aoa[hi].map((h) => {
     const k = str(h).toLowerCase();
+    // Older files: "Cost per item" was the seller's price to us — now the Transfer Price.
+    if (k === "cost per item" || k === "transfer price (₹)" || k === "your price") return "Transfer Price";
     return (
       HEADERS.find((x) => x.toLowerCase() === k) ||
       (k === "width (cm)" || k === "breadth (cm)"
@@ -308,7 +294,7 @@ function readRows(base64) {
           : str(h))
     );
   });
-  const missing = ["Title", "Variant SKU", "Variant Price", "Image Src"].filter(
+  const missing = ["Title", "Variant SKU", "Transfer Price", "Image Src"].filter(
     (c) => !head.includes(c),
   );
   if (missing.length)
@@ -318,7 +304,10 @@ function readRows(base64) {
   const rows = [];
   for (let i = hi + 1; i < aoa.length; i++) {
     const r = {};
-    head.forEach((h, j) => (r[h] = aoa[i][j]));
+    // Two columns with the same meaning (e.g. Transfer Price and an old Cost per item): the filled one counts.
+    head.forEach((h, j) => {
+      if (r[h] === undefined || str(r[h]) === "") r[h] = aoa[i][j];
+    });
     if (Object.values(r).every((v) => str(v) === "")) continue;
     rows.push({ n: i + 1, r });
   }
@@ -399,16 +388,18 @@ function buildProducts(rows, seller, brandChoice) {
     for (const { n, r } of p.rows) {
       const isVariant =
         str(r["Variant SKU"]) ||
-        str(r["Variant Price"]) ||
+        str(r["Transfer Price"]) ||
         str(r["Option1 Value"]);
       if (isVariant) {
         const v = {
           row: n,
           sku: str(r["Variant SKU"]).toUpperCase(),
           options: optNames.map((_, i) => str(r[`Option${i + 1} Value`])),
-          price: num(r["Variant Price"]),
-          compareAtPrice: num(r["Variant Compare At Price"]),
-          cost: num(r["Cost per item"]),
+          // The seller gives only their transfer price (saved on Shopify as the cost per item). The draft's price is
+          // worked out from their rate (transfer ÷ rate%); the team sets the final selling price when approving.
+          cost: num(r["Transfer Price"]),
+          price: null,
+          compareAtPrice: null,
           grams: num(r["Variant Grams"]),
           qty: num(r["Variant Inventory Qty"]),
           barcode: str(r["Variant Barcode"]),
@@ -423,13 +414,13 @@ function buildProducts(rows, seller, brandChoice) {
             n,
             `SKU "${v.sku}": use letters, numbers, - _ . / (2–50 characters)`,
           );
-        if (!(v.price > 0)) err(n, "Variant Price must be more than 0");
-        if (v.compareAtPrice != null && !(v.compareAtPrice >= v.price))
-          err(n, "Compare At Price (MRP) must be at least the Variant Price");
-        if (!(v.cost > 0))
-          err(n, "Cost per item (your price to us) is required");
-        else if (v.price > 0 && v.cost > v.price)
-          err(n, "Cost per item is more than the Variant Price");
+        if (!(v.cost > 0)) err(n, "Transfer Price (your price to us) is required");
+        else
+          v.price = Math.round(
+            seller.rate > 0 && seller.rate < 100
+              ? (v.cost * 100) / seller.rate
+              : v.cost,
+          );
         if (!(v.grams > 0)) err(n, "Variant Grams (packed weight) is required");
         if (!(Number.isInteger(v.qty) && v.qty >= 0))
           err(n, "Variant Inventory Qty must be a whole number, 0 or more");
@@ -459,7 +450,7 @@ function buildProducts(rows, seller, brandChoice) {
         });
       }
     }
-    if (!variants.length) err(p.first.n, "No variant row (SKU and price)");
+    if (!variants.length) err(p.first.n, "No variant row (SKU and transfer price)");
     if (!optNames.length && variants.length > 1)
       err(p.first.n, "Several variants need an Option1 Name (e.g. Color)");
     const combos = new Set();
@@ -909,10 +900,8 @@ const sellerView = (l) => ({
   variants: (l.variants || []).map((v) => ({
     sku: v.sku,
     options: v.options,
-    price: v.price,
-    cost: v.cost,
+    transfer: v.cost,
     qty: v.qty,
-    finalPrice: l.status === "approved" ? v.finalPrice : undefined,
   })),
   url:
     l.status === "approved" && l.shopifyHandle

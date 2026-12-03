@@ -453,3 +453,17 @@ test("draft on Shopify, then approved at our price and published", async () => {
     /MRP/,
   );
 });
+
+test("listing file: the seller gives only the transfer price; the draft price comes from their rate", async () => {
+  const XLSX = require("xlsx");
+  const wb = XLSX.utils.book_new();
+  const row = { ...good, Handle: "tp", "Variant SKU": "TP-1", "Transfer Price": 6000 };
+  delete row["Variant Price"];
+  delete row["Variant Compare At Price"];
+  delete row["Cost per item"];
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet([row]), "Listings");
+  const rows = L.readRows(XLSX.write(wb, { type: "buffer", bookType: "xlsx" }).toString("base64"));
+  const { products, problems } = L.buildProducts(rows, { ...seller, rate: 50 });
+  assert.deepStrictEqual(problems, []);
+  assert.deepStrictEqual([products[0].variants[0].cost, products[0].variants[0].price, products[0].variants[0].compareAtPrice], [6000, 12000, null]);
+});

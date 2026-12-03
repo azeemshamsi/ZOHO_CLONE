@@ -166,7 +166,7 @@ async function sellerProducts(store, seller, { after, q } = {}) {
   const query = `(${brandQuery(seller)})${words ? ` AND (title:*${words}* OR sku:${words}*)` : ""}`;
   const d = await gql(
     store,
-    `query($q: String, $after: String, $loc: ID!) { products(first: 25, after: $after, query: $q, sortKey: TITLE) { pageInfo { hasNextPage endCursor } nodes { id title vendor status featuredImage { url } variants(first: 50) { nodes { id title sku price image { url } inventoryItem { id tracked inventoryLevel(locationId: $loc) { quantities(names: ["available"]) { name quantity } } } } } } } }`,
+    `query($q: String, $after: String, $loc: ID!) { products(first: 25, after: $after, query: $q, sortKey: TITLE) { pageInfo { hasNextPage endCursor } nodes { id title vendor status featuredImage { url } variants(first: 50) { nodes { id title sku price image { url } inventoryItem { id tracked unitCost { amount } inventoryLevel(locationId: $loc) { quantities(names: ["available"]) { name quantity } } } } } } } }`,
     { q: query, after: after || null, loc }
   );
   const brands = new Set(seller.brands.map(norm));
@@ -178,7 +178,7 @@ async function sellerProducts(store, seller, { after, q } = {}) {
       vendor: p.vendor,
       status: p.status,
       image: p.featuredImage?.url || "",
-      variants: (p.variants?.nodes || []).map((v) => ({ id: v.id, title: v.title === "Default Title" ? "" : v.title, sku: v.sku || "", price: Number(v.price) || 0, image: v.image?.url || "", tracked: v.inventoryItem?.tracked !== false, available: v.inventoryItem?.inventoryLevel?.quantities?.[0]?.quantity ?? null })),
+      variants: (p.variants?.nodes || []).map((v) => ({ id: v.id, title: v.title === "Default Title" ? "" : v.title, sku: v.sku || "", transfer: Number(v.inventoryItem?.unitCost?.amount) > 0 ? Number(v.inventoryItem.unitCost.amount) : Math.round(((Number(v.price) || 0) * (seller.rate || 0)) / 100 * 100) / 100, image: v.image?.url || "", tracked: v.inventoryItem?.tracked !== false, available: v.inventoryItem?.inventoryLevel?.quantities?.[0]?.quantity ?? null })),
     }));
   return { products, next: d.products?.pageInfo?.hasNextPage ? d.products.pageInfo.endCursor : null };
 }
@@ -228,7 +228,8 @@ const lineValue = (l) => r2((l.unitPrice || 0) * (l.quantity || 0));
 const costOf = (l, costs) => (costs && l.variantId && costs.get(l.variantId)) || 0;
 const unitPurchase = (seller, l, costs) => costOf(l, costs) || r4(((l.unitPrice || 0) * seller.rate) / 100);
 const linePurchase = (seller, l, costs) => r2(unitPurchase(seller, l, costs) * (l.quantity || 0));
-const priceNote = (seller, l, costs) => (costOf(l, costs) ? `Shopify cost ₹${costOf(l, costs)}` : `${seller.rate}% of ₹${lineValue(l)}`);
+// Line note on the PO (the seller sees it): the transfer price basis, never our selling price.
+const priceNote = (seller, l, costs) => (costOf(l, costs) ? `transfer price ₹${costOf(l, costs)}` : `transfer price ${seller.rate}%`);
 
 // Cost per item of Shopify variants (current value; cached for 30 minutes). Missing / failed → no cost (rate% is used).
 const costCache = new Map(); // variant id → { cost, at }

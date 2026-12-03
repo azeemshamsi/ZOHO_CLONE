@@ -61,7 +61,6 @@ function view(o, s, costs) {
   const settled = (o.sellerSettled || []).find(
     (x) => String(x.seller) === String(s._id),
   );
-  const value = lines.reduce((t, l) => t + S.lineValue(l), 0);
   return {
     _id: o._id,
     name: o.name,
@@ -79,14 +78,13 @@ function view(o, s, costs) {
       variantTitle: l.variantTitle,
       sku: l.sku,
       quantity: l.quantity,
-      unitPrice: l.unitPrice,
       image: l.image,
+      transfer: S.unitPurchase(s, l, costs), // the seller's transfer price per piece (never our selling price)
       payout: S.linePurchase(s, l, costs),
     })),
     otherItems:
       (o.lines || []).filter((l) => l.quantity > 0).length -
       lines.filter((l) => l.quantity > 0).length,
-    value: Math.round(value * 100) / 100,
     payout:
       Math.round(
         lines.reduce((t, l) => t + S.linePurchase(s, l, costs), 0) * 100,
@@ -295,7 +293,7 @@ router.post(
           variants: p.variants.length,
           images: p.images.length,
           image: p.images[0]?.src || "",
-          price: p.variants[0]?.price,
+          transfer: p.variants[0]?.cost,
           ok: p.ok,
         })),
       });
@@ -572,7 +570,16 @@ router.get(
       phone: 1,
       logo: 1,
     }).lean();
-    res.send({ ...p, buyer: org });
+    // Line notes of older POs said "50% of ₹12,000": the seller sees only their transfer price.
+    const clean = (t) =>
+      String(t || "")
+        .replace(/\s*·\s*\d+(\.\d+)?% of ₹[\d.,]+/g, "")
+        .replace(/Shopify cost (₹[\d.,]+)/g, "transfer price $1");
+    res.send({
+      ...p,
+      lineItems: (p.lineItems || []).map((l) => ({ ...l, description: clean(l.description) })),
+      buyer: org,
+    });
   }),
 );
 
