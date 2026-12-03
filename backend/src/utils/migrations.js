@@ -959,6 +959,42 @@ const MIGRATIONS = [
       }
     },
   },
+  {
+    // Read only: facts for the customer-app integration report (no secrets printed).
+    id: "2026-12-03-integration-discovery",
+    run: async () => {
+      const L = (m) => console.log(`[cc-diag] disc ${m}`);
+      const ShopifyStore = require("../models/ShopifyStore");
+      const ShopifyOrder = require("../models/ShopifyOrder");
+      const Organization = require("../models/Organization");
+      for (const st of await ShopifyStore.find({}).lean()) {
+        const org = await Organization.findById(st.organization, { name: 1 }).lean();
+        L(`store ${st.shop} org=${org?.name} connected=${st.connected} autoSync=${st.autoSync} auth=${st.authType} lastSync=${st.lastSyncAt?.toISOString()} webhooks=${JSON.stringify(st.webhooks || st.webhook || null)} notifyCustomer=${st.notifyCustomer} sharedWith=${(st.sharedWith || []).length} invoice=${JSON.stringify({ status: st.invoice?.status, recordPayment: st.invoice?.recordPayment })}`);
+        const by = {};
+        for (const o of await ShopifyOrder.find({ organization: st.organization }, { status: 1, channel: 1, paymentMode: 1, orderDate: 1, invoice: 1, sourceName: 1 }).lean()) {
+          const k = `${o.channel || "shopify"}:${o.status}`;
+          by[k] = (by[k] || 0) + 1;
+        }
+        L(`orders by status ${JSON.stringify(by)}`);
+      }
+      const Integration = require("../models/Integration");
+      for (const i of await Integration.find({}).lean()) {
+        const org = await Organization.findById(i.organization, { name: 1 }).lean();
+        const wa = i.whatsapp || i.meta || {};
+        L(`whatsapp org=${org?.name} on=${!!(i.channels?.whatsapp ?? wa.whatsapp)} displayPhone=${wa.displayPhone || ""} phoneId=${wa.phoneNumberId ? "set" : "no"} keys=${Object.keys(i).join(",")}`);
+      }
+      const MarketingConfig = require("../models/MarketingConfig");
+      for (const c of await MarketingConfig.find({}).lean()) {
+        const org = await Organization.findById(c.organization, { name: 1 }).lean();
+        L(`orderUpdates org=${org?.name} shippedOn=${c.shippedOn} ${JSON.stringify(Object.fromEntries(Object.entries(c.orderUpdates || {}).map(([k, v]) => [k, v?.enabled ? v.template : "off"])))}`);
+      }
+      const WaTemplate = require("../models/WaTemplate");
+      L(`wa templates ${JSON.stringify((await WaTemplate.find({}, { name: 1, status: 1, language: 1, category: 1 }).lean()).map((t) => `${t.name}/${t.language}/${t.status}/${t.category}`))}`.slice(0, 1500));
+      const mongoose = require("mongoose");
+      const cols = (await mongoose.connection.db.listCollections().toArray()).map((c) => c.name).sort();
+      L(`collections ${cols.join(",")}`.slice(0, 2500));
+    },
+  },
 ];
 
 async function runMigrations() {
