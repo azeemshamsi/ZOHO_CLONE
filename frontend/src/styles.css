@@ -180,6 +180,7 @@ input[type="radio"], input[type="checkbox"] { width: auto; height: auto; accent-
 .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); padding: 20px; }
 .card.flush { padding: 0; overflow-x: auto; }
 .card:has(> .table) { overflow-x: auto; }
+.table-wrap { overflow-x: auto; max-width: 100%; } /* wide tables scroll inside, the page never does (Stock Room, Attendance, Security, Customer App) */
 .card-title { padding: 16px 16px 4px; }
 .card-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
 .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }

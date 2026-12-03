@@ -270,13 +270,13 @@ async function main() {
     await mp.goto(`${APP}/customer-app`, { waitUntil: "networkidle" });
     await mp.getByRole("button", { name: "All", exact: true }).first().click();
     await mp.waitForTimeout(800);
-    const over = await mp.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    const over = await mp.evaluate(() => document.documentElement.scrollWidth - 390); // the phone's real width (a phone browser widens innerWidth to fit wide content)
     check("phone width: page doesn't scroll sideways", over <= 2, `${over}px wider`);
     await shot("phone-requests", mp);
     await mp.locator("tr", { hasText: r1.number }).getByRole("button", { name: r1.number }).click({ timeout: 8000 });
     await mp.waitForTimeout(1000);
     check("phone: request opens from its number", await mp.getByText("UI check: leg broken").isVisible());
-    const wide = await mp.evaluate(() => { const m = document.querySelector(".modal"); return m ? Math.round(m.getBoundingClientRect().right - window.innerWidth) : 999; });
+    const wide = await mp.evaluate(() => { const m = document.querySelector(".modal"); return m ? Math.round(m.getBoundingClientRect().right - 390) : 999; });
     check("phone: request dialog fits the screen", wide <= 1, `${wide}px past the right edge`);
     check("phone: dialog close button on screen", await mp.locator(".modal").getByRole("button", { name: "Close" }).isVisible() && (await mp.locator(".modal").getByRole("button", { name: "Close" }).boundingBox()).x + 20 <= 390);
     check("phone: photo on screen", ((await mp.locator(".modal img").first().boundingBox())?.x ?? 999) + 40 <= 390);
