@@ -110,7 +110,7 @@ async function main() {
   await expect("cancel (COD, within 1 h)", "POST", `/orders/${fresh.id}/cancel`, 200, { body: { phone: "9000000901", reason: "changed mind" }, headers: { "idempotency-key": idem } }, (r) => (r.body.data.order.status === "cancelled" && r.body.data.refund_needed === false ? true : "not cancelled"));
   await expect("same Idempotency-Key → same answer, replayed", "POST", `/orders/${fresh.id}/cancel`, 200, { body: { phone: "9000000901", reason: "changed mind" }, headers: { "idempotency-key": idem } }, (r) => (r.headers.get("idempotent-replayed") === "true" ? true : "not replayed"));
   await expect("same Idempotency-Key, different body → 422", "POST", `/orders/${fresh.id}/cancel`, 422, { body: { phone: "9000000901", reason: "other" }, headers: { "idempotency-key": idem } });
-  await expect("cancel again → 409 already_cancelled", "POST", `/orders/${fresh.id}/cancel`, 409);
+  await expect("cancel again → 409 already_cancelled", "POST", `/orders/${fresh.id}/cancel`, 409, { body: { phone: "9000000901" } }, (r) => (r.body.error.code === "already_cancelled" ? true : r.body.error.code));
   const paidNew = await mk("9000000902", "prepaid_cashfree", [{ sku: "TEST-LAMP-04", price: 2499 }], 10);
   await expect("cancel prepaid → refund flagged for staff", "POST", `/orders/${paidNew.id}/cancel`, 200, { body: { phone: "9000000902" } }, (r) => (r.body.data.refund_needed === true && r.body.data.refund_amount === 2499 ? true : "no refund flag"));
   const old = await mk("9000000903", "cod_tagged", [{ sku: "TEST-CHAIR-01", price: 8999 }], 61);

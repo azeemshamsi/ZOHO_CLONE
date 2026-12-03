@@ -129,7 +129,7 @@ const AppPolicy = mongoose.model(
 );
 
 const historyItem = { _id: false, status: String, at: Date, by: String, note: String };
-const media = { _id: false, id: String, kind: String, type: String, size: Number, name: String };
+const media = { _id: false, id: String, kind: String, type: { type: String }, size: Number, name: String }; // "type" spelled out: a bare `type` key would mean the whole object is a String
 
 const AppReturn = mongoose.model(
   "AppReturn",

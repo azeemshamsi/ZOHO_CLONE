@@ -168,3 +168,4 @@ sudo journalctl -u ordexago-test --since "-10 min" --no-pager 2>/dev/null | grep
 
 echo "== 8. API self-test (made-up data; temporary keys switched off at the end)"
 (cd backend && set -a && . ./.env && set +a && timeout 900 node scripts/apiSelfTest.js) || echo "self-test did not finish"
+sudo journalctl -u ordexago-test --since "-20 min" --no-pager 2>/dev/null | grep -E "\[app-api\]|\[app-webhooks\]|\[sandbox\]" | tail -20 || true
