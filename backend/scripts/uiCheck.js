@@ -276,8 +276,10 @@ async function main() {
     await mp.locator("tr", { hasText: r1.number }).getByRole("button", { name: r1.number }).click({ timeout: 8000 });
     await mp.waitForTimeout(1000);
     check("phone: request opens from its number", await mp.getByText("UI check: leg broken").isVisible());
-    const wide = await mp.evaluate(() => { const m = document.querySelector(".modal"); return m ? m.scrollWidth - m.clientWidth : -1; });
-    check("phone: request dialog fits the screen", wide >= 0 && wide <= 2, `${wide}px`);
+    const wide = await mp.evaluate(() => { const m = document.querySelector(".modal"); return m ? Math.round(m.getBoundingClientRect().right - window.innerWidth) : 999; });
+    check("phone: request dialog fits the screen", wide <= 1, `${wide}px past the right edge`);
+    check("phone: dialog close button on screen", await mp.locator(".modal").getByRole("button", { name: "Close" }).isVisible() && (await mp.locator(".modal").getByRole("button", { name: "Close" }).boundingBox()).x + 20 <= 390);
+    check("phone: photo on screen", ((await mp.locator(".modal img").first().boundingBox())?.x ?? 999) + 40 <= 390);
     await shot("phone-request-open", mp);
 
   } catch (e) {

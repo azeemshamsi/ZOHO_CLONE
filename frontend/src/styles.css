@@ -711,9 +711,9 @@ address { font-style: normal; line-height: 1.6; }
   .bulk-bar { position: sticky; top: 0; z-index: 5; }
   .page-header { flex-wrap: wrap; gap: 10px; }
   .page-header > div:last-child { flex-wrap: wrap; }
-  .modal-backdrop { padding: 0; place-items: stretch; }
-  .modal, .modal-wide { max-width: none; border-radius: 0; min-height: 100vh; display: flex; flex-direction: column; }
-  .modal-body { max-height: none; flex: 1; }
+  .modal-backdrop { padding: 0; place-items: stretch; grid-template-columns: minmax(0, 1fr); }
+  .modal, .modal-wide { max-width: none; min-width: 0; border-radius: 0; min-height: 100vh; display: flex; flex-direction: column; }
+  .modal-body { max-height: none; flex: 1; min-width: 0; overflow-x: auto; } /* a wide table scrolls inside the dialog, the dialog stays on screen */
   .order-actions .btn { flex: 1 1 45%; }
   .inv-stats { grid-template-columns: repeat(3, 1fr); }
   .link-cols { grid-template-columns: 1fr; }
