@@ -40,6 +40,15 @@ async function call(method, p, { body, raw, headers = {} } = {}) {
   return { status: r.status, body: await r.json().catch(() => ({})) };
 }
 
+// Base64 in short lines: the deploy log reader stops at very long lines.
+function printShots(dir) {
+  for (const f of fs.readdirSync(dir).sort()) {
+    const b = fs.readFileSync(path.join(dir, f)).toString("base64");
+    const parts = Math.ceil(b.length / 3000);
+    for (let i = 0; i < parts; i++) console.log(`=== SHOT ${f} ${i + 1}/${parts} ${b.slice(i * 3000, (i + 1) * 3000)}`);
+  }
+}
+
 async function main() {
   await mongoose.connect(process.env.MONGODB_URI);
   const Organization = require("../src/models/Organization");
@@ -127,7 +136,11 @@ async function main() {
   await shot("requests-list");
   await row1.getByRole("button", { name: "Open" }).click();
   await page.waitForTimeout(1200);
-  const modal = page.locator(".modal, [role=dialog]").last();
+  const modal = page.locator(".modal").last();
+  const closeModal = async () => {
+    await modal.getByRole("button", { name: "Close" }).click();
+    await page.waitForTimeout(300);
+  };
   check("request opens with customer note", await page.getByText("UI check: leg broken").isVisible());
   const vEl = page.locator("video").first();
   check("unboxing video shown as a player", await vEl.isVisible());
@@ -139,45 +152,42 @@ async function main() {
   check("video streams in parts (Range 206), not downloaded whole", vr.status === 206 && vr.len === 1024, `HTTP ${vr.status}`);
   check("photo shown", await page.locator("img[src*='/api/integration/v1/files/']").first().isVisible());
   await shot("request-open");
-  await page.getByRole("button", { name: "Approve…" }).click();
-  check("approve form offers store credit by default", (await page.locator("select").last().inputValue()) === "store_credit");
-  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await modal.getByRole("button", { name: "Approve…" }).click();
+  check("approve form offers store credit by default", (await modal.locator("select").inputValue()) === "store_credit");
+  await modal.getByRole("button", { name: "Save", exact: true }).click();
   await toastOk();
   check("approve → Approved, refund to issue shown", await page.getByText("Refund decided").isVisible());
-  await page.getByRole("button", { name: "Pickup booked…" }).click();
+  await modal.getByRole("button", { name: "Pickup booked…" }).click();
   const inputs = modal.locator("input:not([type=number])");
   await inputs.nth(0).fill("Test Courier");
   await inputs.nth(1).fill(`UIAWB${run}`);
-  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await modal.getByRole("button", { name: "Save", exact: true }).click();
   await toastOk();
   check("pickup booked saved with AWB", await page.getByText(`UIAWB${run}`).first().isVisible());
-  await page.getByRole("button", { name: "Picked up", exact: true }).click();
-  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await modal.getByRole("button", { name: "Picked up", exact: true }).click();
+  await modal.getByRole("button", { name: "Save", exact: true }).click();
   await toastOk();
-  await page.getByRole("button", { name: "Close (received / replaced)…" }).click();
-  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await modal.getByRole("button", { name: "Close (received / replaced)…" }).click();
+  await modal.getByRole("button", { name: "Save", exact: true }).click();
   await toastOk();
   check("closed", await modal.getByText("Closed").first().isVisible());
-  await page.getByRole("button", { name: "I've issued it in Shopify / Cashfree" }).click();
+  await modal.getByRole("button", { name: "I've issued it in Shopify / Cashfree" }).click();
   await toastOk();
-  check("refund marked issued", await page.getByText(/issued/).first().isVisible());
+  check("refund marked issued", await modal.getByText(/issued/).first().isVisible());
   await shot("request-closed");
-  await page.keyboard.press("Escape");
-  await page.waitForTimeout(400);
-  if (await modal.isVisible().catch(() => false)) await modal.locator("button", { hasText: /×|Close/ }).first().click().catch(() => {});
+  await closeModal();
 
   /* second request: reject needs a reason */
   await tab("Return requests");
   await page.locator("tr", { hasText: r2.number }).getByRole("button", { name: "Open" }).click();
   await page.waitForTimeout(800);
-  await page.getByRole("button", { name: "Reject…" }).click();
-  check("reject can't be saved without a reason", await page.getByRole("button", { name: "Save", exact: true }).isDisabled());
+  await modal.getByRole("button", { name: "Reject…" }).click();
+  check("reject can't be saved without a reason", await modal.getByRole("button", { name: "Save", exact: true }).isDisabled());
   await modal.locator("textarea").fill("Video shows the lamp working (UI check)");
-  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await modal.getByRole("button", { name: "Save", exact: true }).click();
   await toastOk();
   check("rejected", await modal.getByText("Rejected").first().isVisible());
-  await page.keyboard.press("Escape");
-  await page.waitForTimeout(300);
+  await closeModal();
   for (const s of ["Approved", "Pickup booked", "Picked up", "Closed", "Rejected", "Withdrawn by customer", "All"]) {
     await page.getByRole("button", { name: s, exact: true }).first().click();
     await page.waitForTimeout(500);
@@ -235,7 +245,7 @@ async function main() {
   const krow = page.locator("tr", { hasText: `UI check key ${run}` });
   check("key listed by its first characters only", (await krow.innerText()).includes(shown.slice(0, 15)) && !(await krow.innerText()).includes(shown.slice(15)));
   await krow.getByRole("button", { name: "Switch off" }).click();
-  await page.getByRole("button", { name: "Switch off", exact: true }).last().click();
+  await page.locator(".modal").getByRole("button", { name: "Switch off", exact: true }).click();
   await page.waitForTimeout(800);
   const offNew = await fetch(`${API}/me`, { headers: { authorization: `Bearer ${shown}` } });
   check("switched off → refused at once", offNew.status === 401, `HTTP ${offNew.status}`);
@@ -276,7 +286,7 @@ async function main() {
   await AppKey.updateMany({ name: /^UI check/, organization: org._id, active: true }, { $set: { active: false, revokedAt: new Date(), revokedByName: "ui-check" } });
   const fails = results.filter((r) => !r.ok);
   console.log(`== UI ${results.length - fails.length} passed, ${fails.length} failed`);
-  for (const f of fs.readdirSync(SHOTS).sort()) console.log(`=== SHOT ${f} ${fs.readFileSync(path.join(SHOTS, f)).toString("base64")}`);
+  printShots(SHOTS);
   await mongoose.disconnect();
 }
 
@@ -288,7 +298,7 @@ main().catch(async (e) => {
     await User.updateOne({ email: "ui-check@example.invalid" }, { $set: { status: "inactive" } });
     await AppKey.updateMany({ name: /^UI check/, active: true }, { $set: { active: false, revokedAt: new Date(), revokedByName: "ui-check" } });
     const SH = path.join(require("../src/utils/integration/media").DIR, "uicheck");
-    for (const f of fs.readdirSync(SH).sort()) console.log(`=== SHOT ${f} ${fs.readFileSync(path.join(SH, f)).toString("base64")}`);
+    printShots(SH);
   } catch {}
   process.exit(1);
 });

@@ -382,7 +382,7 @@ router.post(
 router.post(
   "/uploads/sessions",
   ah(async (req, res) => {
-    const d = check(Joi.object({ size: Joi.number().integer().min(12).max(M.HARD_MAX).required(), content_type: Joi.string().valid("image/jpeg", "image/png", "image/webp", "image/heic", "video/mp4", "video/quicktime").required() }), req.body || {});
+    const d = check(Joi.object({ size: Joi.number().integer().min(12).max(4 * 1024 * 1024 * 1024).required(), content_type: Joi.string().valid("image/jpeg", "image/png", "image/webp", "image/heic", "video/mp4", "video/quicktime").required() }), req.body || {});
     const policy = await R.policyOf(req.org);
     const s = await M.startSession(req.org, req.appKey._id, d, policy);
     res.locals.changed = { uploadSession: s.id, size: s.size };
