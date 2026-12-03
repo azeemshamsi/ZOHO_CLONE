@@ -172,27 +172,28 @@ async function main() {
   await expect("order's reviews", "GET", `/orders/${dlv.id}/reviews`, 200, {}, (r) => (r.body.data.length === 1 ? true : "wrong"));
   await expect("approved reviews (public) — none until staff approve", "GET", "/reviews?sku=TEST-CHAIR-01", 200, {}, (r) => (r.body.data.every((x) => !x.phone) ? true : "phone exposed"));
 
+  let hook = null;
+  /* webhooks first so staff actions produce events */
+  const echoUrl = `${PUBLIC}/sandbox/webhook-echo`;
+  await expect("webhook: http URL refused → 400", "POST", "/webhooks", 400, { body: { url: "http://example.com/hook", events: ["*"] } });
+  await expect("webhook: private address refused → 400", "POST", "/webhooks", 400, { body: { url: "https://127.0.0.1/hook", events: ["*"] } });
+  const wh = await call("POST", "/webhooks", { body: { url: echoUrl, events: ["*"] } });
+  check("register webhook (secret shown once)", wh.status === 201 && /^whsec_/.test(wh.body.data?.secret || ""), `HTTP ${wh.status}${wh.body.error ? ` ${wh.body.error.message}` : ""}`);
+  if (wh.status === 201) {
+    hook = wh.body.data;
+    await expect("list webhooks hides the secret", "GET", "/webhooks", 200, {}, (r) => (r.body.data.some((h) => h.id === hook.id && !h.secret) ? true : "secret shown"));
+    await expect("webhook test ping delivered", "POST", `/webhooks/${hook.id}/test`, 200, {}, (r) => (r.body.data.state === "ok" ? true : `${r.body.data.state} ${r.body.data.error || r.body.data.http_status}`));
+  }
+
   /* staff side: approve the return and the review (as the test admin) */
   const User = require("../src/models/User");
   const admin = await User.findOne({ superadmin: true });
-  let hook = null;
   if (admin) {
     const tok = admin.generateAuthToken(true);
     const staff = async (method, path, body) => {
       const r = await fetch(`http://127.0.0.1:${process.env.PORT || 8090}/api/app-requests${path}`, { method, headers: { authorization: `Bearer ${tok}`, "content-type": "application/json", "x-org": String(org._id) }, body: body ? JSON.stringify(body) : undefined });
       return { status: r.status, body: await r.json().catch(() => ({})) };
     };
-    /* webhooks first so staff actions produce events */
-    const echoUrl = `${PUBLIC}/sandbox/webhook-echo`;
-    await expect("webhook: http URL refused → 400", "POST", "/webhooks", 400, { body: { url: "http://example.com/hook", events: ["*"] } });
-    await expect("webhook: private address refused → 400", "POST", "/webhooks", 400, { body: { url: "https://127.0.0.1/hook", events: ["*"] } });
-    const wh = await call("POST", "/webhooks", { body: { url: echoUrl, events: ["*"] } });
-    check("register webhook (secret shown once)", wh.status === 201 && /^whsec_/.test(wh.body.data?.secret || ""), `HTTP ${wh.status}${wh.body.error ? ` ${wh.body.error.message}` : ""}`);
-    if (wh.status === 201) {
-      hook = wh.body.data;
-      await expect("list webhooks hides the secret", "GET", "/webhooks", 200, {}, (r) => (r.body.data.some((h) => h.id === hook.id && !h.secret) ? true : "secret shown"));
-      await expect("webhook test ping delivered", "POST", `/webhooks/${hook.id}/test`, 200, {}, (r) => (r.body.data.state === "ok" ? true : `${r.body.data.state} ${r.body.data.error || r.body.data.http_status}`));
-    }
     const a1 = await staff("POST", `/returns/${rr.body.data.id}/approve`, { note: "Approved — pickup soon", refundMethod: "store_credit" });
     check("staff approve return (store credit decided)", a1.status === 200 && a1.body.status === "approved" && a1.body.decision.refundAmount === 8999, `HTTP ${a1.status} ${a1.body.message || ""}`);
     const a2 = await staff("POST", `/returns/${rr.body.data.id}/pickup_booked`, { courier: "Test Courier", awb: "RTEST1" });
