@@ -49,6 +49,22 @@ const STATUSES = [
   "cancelled",
 ];
 
+// An order booked in several boxes (each with its own AWB and label): the boxes that are this seller's — booked
+// from their address, or holding only their products.
+function myBoxes(o, s, mySkus, mineAll) {
+  const views = require("../utils/shopify/ship").boxViews(o) || [];
+  return views
+    .map((v, i) => {
+      const x = v.shipment || {};
+      const lines = x.lines || v.lines || [];
+      const own =
+        String(x.seller || "") === String(s._id) ||
+        (x.seller == null && (mineAll || (lines.length && lines.every((l) => mySkus.has(S.norm(l.sku))))));
+      return { box: x.box || i + 1, of: x.of || views.length, own, awb: x.awb, courierName: x.courierName, trackStatus: x.trackStatus, trackingUrl: x.trackingUrl };
+    })
+    .filter((b) => b.awb && b.own);
+}
+
 // What the seller may see of an order.
 function view(o, s, costs) {
   const brands = new Set(s.brands.map(S.norm));
@@ -100,6 +116,7 @@ function view(o, s, costs) {
           events: (sh.events || []).slice(0, 10),
         }
       : null,
+    boxes: sh.awb ? myBoxes(o, s, new Set(lines.map((l) => S.norm(l.sku))), !!mine) : [],
     deliveredAt: o.deliveredAt || null,
     settled: settled
       ? settled.excluded
@@ -240,7 +257,22 @@ router.get(
         400,
         "Not booked yet. The marketplace books the courier; the label appears here after that.",
       );
-    if (!view(o.toObject(), s).shipment.fromYou)
+    const v = view(o.toObject(), s);
+    const boxNo = Number(req.query.box) || 0;
+    if (boxNo || v.boxes.length) {
+      // Booked in several boxes: the label of one of the seller's boxes.
+      const no = boxNo || v.boxes[0].box;
+      if (!v.boxes.some((b) => b.box === no))
+        throw new HttpError(403, "This box ships from another location, not yours");
+      const box = (require("../utils/shopify/ship").boxViews(o) || []).find((x, i) => (x.shipment.box || i + 1) === no);
+      if (!box) throw new HttpError(404, `Box ${no} isn't booked`);
+      return require("../utils/shopify/labelOut").sendLabel(res, box, {
+        org: s.organization,
+        storeOrg: s.organization,
+        own: true,
+      });
+    }
+    if (!v.shipment.fromYou)
       throw new HttpError(
         403,
         "This order ships from another location, not yours",

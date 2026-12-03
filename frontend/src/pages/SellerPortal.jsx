@@ -49,11 +49,12 @@ const TRACK = {
   cancelled: "Cancelled by courier",
 };
 
-async function openLabel(id) {
+async function openLabel(id, box) {
   const w = window.open("", "_blank");
   try {
     const r = await api.get(`/seller-portal/orders/${id}/label`, {
       responseType: "blob",
+      params: box ? { box } : {},
     });
     if (r.data.type === "application/json") {
       const j = JSON.parse(await r.data.text());
@@ -334,7 +335,21 @@ function Orders({ counts }) {
                     <span className={`status ${STATUS_CLS[o.status] || ""}`}>
                       {STATUS[o.status] || o.status}
                     </span>
-                    {o.shipment && (
+                    {o.boxes?.length > 1 &&
+                      o.boxes.map((b) => (
+                        <div key={b.box} style={{ marginTop: 4 }}>
+                          Box {b.box}/{b.of}: {b.courierName} ·{" "}
+                          {b.trackingUrl ? (
+                            <a href={b.trackingUrl} target="_blank" rel="noreferrer">
+                              {b.awb}
+                            </a>
+                          ) : (
+                            b.awb
+                          )}
+                          {b.trackStatus && <div className="muted">{TRACK[b.trackStatus] || b.trackStatus}</div>}
+                        </div>
+                      ))}
+                    {o.shipment && !(o.boxes?.length > 1) && (
                       <div style={{ marginTop: 4 }}>
                         {o.shipment.courierName} ·{" "}
                         {o.shipment.trackingUrl ? (
@@ -366,7 +381,19 @@ function Orders({ counts }) {
                   </td>
                   <td className="num">{money(o.payout)}</td>
                   <td className="num">
-                    {o.shipment?.fromYou ? (
+                    {o.boxes?.length > 1 ? (
+                      <div style={{ display: "flex", flexDirection: "column", gap: 4, alignItems: "flex-end" }}>
+                        {o.boxes.map((b) => (
+                          <button key={b.box} className="btn btn-sm" onClick={() => openLabel(o._id, b.box)} title={`${b.courierName || ""} ${b.awb}`}>
+                            <Icon name="down" size={14} /> Label box {b.box}/{b.of}
+                          </button>
+                        ))}
+                      </div>
+                    ) : o.boxes?.length === 1 ? (
+                      <button className="btn btn-sm" onClick={() => openLabel(o._id, o.boxes[0].box)}>
+                        <Icon name="down" size={14} /> Label
+                      </button>
+                    ) : o.shipment?.fromYou ? (
                       <button
                         className="btn btn-sm"
                         onClick={() => openLabel(o._id)}
