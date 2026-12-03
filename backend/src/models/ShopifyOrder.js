@@ -133,6 +133,10 @@ const shopifyOrderSchema = new mongoose.Schema(
       at: Date,
     },
     statusChangedAt: Date,
+    // Customer-app API: the order's phone in one form (+91XXXXXXXXXX) for exact lookups, and every status
+    // change with its time (courier "out for delivery" too).
+    phoneNorm: { type: String, default: "" },
+    statusHistory: { type: [{ _id: false, status: String, at: Date, source: String }], default: undefined },
     shipment: {
       account: { type: mongoose.Schema.Types.ObjectId, ref: "CourierAccount" },
       carrier: String, // shiprocket, delhivery…
@@ -264,6 +268,7 @@ shopifyOrderSchema.index({ organization: 1, name: 1 });
 shopifyOrderSchema.index({ organization: 1, orderNumber: 1 });
 shopifyOrderSchema.index({ organization: 1, updatedAt: -1 });
 shopifyOrderSchema.index({ organization: 1, sellers: 1, orderDate: -1 });
+shopifyOrderSchema.index({ organization: 1, phoneNorm: 1, orderDate: -1 });
 
 // Keep `sellers` in step with the lines' Shopify Vendor, and note when an order is delivered.
 shopifyOrderSchema.pre("save", async function () {
@@ -304,6 +309,14 @@ shopifyOrderSchema.post("init", function () {
 });
 shopifyOrderSchema.pre("save", function () {
   const o = this.$locals.orig || {};
+  const pn = require("../utils/integration/phone").orderPhone(this);
+  if (pn !== (this.phoneNorm || "")) this.phoneNorm = pn;
+  const track = this.shipment?.trackStatus || "";
+  const hist = this.statusHistory || [];
+  const now = new Date();
+  if (this.isNew || o.status !== this.status) hist.push({ status: this.status, at: this.isNew ? this.statusChangedAt || this.orderDate || now : now, source: "status" });
+  if (!this.isNew && track && track !== (o.track || "") && ["out_for_delivery", "in_transit"].includes(track)) hist.push({ status: track, at: now, source: "tracking" });
+  if (hist.length !== (this.statusHistory || []).length) this.statusHistory = hist.slice(-60);
   this.$locals.change = {
     isNew: this.isNew,
     prevStatus: this.isNew ? "" : o.status || "",

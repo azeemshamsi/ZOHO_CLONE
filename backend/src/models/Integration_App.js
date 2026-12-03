@@ -1,0 +1,216 @@
+const mongoose = require("mongoose");
+const { ObjectId, Mixed } = mongoose.Schema.Types;
+
+/**
+ * Customer-app integration API (/api/integration/v1).
+ * - AppKey: an API key — only its SHA-256 hash is stored; `prefix` is shown so admins can tell keys apart.
+ * - AppIdem: Idempotency-Key results (24 h) so a retried write never runs twice.
+ * - AppWebhook / AppWebhookDelivery: the app's webhook URLs (secret kept encrypted) and each delivery.
+ * - AppPolicy: returns / cancel / upload rules, every one an admin setting.
+ * - AppReturn: a return / replacement / exchange request from the app (staff approve or reject).
+ * - AppReview: a delivery rating and photo review (staff approve or reject).
+ * - AppCancel: an order cancelled from the app (prepaid ones flagged for staff to refund).
+ */
+const AppKey = mongoose.model(
+  "AppKey",
+  new mongoose.Schema(
+    {
+      organization: { type: ObjectId, ref: "Organization", required: true, index: true },
+      name: { type: String, required: true, trim: true },
+      env: { type: String, enum: ["test", "live"], required: true },
+      prefix: { type: String, required: true }, // e.g. oxk_test_AbC1 (first characters only)
+      hash: { type: String, required: true, unique: true },
+      scopes: { type: [String], default: ["read", "write"] },
+      active: { type: Boolean, default: true },
+      createdBy: { type: ObjectId, ref: "User" },
+      createdByName: { type: String, default: "" },
+      revokedAt: Date,
+      revokedByName: { type: String, default: "" },
+      replacedBy: { type: ObjectId, ref: "AppKey" },
+      lastUsedAt: Date,
+      lastIp: { type: String, default: "" },
+    },
+    { timestamps: true }
+  )
+);
+
+const idemSchema = new mongoose.Schema({
+  key: { type: ObjectId, ref: "AppKey", required: true },
+  idem: { type: String, required: true },
+  route: { type: String, required: true },
+  bodyHash: { type: String, required: true },
+  state: { type: String, enum: ["running", "done"], default: "running" },
+  status: Number,
+  response: Mixed,
+  at: { type: Date, default: Date.now },
+});
+idemSchema.index({ key: 1, idem: 1 }, { unique: true });
+const AppIdem = mongoose.model("AppIdem", idemSchema);
+
+const AppWebhook = mongoose.model(
+  "AppWebhook",
+  new mongoose.Schema(
+    {
+      organization: { type: ObjectId, ref: "Organization", required: true, index: true },
+      key: { type: ObjectId, ref: "AppKey" }, // registered with this key
+      url: { type: String, required: true },
+      events: { type: [String], default: [] },
+      secret: { type: String, required: true }, // encrypted (utils/secrets)
+      active: { type: Boolean, default: true },
+      disabledAt: Date,
+      disabledBy: { type: String, default: "" },
+      failures: { type: Number, default: 0 },
+      lastOkAt: Date,
+      lastError: { type: String, default: "" },
+    },
+    { timestamps: true }
+  )
+);
+
+const deliverySchema = new mongoose.Schema({
+  organization: { type: ObjectId, ref: "Organization", required: true },
+  webhook: { type: ObjectId, ref: "AppWebhook", required: true },
+  eventId: { type: String, required: true },
+  event: { type: String, required: true },
+  payload: Mixed,
+  state: { type: String, enum: ["pending", "ok", "failed"], default: "pending" },
+  attempts: { type: Number, default: 0 },
+  nextAt: { type: Date, default: Date.now },
+  lastStatus: Number,
+  lastError: { type: String, default: "" },
+  at: { type: Date, default: Date.now },
+});
+deliverySchema.index({ state: 1, nextAt: 1 });
+deliverySchema.index({ webhook: 1, at: -1 });
+const AppWebhookDelivery = mongoose.model("AppWebhookDelivery", deliverySchema);
+
+const AppPolicy = mongoose.model(
+  "AppPolicy",
+  new mongoose.Schema(
+    {
+      organization: { type: ObjectId, ref: "Organization", required: true, unique: true },
+      returns: {
+        windowDays: { type: Number, default: 7 }, // request within this many days of delivery (0 = no limit)
+        saleNoReturn: { type: Boolean, default: true }, // sale / discounted products: no change-of-mind return
+        saleTags: { type: [String], default: ["sale"] }, // product tags that mark a sale product (also any discount)
+        nonReturnableTags: { type: [String], default: ["custom-made", "non-returnable", "customised", "made-to-order"] },
+        changeOfMindReasons: { type: [String], default: ["size_colour_exchange", "other"] }, // not allowed on sale / non-returnable
+        reasons: {
+          type: [{ _id: false, code: String, label: String }],
+          default: [
+            { code: "damaged_in_transit", label: "Damaged in transit" },
+            { code: "defective", label: "Defective" },
+            { code: "wrong_product", label: "Wrong product" },
+            { code: "size_colour_exchange", label: "Size / colour exchange" },
+            { code: "other", label: "Other" },
+          ],
+        },
+        videoRequired: { type: Boolean, default: true }, // unedited unboxing video
+        photosAllowed: { type: Boolean, default: true },
+        refundDefault: { type: String, default: "store_credit" },
+        bankDeductionPct: { type: Number, default: 5 },
+        policyText: { type: String, default: "" },
+      },
+      cancel: {
+        windowMinutes: { type: Number, default: 60 },
+        beforeBookingOnly: { type: Boolean, default: true },
+        saleNoCancel: { type: Boolean, default: true },
+      },
+      uploads: {
+        imageMaxMb: { type: Number, default: 10 },
+        videoMaxMb: { type: Number, default: 50 },
+        maxFilesPerRequest: { type: Number, default: 6 },
+      },
+      reviews: { enabled: { type: Boolean, default: true }, maxPhotos: { type: Number, default: 5 } },
+      delivery: { minDays: { type: Number, default: 5 }, maxDays: { type: Number, default: 10 } },
+    },
+    { timestamps: true }
+  )
+);
+
+const historyItem = { _id: false, status: String, at: Date, by: String, note: String };
+const media = { _id: false, id: String, kind: String, type: String, size: Number, name: String };
+
+const AppReturn = mongoose.model(
+  "AppReturn",
+  new mongoose.Schema(
+    {
+      organization: { type: ObjectId, ref: "Organization", required: true, index: true },
+      number: { type: String, required: true }, // RR-0001
+      order: { type: ObjectId, ref: "ShopifyOrder", required: true, index: true },
+      orderName: String,
+      shopifyId: String,
+      phoneNorm: { type: String, required: true },
+      type: { type: String, enum: ["return", "replacement", "exchange"], required: true },
+      reason: { type: String, required: true },
+      items: { type: [{ _id: false, lineId: String, sku: String, title: String, quantity: Number, unitPrice: Number }], default: [] },
+      note: { type: String, default: "" },
+      exchangeFor: { type: String, default: "" }, // what they want instead (size / colour / SKU)
+      media: { type: [media], default: [] },
+      status: { type: String, enum: ["requested", "approved", "rejected", "pickup_booked", "picked_up", "closed", "cancelled"], default: "requested" },
+      decision: {
+        by: String,
+        at: Date,
+        note: String,
+        refundMethod: { type: String, enum: ["store_credit", "bank", "none", ""], default: "" },
+        refundAmount: Number,
+        deductionPct: Number,
+        refundIssued: { type: Boolean, default: false }, // staff issued it in Shopify / Cashfree
+        refundRef: String,
+      },
+      pickup: { courier: String, awb: String, trackingUrl: String },
+      history: { type: [historyItem], default: [] },
+      createdByKey: { type: ObjectId, ref: "AppKey" },
+    },
+    { timestamps: true }
+  )
+);
+
+const AppReview = mongoose.model(
+  "AppReview",
+  new mongoose.Schema(
+    {
+      organization: { type: ObjectId, ref: "Organization", required: true, index: true },
+      order: { type: ObjectId, ref: "ShopifyOrder", required: true, index: true },
+      orderName: String,
+      shopifyId: String,
+      phoneNorm: String,
+      customerName: String,
+      skus: { type: [String], default: [] },
+      deliveryRating: { type: Number, min: 1, max: 5 },
+      productRating: { type: Number, min: 1, max: 5 },
+      text: { type: String, default: "" },
+      media: { type: [media], default: [] },
+      status: { type: String, enum: ["pending", "approved", "rejected"], default: "pending" },
+      decision: { by: String, at: Date, note: String },
+      createdByKey: { type: ObjectId, ref: "AppKey" },
+    },
+    { timestamps: true }
+  )
+);
+
+const AppCancel = mongoose.model(
+  "AppCancel",
+  new mongoose.Schema(
+    {
+      organization: { type: ObjectId, ref: "Organization", required: true, index: true },
+      order: { type: ObjectId, ref: "ShopifyOrder", required: true },
+      orderName: String,
+      shopifyId: String,
+      phoneNorm: String,
+      reason: { type: String, default: "" },
+      paymentMode: String,
+      paidAmount: Number,
+      refundNeeded: { type: Boolean, default: false },
+      refundDone: { type: Boolean, default: false },
+      refundBy: String,
+      refundAt: Date,
+      refundRef: String,
+      shopify: { done: Boolean, note: String },
+      createdByKey: { type: ObjectId, ref: "AppKey" },
+    },
+    { timestamps: true }
+  )
+);
+
+module.exports = { AppKey, AppIdem, AppWebhook, AppWebhookDelivery, AppPolicy, AppReturn, AppReview, AppCancel };

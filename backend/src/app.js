@@ -109,6 +109,8 @@ app.use("/api", require("./utils/systemHealth").timing);
 
 app.get("/api/health", (req, res) => res.send({ ok: true }));
 app.use("/api", require("./utils/audit").trail);
+// Customer-app API (own API keys, own error format, OpenAPI at /api/integration/v1/openapi.json).
+app.use("/api/integration/v1", require("./routes/integrationApi"));
 app.use("/api/auth", require("./routes/auth"));
 // Public: Google OAuth redirect, email unsubscribe pages, signed media links for Meta.
 app.use("/api/integrations", require("./routes/integrations").publicRouter);
@@ -408,6 +410,20 @@ app.use("/api/stock", auth, permit("inventory"), require("./routes/stock"));
 app.use("/api/stock-room", auth, permit("stock_room"), require("./routes/stockRoom"));
 app.use("/api/zakat", auth, require("./routes/zakat"));
 app.use("/api/attendance", auth, permit("attendance"), require("./routes/attendance"));
+app.use(
+  "/api/app-requests",
+  auth,
+  permit("app_requests"),
+  async (req, res, next) => {
+    // A company that shares another company's Shopify store sees that store's app requests.
+    const ShopifyStore = require("./models/ShopifyStore");
+    const own = await ShopifyStore.exists({ organization: req.org }).catch(() => null);
+    const shared = own ? null : await ShopifyStore.findOne({ sharedWith: req.org }, { organization: 1 }).lean().catch(() => null);
+    req.storeOrg = shared ? shared.organization : req.org;
+    next();
+  },
+  require("./routes/appRequests"),
+);
 app.use("/api/import", auth, permit("settings"), require("./routes/import"));
 app.use("/api/users", auth, permit("settings"), require("./routes/users"));
 app.use("/api/roles", auth, permit("settings"), require("./routes/roles"));

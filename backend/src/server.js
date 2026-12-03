@@ -1,4 +1,5 @@
 const env = require("./config/env");
+require("./config/sandbox").guardFetch(); // test copy: no outbound calls except webhooks
 const connectDatabase = require("./config/database");
 const app = require("./app");
 
@@ -9,7 +10,8 @@ connectDatabase()
     // HOST=127.0.0.1 on the server: only nginx (same machine) can reach the app; the internet goes through HTTPS.
     const host = process.env.HOST || undefined;
     app.listen(env.PORT, host, () => console.log(`OrdexaGo running on ${host || "all interfaces"}, port ${env.PORT}`));
-    require("./utils/attendance/fkweb").start(); // biometric attendance machines (nginx port 80, by the server's IP)
+    require("./utils/attendance/fkweb").start();
+    require("./utils/integration/webhooks").start(); // customer-app webhooks // biometric attendance machines (nginx port 80, by the server's IP)
     const t0 = Date.now();
     console.log("Startup: checking migrations…");
     await require("./utils/migrations")

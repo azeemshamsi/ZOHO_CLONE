@@ -1,0 +1,242 @@
+/**
+ * OpenAPI 3.0 description of the customer-app API (served at /api/integration/v1/openapi.json).
+ */
+const env = require("../../config/env");
+const sandbox = require("../../config/sandbox");
+
+const ref = (n) => ({ $ref: `#/components/schemas/${n}` });
+const ok = (schema, description = "OK") => ({ description, content: { "application/json": { schema: { type: "object", properties: { data: schema } } } } });
+const errs = (...codes) => Object.fromEntries(codes.map((c) => [c, { $ref: `#/components/responses/E${c}` }]));
+const q = (name, schema, description, required = false) => ({ name, in: "query", required, schema, description });
+const orderRef = { name: "ref", in: "path", required: true, schema: { type: "string" }, description: "OrdexaGo order id, Shopify order id (number or gid) or order name (#200128 / 200128)" };
+const idPath = (name = "id") => ({ name, in: "path", required: true, schema: { type: "string" } });
+const idem = { name: "Idempotency-Key", in: "header", required: false, schema: { type: "string", minLength: 8, maxLength: 100 }, description: "Retry-safe writes: the same key and body returns the first result (kept 24 h)" };
+const body = (schema, required = true) => ({ required, content: { "application/json": { schema } } });
+const phone = { type: "string", example: "+919876543210", description: "Customer phone; must be the order's own number" };
+
+function spec() {
+  const S = {
+    Error: { type: "object", properties: { error: { type: "object", properties: { code: { type: "string" }, message: { type: "string" }, details: { type: "array", items: { type: "object" } } } } } },
+    Address: { type: "object", properties: { name: { type: "string" }, company: { type: "string" }, address1: { type: "string" }, address2: { type: "string" }, city: { type: "string" }, province: { type: "string" }, zip: { type: "string" }, country: { type: "string" }, phone: { type: "string" } } },
+    Payment: {
+      type: "object",
+      properties: {
+        mode: { type: "string", enum: ["cod", "prepaid", "partial"] },
+        financial_status: { type: "string" },
+        total: { type: "number" },
+        paid: { type: "number" },
+        cod_amount: { type: "number", description: "Still to collect on delivery (partial: the rest only)" },
+        cod_status: { type: "string", enum: ["not_cod", "to_collect", "with_courier", "received", "not_collected", "cancelled"] },
+        currency: { type: "string" },
+      },
+    },
+    Shipment: {
+      type: "object",
+      properties: {
+        box: { type: "integer" },
+        boxes: { type: "integer" },
+        courier: { type: "string" },
+        awb: { type: "string" },
+        tracking_url: { type: "string", nullable: true },
+        tracking_status: { type: "string", nullable: true, enum: ["pending", "in_transit", "out_for_delivery", "delivered", "rto", "cancelled", null] },
+        booked_at: { type: "string", format: "date-time", nullable: true },
+        events: { type: "array", items: { type: "object", properties: { at: { type: "string", format: "date-time" }, status: { type: "string" }, location: { type: "string" } } } },
+      },
+    },
+    OrderSummary: {
+      type: "object",
+      properties: {
+        id: { type: "string" },
+        shopify_order_id: { type: "string" },
+        shopify_order_gid: { type: "string" },
+        name: { type: "string", example: "#200128" },
+        number: { type: "integer" },
+        created_at: { type: "string", format: "date-time" },
+        updated_at: { type: "string", format: "date-time" },
+        phone: { type: "string" },
+        status: { type: "string", enum: ["new", "packed", "ready_to_ship", "shipped", "delivered", "rto", "return_created", "returned", "cancelled"] },
+        status_label: { type: "string" },
+        tracking_status: { type: "string", nullable: true },
+        tracking_label: { type: "string", nullable: true },
+        delivered_at: { type: "string", format: "date-time", nullable: true },
+        cancelled_at: { type: "string", format: "date-time", nullable: true },
+        payment: ref("Payment"),
+        tags: { type: "array", items: { type: "string" } },
+      },
+    },
+    Order: {
+      allOf: [
+        ref("OrderSummary"),
+        {
+          type: "object",
+          properties: {
+            customer: { type: "object", properties: { name: { type: "string" }, email: { type: "string" }, phone: { type: "string" } } },
+            shipping_address: ref("Address"),
+            billing_address: ref("Address"),
+            totals: { type: "object", properties: { subtotal: { type: "number" }, discount: { type: "number" }, shipping: { type: "number" }, tax: { type: "number" }, total: { type: "number" } } },
+            lines: { type: "array", items: { type: "object", properties: { line_id: { type: "string" }, shopify_variant_id: { type: "string" }, sku: { type: "string" }, title: { type: "string" }, variant: { type: "string" }, quantity: { type: "integer" }, unit_price: { type: "number" }, discount: { type: "number" }, total: { type: "number" }, image: { type: "string", nullable: true } } } },
+            shipments: { type: "array", items: ref("Shipment") },
+            status_history: { type: "array", items: { type: "object", properties: { status: { type: "string" }, label: { type: "string" }, at: { type: "string", format: "date-time" } } } },
+            invoice: { type: "object", nullable: true, properties: { number: { type: "string" } } },
+            can_cancel: { type: "boolean" },
+            cancel_until: { type: "string", format: "date-time", nullable: true },
+            cancel_blocked_reason: { type: "string", nullable: true },
+          },
+        },
+      ],
+    },
+    Media: { type: "object", properties: { id: { type: "string" }, kind: { type: "string", enum: ["image", "video"] }, type: { type: "string" }, size: { type: "integer" }, url: { type: "string", description: "Signed link, valid 60 minutes" }, expires_at: { type: "string", format: "date-time" } } },
+    Return: {
+      type: "object",
+      properties: {
+        id: { type: "string" },
+        number: { type: "string", example: "RR-00001" },
+        order_id: { type: "string" },
+        shopify_order_id: { type: "string" },
+        shopify_order_name: { type: "string" },
+        phone: { type: "string" },
+        type: { type: "string", enum: ["return", "replacement", "exchange"] },
+        reason: { type: "string" },
+        items: { type: "array", items: { type: "object", properties: { line_id: { type: "string" }, sku: { type: "string" }, title: { type: "string" }, quantity: { type: "integer" } } } },
+        note: { type: "string" },
+        exchange_for: { type: "string" },
+        media: { type: "array", items: ref("Media") },
+        status: { type: "string", enum: ["requested", "approved", "rejected", "pickup_booked", "picked_up", "closed", "cancelled"] },
+        decision: { type: "object", nullable: true, properties: { at: { type: "string" }, note: { type: "string" }, refund_method: { type: "string", enum: ["store_credit", "bank", "none"], nullable: true }, refund_amount: { type: "number", nullable: true }, deduction_pct: { type: "number", nullable: true }, refund_issued: { type: "boolean" } } },
+        pickup: { type: "object", nullable: true, properties: { courier: { type: "string" }, awb: { type: "string" }, tracking_url: { type: "string" } } },
+        history: { type: "array", items: { type: "object", properties: { status: { type: "string" }, at: { type: "string" }, note: { type: "string" } } } },
+        created_at: { type: "string" },
+        updated_at: { type: "string" },
+      },
+    },
+    Eligibility: {
+      type: "object",
+      properties: {
+        eligible: { type: "boolean" },
+        reason: { type: "string" },
+        deadline: { type: "string", format: "date-time", nullable: true },
+        video_required: { type: "boolean" },
+        photos_allowed: { type: "boolean" },
+        reasons: { type: "array", items: { type: "object", properties: { code: { type: "string" }, label: { type: "string" } } } },
+        lines: { type: "array", items: { type: "object", properties: { line_id: { type: "string" }, sku: { type: "string" }, title: { type: "string" }, quantity: { type: "integer" }, available_quantity: { type: "integer" }, sale: { type: "boolean" }, non_returnable: { type: "boolean" }, allowed_types: { type: "array", items: { type: "string" } }, allowed_reasons: { type: "array", items: { type: "string" } }, note: { type: "string" } } } },
+      },
+    },
+    Review: { type: "object", properties: { id: { type: "string" }, order_id: { type: "string" }, shopify_order_id: { type: "string" }, shopify_order_name: { type: "string" }, phone: { type: "string" }, status: { type: "string", enum: ["pending", "approved", "rejected"] }, customer_name: { type: "string" }, skus: { type: "array", items: { type: "string" } }, delivery_rating: { type: "integer" }, product_rating: { type: "integer", nullable: true }, text: { type: "string" }, media: { type: "array", items: ref("Media") }, created_at: { type: "string" } } },
+    Webhook: { type: "object", properties: { id: { type: "string" }, url: { type: "string" }, events: { type: "array", items: { type: "string" } }, active: { type: "boolean" }, failures: { type: "integer" }, last_ok_at: { type: "string", nullable: true }, last_error: { type: "string", nullable: true }, created_at: { type: "string" } } },
+    Product: { type: "object", properties: { id: { type: "string" }, sku: { type: "string" }, name: { type: "string" }, image: { type: "string", nullable: true }, shopify_variant_ids: { type: "array", items: { type: "string" } }, shopify_status: { type: "string", nullable: true }, available: { type: "integer", description: "Units the store can sell now (what Shopify is given)" } } },
+    WebhookEvent: {
+      type: "object",
+      description: "Body POSTed to your URL. Headers: X-OrdexaGo-Event, X-OrdexaGo-Event-Id, X-OrdexaGo-Delivery, X-OrdexaGo-Signature: t=<unix>,v1=<hex HMAC-SHA256(secret, \"<t>.<raw body>\")>. Reply 2xx within 10 s.",
+      properties: {
+        id: { type: "string" },
+        event: { type: "string" },
+        created_at: { type: "string" },
+        data: { type: "object", properties: { order_id: { type: "string" }, shopify_order_id: { type: "string" }, shopify_order_name: { type: "string" }, phone: { type: "string" }, status: { type: "string" }, status_at: { type: "string" }, previous_status: { type: "string", nullable: true } } },
+      },
+    },
+  };
+  const responses = Object.fromEntries(
+    [
+      [400, "Invalid request"],
+      [401, "Missing, wrong or switched-off API key"],
+      [403, "Not allowed (read-only key, or the phone number doesn't match)"],
+      [404, "Not found"],
+      [409, "Not possible in the current state (rules, window, already done)"],
+      [413, "Too large"],
+      [415, "Unsupported file type"],
+      [422, "Rejected (Idempotency-Key reused with a different body, or Shopify refused)"],
+      [429, "Rate limit — see Retry-After"],
+    ].map(([c, d]) => [`E${c}`, { description: d, content: { "application/json": { schema: ref("Error") } } }])
+  );
+  const paths = {
+    "/me": { get: { summary: "The key in use and the limits", responses: { 200: { description: "OK" }, ...errs(401) } } },
+    "/orders": {
+      get: {
+        summary: "List orders (filter by phone, order number or updated since)",
+        parameters: [q("phone", { type: "string" }, "Exact number (normalised to +91…)"), q("order_number", { type: "string" }, "e.g. 200128"), q("updated_since", { type: "string", format: "date-time" }), q("status", { type: "string" }), q("limit", { type: "integer", maximum: 100, default: 25 }), q("cursor", { type: "string" }, "next_cursor from the previous page")],
+        responses: { 200: { description: "OK", content: { "application/json": { schema: { type: "object", properties: { data: { type: "array", items: ref("OrderSummary") }, next_cursor: { type: "string", nullable: true } } } } } }, ...errs(400, 401, 429) },
+      },
+    },
+    "/orders/{ref}": {
+      get: { summary: "One order", parameters: [orderRef], responses: { 200: ok(ref("Order")), ...errs(401, 404) } },
+      patch: {
+        summary: "Change the delivery address before the courier is booked (also written to Shopify)",
+        parameters: [orderRef, idem],
+        requestBody: body({ type: "object", required: ["phone", "shipping_address"], properties: { phone, shipping_address: { type: "object", properties: { name: { type: "string" }, address1: { type: "string" }, address2: { type: "string" }, city: { type: "string" }, province: { type: "string" }, zip: { type: "string", pattern: "^[1-9][0-9]{5}$" }, phone: { type: "string" } } } } }),
+        responses: { 200: ok(ref("Order")), ...errs(400, 401, 403, 404, 409, 422) },
+      },
+    },
+    "/orders/{ref}/cancel": {
+      post: {
+        summary: "Cancel (within the cancel window, before the courier is booked, no sale products). Cancels in Shopify; prepaid orders are flagged for staff to refund — no money moves automatically.",
+        parameters: [orderRef, idem],
+        requestBody: body({ type: "object", required: ["phone"], properties: { phone, reason: { type: "string" } } }),
+        responses: { 200: ok({ type: "object", properties: { order: ref("Order"), refund_needed: { type: "boolean" }, refund_amount: { type: "number" }, refund_note: { type: "string", nullable: true }, cancellation_id: { type: "string" } } }), ...errs(400, 401, 403, 404, 409, 422) },
+      },
+    },
+    "/orders/{ref}/tracking": { get: { summary: "Status, history, shipments (courier, AWB, tracking link, events), delivery date", parameters: [orderRef], responses: { 200: { description: "OK" }, ...errs(401, 404) } } },
+    "/orders/{ref}/payment": { get: { summary: "Payment mode, paid / COD amounts, COD status, refunds decided by staff", parameters: [orderRef], responses: { 200: { description: "OK" }, ...errs(401, 404) } } },
+    "/orders/{ref}/invoice": { get: { summary: "Invoice number and a signed PDF link (valid 15 minutes); null until invoiced", parameters: [orderRef], responses: { 200: ok({ type: "object", nullable: true, properties: { number: { type: "string" }, date: { type: "string" }, total: { type: "number" }, pdf: { type: "object", properties: { url: { type: "string" }, expires_at: { type: "string" } } } } }), ...errs(401, 404) } } },
+    "/orders/{ref}/returns/eligibility": { get: { summary: "What can be requested on this order, per line", parameters: [orderRef, q("phone", { type: "string" }, "The order's phone", true)], responses: { 200: ok(ref("Eligibility")), ...errs(400, 401, 403, 404) } } },
+    "/orders/{ref}/returns": {
+      post: {
+        summary: "Request a return, replacement or exchange (waits for staff approval)",
+        parameters: [orderRef, idem],
+        requestBody: body({ type: "object", required: ["phone", "type", "reason", "items"], properties: { phone, type: { type: "string", enum: ["return", "replacement", "exchange"] }, reason: { type: "string", example: "damaged_in_transit" }, items: { type: "array", items: { type: "object", required: ["line_id", "quantity"], properties: { line_id: { type: "string" }, quantity: { type: "integer" } } } }, note: { type: "string" }, exchange_for: { type: "string", description: "Required for exchange" }, media_ids: { type: "array", items: { type: "string" }, description: "From POST /uploads; an unboxing video is required by default" } } }),
+        responses: { 201: ok(ref("Return"), "Created"), ...errs(400, 401, 403, 404, 409) },
+      },
+    },
+    "/orders/{ref}/reviews": {
+      get: { summary: "Reviews on this order", parameters: [orderRef], responses: { 200: ok({ type: "array", items: ref("Review") }), ...errs(401, 404) } },
+      post: {
+        summary: "Delivery rating and photo review (delivered orders, one per order; staff approve)",
+        parameters: [orderRef, idem],
+        requestBody: body({ type: "object", required: ["phone", "delivery_rating"], properties: { phone, delivery_rating: { type: "integer", minimum: 1, maximum: 5 }, product_rating: { type: "integer", minimum: 1, maximum: 5 }, text: { type: "string" }, media_ids: { type: "array", items: { type: "string" } } } }),
+        responses: { 201: ok(ref("Review"), "Created"), ...errs(400, 401, 403, 404, 409) },
+      },
+    },
+    "/returns/policy": { get: { summary: "Return / cancel rules, reasons and upload limits (all set by admins)", responses: { 200: { description: "OK" }, ...errs(401) } } },
+    "/returns": { get: { summary: "Requests by phone or order", parameters: [q("phone", { type: "string" }), q("order", { type: "string" }), q("status", { type: "string" }), q("limit", { type: "integer" })], responses: { 200: ok({ type: "array", items: ref("Return") }), ...errs(400, 401) } } },
+    "/returns/{id}": {
+      get: { summary: "One request", parameters: [idPath()], responses: { 200: ok(ref("Return")), ...errs(401, 404) } },
+      patch: { summary: "Add a note / more photos or video while it waits for staff", parameters: [idPath(), idem], requestBody: body({ type: "object", required: ["phone"], properties: { phone, note: { type: "string" }, exchange_for: { type: "string" }, add_media_ids: { type: "array", items: { type: "string" } } } }), responses: { 200: ok(ref("Return")), ...errs(400, 401, 403, 404, 409) } },
+    },
+    "/returns/{id}/cancel": { post: { summary: "Customer withdraws the request (requested / approved only)", parameters: [idPath(), idem], requestBody: body({ type: "object", required: ["phone"], properties: { phone, reason: { type: "string" } } }), responses: { 200: ok(ref("Return")), ...errs(401, 403, 404, 409) } } },
+    "/uploads": {
+      post: {
+        summary: "Upload one photo or video (raw bytes as the body). Photos JPEG/PNG/WEBP/HEIC up to 10 MB, videos MP4/MOV up to 50 MB (admin settings). Returns an id for media_ids.",
+        parameters: [idem],
+        requestBody: { required: true, content: { "image/jpeg": { schema: { type: "string", format: "binary" } }, "image/png": { schema: { type: "string", format: "binary" } }, "video/mp4": { schema: { type: "string", format: "binary" } }, "video/quicktime": { schema: { type: "string", format: "binary" } } } },
+        responses: { 201: ok({ type: "object", properties: { id: { type: "string" }, kind: { type: "string" }, type: { type: "string" }, size: { type: "integer" } } }, "Created"), ...errs(400, 401, 413, 415) },
+      },
+    },
+    "/customers": { get: { summary: "What OrdexaGo knows of a customer from their orders (Shopify holds the customer record)", parameters: [q("phone", { type: "string" }, "", true)], responses: { 200: { description: "OK (data null if no orders)" }, ...errs(400, 401) } } },
+    "/products": { get: { summary: "Products with stock available to sell", parameters: [q("sku", { type: "string" }), q("q", { type: "string" }, "Search name / SKU"), q("limit", { type: "integer" }), q("cursor", { type: "string" })], responses: { 200: { description: "OK", content: { "application/json": { schema: { type: "object", properties: { data: { type: "array", items: ref("Product") }, next_cursor: { type: "string", nullable: true } } } } } }, ...errs(401) } } },
+    "/stock": { get: { summary: "Available units for up to 100 SKUs", parameters: [q("skus", { type: "string" }, "Comma separated", true)], responses: { 200: { description: "OK" }, ...errs(400, 401) } } },
+    "/delivery-estimate": { get: { summary: "City / state, serviceability and estimated delivery days for a PIN code", parameters: [q("pincode", { type: "string" }, "", true), q("sku", { type: "string" })], responses: { 200: { description: "OK" }, ...errs(400, 401) } } },
+    "/reviews": { get: { summary: "Approved reviews (first names only), optionally for one SKU", parameters: [q("sku", { type: "string" }), q("limit", { type: "integer" })], responses: { 200: ok({ type: "array", items: ref("Review") }), ...errs(401) } } },
+    "/webhooks": {
+      get: { summary: "Your webhooks", responses: { 200: ok({ type: "array", items: ref("Webhook") }), ...errs(401) } },
+      post: { summary: "Register a webhook (public https URL). The signing secret is returned once.", parameters: [idem], requestBody: body({ type: "object", required: ["url", "events"], properties: { url: { type: "string" }, events: { type: "array", items: { type: "string" }, description: "Event names or *" } } }), responses: { 201: ok(ref("Webhook"), "Created (includes secret, once)"), ...errs(400, 401, 409) } },
+    },
+    "/webhooks/events": { get: { summary: "Event names", responses: { 200: { description: "OK" } } } },
+    "/webhooks/{id}": { delete: { summary: "Switch a webhook off (kept with its delivery log; never deleted)", parameters: [idPath(), idem], responses: { 200: ok(ref("Webhook")), ...errs(401, 404) } } },
+    "/webhooks/{id}/test": { post: { summary: "Send a signed ping now", parameters: [idPath(), idem], responses: { 200: { description: "OK" }, ...errs(401, 404) } } },
+    "/webhooks/{id}/deliveries": { get: { summary: "Last 50 deliveries", parameters: [idPath()], responses: { 200: { description: "OK" }, ...errs(401, 404) } } },
+  };
+  if (sandbox.on) {
+    paths["/sandbox/orders"] = { post: { summary: "TEST ONLY: create a made-up order through the real Shopify intake code", parameters: [idem], requestBody: body({ type: "object", required: ["phone", "lines"], properties: { phone, name: { type: "string" }, payment: { type: "string", enum: ["cod", "cod_tagged", "prepaid_cashfree", "store_credit_cod", "store_credit_online"] }, tags: { type: "array", items: { type: "string" } }, minutes_ago: { type: "number" }, lines: { type: "array", items: { type: "object", properties: { sku: { type: "string" }, title: { type: "string" }, quantity: { type: "integer" }, price: { type: "number" }, discount: { type: "number" }, tags: { type: "array", items: { type: "string" } } } } } } }), responses: { 201: ok(ref("Order")) } } };
+    paths["/sandbox/orders/{ref}/advance"] = { post: { summary: "TEST ONLY: move an order along (fires webhooks)", parameters: [orderRef, idem], requestBody: body({ type: "object", required: ["to"], properties: { to: { type: "string", enum: ["packed", "ready_to_ship", "shipped", "out_for_delivery", "delivered", "rto", "cod_paid"] }, days_ago: { type: "number" } } }), responses: { 200: ok(ref("Order")) } } };
+  }
+  return {
+    openapi: "3.0.3",
+    info: { title: "OrdexaGo customer-app API", version: "1.0.0", description: `${sandbox.on ? "TEST copy — made-up data, nothing leaves the server except webhooks. " : ""}Authorization: Bearer <API key>. JSON. Writes accept Idempotency-Key. Limits per key: 600 reads and 60 writes a minute. Errors: { error: { code, message } }. Nothing is ever deleted — cancel or switch off.` },
+    servers: [{ url: `${env.APP_URL}/api/integration/v1` }],
+    security: [{ bearer: [] }],
+    components: { securitySchemes: { bearer: { type: "http", scheme: "bearer", description: "oxk_test_… on the test server, oxk_live_… on live" } }, schemas: S, responses },
+    paths,
+    "x-webhook-events": require("./webhooks").EVENTS.filter((e) => e !== "ping"),
+  };
+}
+
+module.exports = { spec };

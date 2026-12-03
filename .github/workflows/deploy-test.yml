@@ -19,7 +19,11 @@ jobs:
       - name: Update the test copy
         if: env.HOST != ''
         uses: appleboy/ssh-action@v1.2.0
+        env:
+          TEST_ADMIN_EMAIL: ${{ secrets.TEST_ADMIN_EMAIL }}
+          TEST_ADMIN_PASSWORD: ${{ secrets.TEST_ADMIN_PASSWORD }}
         with:
+          envs: TEST_ADMIN_EMAIL,TEST_ADMIN_PASSWORD
           host: ${{ secrets.ORACLE_HOST }}
           username: ${{ secrets.ORACLE_USER }}
           key: ${{ secrets.ORACLE_SSH_KEY }}

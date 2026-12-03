@@ -353,7 +353,7 @@ async function onResult(devId, s, ret, json, buf, end, blk) {
 
 let server = null;
 function start(port = Number(process.env.BIOMETRIC_PORT) || 8081) {
-  if (server || process.env.NODE_ENV === "test") return;
+  if (server || process.env.NODE_ENV === "test" || process.env.BIOMETRIC_PORT === "off") return;
   server = http.createServer((req, res) => {
     const chunks = [];
     let size = 0;
