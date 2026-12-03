@@ -196,7 +196,17 @@ async function main() {
 
   /* staff side: approve the return and the review (as the test admin) */
   const User = require("../src/models/User");
-  const admin = await User.findOne({ superadmin: true });
+  // A temporary staff login for the staff-side checks (made-up, random password never shown; switched off at the end).
+  const Membership = require("../src/models/Membership");
+  let admin = await User.findOne({ email: "self-test-staff@example.invalid" });
+  if (!admin) {
+    admin = new User({ name: "Self-test staff", email: "self-test-staff@example.invalid", organization: org._id, verified: true });
+    await require("../src/utils/password").setPassword(admin, `${crypto.randomBytes(18).toString("base64")}aA1!`);
+    await admin.save();
+  }
+  admin.status = "active";
+  await admin.save();
+  await Membership.updateOne({ user: admin._id, organization: org._id }, { $set: { role: "admin", status: "active" } }, { upsert: true });
   if (admin) {
     const tok = admin.generateAuthToken(true);
     const staff = async (method, path, body) => {
@@ -274,6 +284,8 @@ async function main() {
     console.log(JSON.stringify(echo.slice(0, 40).map((e) => ({ event: e.headers.event, body: e.body }))));
     console.log("=== EXAMPLES END");
   }
+  await User.updateOne({ email: "self-test-staff@example.invalid" }, { $set: { status: "inactive" } });
+  await Membership.updateMany({ user: admin._id }, { $set: { status: "inactive" } });
   await AppKey.updateMany({ name: /^Self-test/, organization: org._id, active: true }, { $set: { active: false, revokedAt: new Date(), revokedByName: "self-test" } });
   await expect("switched-off key → 401 immediately", "GET", "/me", 401);
   const fails = results.filter((r) => !r.ok);
