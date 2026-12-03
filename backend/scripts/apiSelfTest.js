@@ -240,7 +240,10 @@ async function main() {
     for (const ev of ["return.requested", "return.approved", "return.pickup_booked", "return.picked_up", "return.closed"]) check(`webhook ${ev} received`, ret.includes(ev), ret.join(", "));
     const rvEv = echo.filter((e) => e.body.includes(rv.body.data.id)).map((e) => e.headers.event);
     check("webhook review.approved received", rvEv.includes("review.approved"), rvEv.join(", "));
-    await expect("webhook deliveries log", "GET", `/webhooks/${hook.id}/deliveries`, 200, {}, (r) => (r.body.data.length > 3 && r.body.data.every((x) => x.state !== "failed") ? true : "failed deliveries"));
+    const dl = await expect("webhook deliveries log", "GET", `/webhooks/${hook.id}/deliveries`, 200, {}, (r) => (r.body.data.length > 3 && r.body.data.every((x) => x.state === "ok") ? true : "not all delivered"));
+    const states = {};
+    for (const x of dl.body.data || []) states[`${x.state}${x.error ? `:${x.error}` : ""}`] = (states[`${x.state}${x.error ? `:${x.error}` : ""}`] || 0) + 1;
+    console.log(`      deliveries: ${JSON.stringify(states)} · echo received ${echo.length}: ${[...new Set(echo.map((e) => e.headers.event))].join(", ")}`);
     await expect("switch webhook off (never deleted)", "DELETE", `/webhooks/${hook.id}`, 200, {}, (r) => (r.body.data.active === false ? true : "still on"));
   } else check("webhooks end to end", false, "skipped: test.ordexago.com must resolve with HTTPS first (DNS A record)");
 
