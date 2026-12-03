@@ -257,23 +257,27 @@ async function main() {
   await shot("webhooks");
 
   /* Phone width */
-  const m = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
-  await m.addInitScript(([t, oid]) => {
-    localStorage.setItem("mgi_token", t);
-    localStorage.setItem("ordexago_org", oid);
-  }, [token, String(org._id)]);
-  const mp = await m.newPage();
-  mp.on("pageerror", (e) => consoleErrors.push(`page error (phone): ${e.message.slice(0, 200)}`));
-  await mp.goto(`${APP}/customer-app`, { waitUntil: "networkidle" });
-  await mp.getByRole("button", { name: "All", exact: true }).first().click();
-  await mp.waitForTimeout(800);
-  const over = await mp.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-  check("phone width: page doesn't scroll sideways", over <= 2, `${over}px wider`);
-  await shot("phone-requests", mp);
-  await mp.locator("tr", { hasText: r1.number }).getByRole("button", { name: "Open" }).click();
-  await mp.waitForTimeout(1000);
-  await shot("phone-request-open", mp);
+  try {
+    const m = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    await m.addInitScript(([t, oid]) => {
+      localStorage.setItem("mgi_token", t);
+      localStorage.setItem("ordexago_org", oid);
+    }, [token, String(org._id)]);
+    const mp = await m.newPage();
+    mp.on("pageerror", (e) => consoleErrors.push(`page error (phone): ${e.message.slice(0, 200)}`));
+    await mp.goto(`${APP}/customer-app`, { waitUntil: "networkidle" });
+    await mp.getByRole("button", { name: "All", exact: true }).first().click();
+    await mp.waitForTimeout(800);
+    const over = await mp.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    check("phone width: page doesn't scroll sideways", over <= 2, `${over}px wider`);
+    await shot("phone-requests", mp);
+    await mp.locator("tr", { hasText: r1.number }).getByRole("button", { name: "Open" }).click();
+    await mp.waitForTimeout(1000);
+    await shot("phone-request-open", mp);
 
+  } catch (e) {
+    check("phone width screens", false, e.message.split("\n")[0]);
+  }
   const errs = consoleErrors.filter((e) => !/favicon|manifest/.test(e));
   check("no browser errors", !errs.length, errs.slice(0, 8).join(" | "));
   const unexpected = apiFails.filter((x) => !/\/api\/auth\/refresh/.test(x));

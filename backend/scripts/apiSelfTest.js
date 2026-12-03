@@ -302,11 +302,11 @@ async function main() {
   check("audit log keeps no phone numbers", leaked === 0);
 
   if (process.env.EXAMPLES === "1") {
-    console.log("=== EXAMPLES BEGIN");
-    console.log(JSON.stringify([...EXAMPLES.values()]));
+    // Base64 in short lines: the deploy log reader stops at very long lines.
     const echo = (await call("GET", "/sandbox/webhook-echo")).body.data || [];
-    console.log(JSON.stringify(echo.slice(0, 40).map((e) => ({ event: e.headers.event, body: e.body }))));
-    console.log("=== EXAMPLES END");
+    const b = Buffer.from(JSON.stringify({ examples: [...EXAMPLES.values()], events: echo.slice(0, 40).map((e) => ({ event: e.headers.event, body: e.body })) })).toString("base64");
+    const parts = Math.ceil(b.length / 3000);
+    for (let i = 0; i < parts; i++) console.log(`=== EX ${i + 1}/${parts} ${b.slice(i * 3000, (i + 1) * 3000)}`);
   }
   await User.updateOne({ email: "self-test-staff@example.invalid" }, { $set: { status: "inactive" } });
   await Membership.updateMany({ user: admin._id }, { $set: { status: "inactive" } });
