@@ -70,6 +70,9 @@ async function main() {
   const { key: roKey } = await C.createKey(org._id, null, { name: "Self-test read-only (temporary)", scopes: ["read"] });
   KEY = key;
   const runId = crypto.randomBytes(4).toString("hex");
+  // Phone numbers unique to this run (made-up), so earlier runs don't change the counts.
+  const base = 9100000000 + crypto.randomInt(0, 89999999);
+  const PH = (i) => String(base + i);
 
   console.log(`== Customer-app API self-test on ${BASE} (${new Date().toISOString()})`);
   // Fresh made-up orders for this run (so it can run again and again)
@@ -81,6 +84,19 @@ async function main() {
   await expect("live-format key on test → 401 wrong_environment", "GET", "/me", 401, { key: `oxk_live_${"a".repeat(40)}` }, (r) => (r.body.error.code === "wrong_environment" ? true : r.body.error.code));
   await expect("unknown key → 401", "GET", "/me", 401, { key: `oxk_test_${"b".repeat(40)}` });
   await expect("GET /me", "GET", "/me", 200, {}, (r) => (r.body.sandbox === true ? true : "not sandbox"));
+
+  let hook = null;
+  /* webhooks first so staff actions produce events */
+  const echoUrl = `${PUBLIC}/sandbox/webhook-echo`;
+  await expect("webhook: http URL refused → 400", "POST", "/webhooks", 400, { body: { url: "http://example.com/hook", events: ["*"] } });
+  await expect("webhook: private address refused → 400", "POST", "/webhooks", 400, { body: { url: "https://127.0.0.1/hook", events: ["*"] } });
+  const wh = await call("POST", "/webhooks", { body: { url: echoUrl, events: ["*"] } });
+  check("register webhook (secret shown once)", wh.status === 201 && /^whsec_/.test(wh.body.data?.secret || ""), `HTTP ${wh.status}${wh.body.error ? ` ${wh.body.error.message}` : ""}`);
+  if (wh.status === 201) {
+    hook = wh.body.data;
+    await expect("list webhooks hides the secret", "GET", "/webhooks", 200, {}, (r) => (r.body.data.some((h) => h.id === hook.id && !h.secret) ? true : "secret shown"));
+    await expect("webhook test ping delivered", "POST", `/webhooks/${hook.id}/test`, 200, {}, (r) => (r.body.data.state === "ok" ? true : `${r.body.data.state} ${r.body.data.error || r.body.data.http_status}`));
+  }
 
   /* orders */
   await expect("list orders needs a filter → 400", "GET", "/orders", 400);
@@ -99,26 +115,26 @@ async function main() {
   await expect("invoice: none yet → data null", "GET", "/orders/%23900103/invoice", 200, {}, (r) => (r.body.data === null ? true : "not null"));
 
   /* address change */
-  const fresh = await mk("9000000901", "cod_tagged", [{ sku: "TEST-CHAIR-01", price: 8999 }], 5);
+  const fresh = await mk(PH(1), "cod_tagged", [{ sku: "TEST-CHAIR-01", price: 8999 }], 5);
   await expect("change address: wrong phone → 403", "PATCH", `/orders/${fresh.id}`, 403, { body: { phone: "9000000999", shipping_address: { city: "Delhi" } } });
-  await expect("change address: bad PIN → 400", "PATCH", `/orders/${fresh.id}`, 400, { body: { phone: "9000000901", shipping_address: { zip: "12" } } });
-  await expect("change address before booking", "PATCH", `/orders/${fresh.id}`, 200, { body: { phone: "9000000901", shipping_address: { address1: "5 New Road", city: "New Delhi", zip: "110001" } } }, (r) => (r.body.data.shipping_address.zip === "110001" && /sandbox/.test(r.body.shopify.note) ? true : "not changed"));
+  await expect("change address: bad PIN → 400", "PATCH", `/orders/${fresh.id}`, 400, { body: { phone: PH(1), shipping_address: { zip: "12" } } });
+  await expect("change address before booking", "PATCH", `/orders/${fresh.id}`, 200, { body: { phone: PH(1), shipping_address: { address1: "5 New Road", city: "New Delhi", zip: "110001" } } }, (r) => (r.body.data.shipping_address.zip === "110001" && /sandbox/.test(r.body.shopify.note) ? true : "not changed"));
   await expect("change address after courier booked → 409", "PATCH", "/orders/%23900112", 409, { body: { phone: "9000000006", shipping_address: { city: "X" } } });
 
   /* cancel + idempotency */
   const idem = `selftest-${runId}-cancel`;
-  await expect("cancel (COD, within 1 h)", "POST", `/orders/${fresh.id}/cancel`, 200, { body: { phone: "9000000901", reason: "changed mind" }, headers: { "idempotency-key": idem } }, (r) => (r.body.data.order.status === "cancelled" && r.body.data.refund_needed === false ? true : "not cancelled"));
-  await expect("same Idempotency-Key → same answer, replayed", "POST", `/orders/${fresh.id}/cancel`, 200, { body: { phone: "9000000901", reason: "changed mind" }, headers: { "idempotency-key": idem } }, (r) => (r.headers.get("idempotent-replayed") === "true" ? true : "not replayed"));
-  await expect("same Idempotency-Key, different body → 422", "POST", `/orders/${fresh.id}/cancel`, 422, { body: { phone: "9000000901", reason: "other" }, headers: { "idempotency-key": idem } });
-  await expect("cancel again → 409 already_cancelled", "POST", `/orders/${fresh.id}/cancel`, 409, { body: { phone: "9000000901" } }, (r) => (r.body.error.code === "already_cancelled" ? true : r.body.error.code));
-  const paidNew = await mk("9000000902", "prepaid_cashfree", [{ sku: "TEST-LAMP-04", price: 2499 }], 10);
-  await expect("cancel prepaid → refund flagged for staff", "POST", `/orders/${paidNew.id}/cancel`, 200, { body: { phone: "9000000902" } }, (r) => (r.body.data.refund_needed === true && r.body.data.refund_amount === 2499 ? true : "no refund flag"));
-  const old = await mk("9000000903", "cod_tagged", [{ sku: "TEST-CHAIR-01", price: 8999 }], 61);
-  await expect("cancel after 1 h → 409 window_passed", "POST", `/orders/${old.id}/cancel`, 409, { body: { phone: "9000000903" } }, (r) => (r.body.error.code === "window_passed" ? true : r.body.error.code));
-  const sale = await mk("9000000904", "cod_tagged", [{ sku: "TEST-SALE-05", price: 3999, discount: 800 }], 5);
-  await expect("cancel sale item → 409 sale_item", "POST", `/orders/${sale.id}/cancel`, 409, { body: { phone: "9000000904" } }, (r) => (r.body.error.code === "sale_item" ? true : r.body.error.code));
+  await expect("cancel (COD, within 1 h)", "POST", `/orders/${fresh.id}/cancel`, 200, { body: { phone: PH(1), reason: "changed mind" }, headers: { "idempotency-key": idem } }, (r) => (r.body.data.order.status === "cancelled" && r.body.data.refund_needed === false ? true : "not cancelled"));
+  await expect("same Idempotency-Key → same answer, replayed", "POST", `/orders/${fresh.id}/cancel`, 200, { body: { phone: PH(1), reason: "changed mind" }, headers: { "idempotency-key": idem } }, (r) => (r.headers.get("idempotent-replayed") === "true" ? true : "not replayed"));
+  await expect("same Idempotency-Key, different body → 422", "POST", `/orders/${fresh.id}/cancel`, 422, { body: { phone: PH(1), reason: "other" }, headers: { "idempotency-key": idem } });
+  await expect("cancel again → 409 already_cancelled", "POST", `/orders/${fresh.id}/cancel`, 409, { body: { phone: PH(1) } }, (r) => (r.body.error.code === "already_cancelled" ? true : r.body.error.code));
+  const paidNew = await mk(PH(2), "prepaid_cashfree", [{ sku: "TEST-LAMP-04", price: 2499 }], 10);
+  await expect("cancel prepaid → refund flagged for staff", "POST", `/orders/${paidNew.id}/cancel`, 200, { body: { phone: PH(2) } }, (r) => (r.body.data.refund_needed === true && r.body.data.refund_amount === 2499 ? true : "no refund flag"));
+  const old = await mk(PH(3), "cod_tagged", [{ sku: "TEST-CHAIR-01", price: 8999 }], 61);
+  await expect("cancel after 1 h → 409 window_passed", "POST", `/orders/${old.id}/cancel`, 409, { body: { phone: PH(3) } }, (r) => (r.body.error.code === "window_passed" ? true : r.body.error.code));
+  const sale = await mk(PH(4), "cod_tagged", [{ sku: "TEST-SALE-05", price: 3999, discount: 800 }], 5);
+  await expect("cancel sale item → 409 sale_item", "POST", `/orders/${sale.id}/cancel`, 409, { body: { phone: PH(4) } }, (r) => (r.body.error.code === "sale_item" ? true : r.body.error.code));
   await expect("cancel after courier booked → 409", "POST", "/orders/%23900112/cancel", 409, { body: { phone: "9000000006" } }, (r) => (r.body.error.code === "courier_booked" ? true : r.body.error.code));
-  await expect("read-only key can't write → 403", "POST", `/orders/${sale.id}/cancel`, 403, { key: roKey, body: { phone: "9000000904" } });
+  await expect("read-only key can't write → 403", "POST", `/orders/${sale.id}/cancel`, 403, { key: roKey, body: { phone: PH(4) } });
 
   /* customers, products, delivery */
   await expect("customer by phone (from orders)", "GET", "/customers?phone=9000000002", 200, {}, (r) => (r.body.data?.orders_count >= 2 && r.body.data.addresses.length ? true : "missing"));
@@ -141,49 +157,36 @@ async function main() {
   /* returns (after a minute's pause, so the 60-writes-a-minute limit isn't reached mid-test) */
   await sleep(61000);
   await expect("returns policy", "GET", "/returns/policy", 200, {}, (r) => (r.body.data.window_days === 7 && r.body.data.video_required === true ? true : "wrong"));
-  const dlv = await mk("9000000905", "cod_tagged", [{ sku: "TEST-CHAIR-01", price: 8999 }, { sku: "TEST-SALE-05", price: 3999, discount: 800 }], 3 * 24 * 60);
+  const dlv = await mk(PH(5), "cod_tagged", [{ sku: "TEST-CHAIR-01", price: 8999 }, { sku: "TEST-SALE-05", price: 3999, discount: 800 }], 3 * 24 * 60);
   for (const to of ["shipped", "delivered"]) await call("POST", `/sandbox/orders/${dlv.id}/advance`, { body: { to, days_ago: 1 } });
-  const el = await expect("eligibility per line", "GET", `/orders/${dlv.id}/returns/eligibility?phone=9000000905`, 200, {}, (r) => (r.body.data.eligible && r.body.data.lines[1].allowed_types.join() === "replacement" ? true : JSON.stringify(r.body.data.lines.map((l) => l.allowed_types))));
+  const el = await expect("eligibility per line", "GET", `/orders/${dlv.id}/returns/eligibility?phone=${PH(5)}`, 200, {}, (r) => (r.body.data.eligible && r.body.data.lines[1].allowed_types.join() === "replacement" ? true : JSON.stringify(r.body.data.lines.map((l) => l.allowed_types))));
   await expect("eligibility wrong phone → 403", "GET", `/orders/${dlv.id}/returns/eligibility?phone=9000000999`, 403);
   await expect("eligibility after 7 days → not eligible", "GET", "/orders/%23900105/returns/eligibility?phone=9000000003", 200, {}, (r) => (r.body.data.eligible === false && /7-day/.test(r.body.data.reason) ? true : r.body.data.reason));
   const [l1, l2] = el.body.data.lines;
-  await expect("return without video → 400 video_required", "POST", `/orders/${dlv.id}/returns`, 400, { body: { phone: "9000000905", type: "return", reason: "other", items: [{ line_id: l1.line_id, quantity: 1 }], media_ids: [up1.body.data.id] } }, (r) => (r.body.error.code === "video_required" ? true : r.body.error.code));
-  await expect("change-of-mind return on sale line → 409", "POST", `/orders/${dlv.id}/returns`, 409, { body: { phone: "9000000905", type: "return", reason: "other", items: [{ line_id: l2.line_id, quantity: 1 }], media_ids: [up2.body.data.id] } });
-  const rr = await expect("return request with video + photo", "POST", `/orders/${dlv.id}/returns`, 201, { body: { phone: "9000000905", type: "return", reason: "other", items: [{ line_id: l1.line_id, quantity: 1 }], note: "doesn't fit", media_ids: [up2.body.data.id, up1.body.data.id] }, headers: { "idempotency-key": `selftest-${runId}-rr1` } }, (r) => (r.body.data.status === "requested" && r.body.data.media.length === 2 && r.body.data.media[0].url ? true : "wrong"));
-  await expect("same upload can't be attached twice → 400", "POST", `/orders/${dlv.id}/returns`, 400, { body: { phone: "9000000905", type: "replacement", reason: "damaged_in_transit", items: [{ line_id: l2.line_id, quantity: 1 }], media_ids: [up2.body.data.id] } });
-  const rr2 = await expect("replacement for damaged sale line", "POST", `/orders/${dlv.id}/returns`, 201, { body: { phone: "9000000905", type: "replacement", reason: "damaged_in_transit", items: [{ line_id: l2.line_id, quantity: 1 }], media_ids: [up3.body.data.id] } });
-  await expect("quantity already requested → 409", "POST", `/orders/${dlv.id}/returns`, 409, { body: { phone: "9000000905", type: "return", reason: "other", items: [{ line_id: l1.line_id, quantity: 1 }], media_ids: [] } });
-  await expect("list returns by phone", "GET", "/returns?phone=9000000905", 200, {}, (r) => (r.body.data.length === 2 ? true : `got ${r.body.data.length}`));
+  await expect("return without video → 400 video_required", "POST", `/orders/${dlv.id}/returns`, 400, { body: { phone: PH(5), type: "return", reason: "other", items: [{ line_id: l1.line_id, quantity: 1 }], media_ids: [up1.body.data.id] } }, (r) => (r.body.error.code === "video_required" ? true : r.body.error.code));
+  await expect("change-of-mind return on sale line → 409", "POST", `/orders/${dlv.id}/returns`, 409, { body: { phone: PH(5), type: "return", reason: "other", items: [{ line_id: l2.line_id, quantity: 1 }], media_ids: [up2.body.data.id] } });
+  const rr = await expect("return request with video + photo", "POST", `/orders/${dlv.id}/returns`, 201, { body: { phone: PH(5), type: "return", reason: "other", items: [{ line_id: l1.line_id, quantity: 1 }], note: "doesn't fit", media_ids: [up2.body.data.id, up1.body.data.id] }, headers: { "idempotency-key": `selftest-${runId}-rr1` } }, (r) => (r.body.data.status === "requested" && r.body.data.media.length === 2 && r.body.data.media[0].url ? true : "wrong"));
+  await expect("same upload can't be attached twice → 400", "POST", `/orders/${dlv.id}/returns`, 400, { body: { phone: PH(5), type: "replacement", reason: "damaged_in_transit", items: [{ line_id: l2.line_id, quantity: 1 }], media_ids: [up2.body.data.id] } });
+  const rr2 = await expect("replacement for damaged sale line", "POST", `/orders/${dlv.id}/returns`, 201, { body: { phone: PH(5), type: "replacement", reason: "damaged_in_transit", items: [{ line_id: l2.line_id, quantity: 1 }], media_ids: [up3.body.data.id] } });
+  await expect("quantity already requested → 409", "POST", `/orders/${dlv.id}/returns`, 409, { body: { phone: PH(5), type: "return", reason: "other", items: [{ line_id: l1.line_id, quantity: 1 }], media_ids: [] } });
+  await expect("list returns by phone", "GET", `/returns?phone=${PH(5)}`, 200, {}, (r) => (r.body.data.length === 2 ? true : `got ${r.body.data.length}`));
   await expect("get return", "GET", `/returns/${rr.body.data.id}`, 200);
   const media = await fetch(rr.body.data.media[1].url.replace(PUBLIC, BASE));
   check("signed media link serves the file", media.status === 200 && media.headers.get("content-type") === "image/jpeg", `HTTP ${media.status}`);
   const bad = await fetch(rr.body.data.media[1].url.replace(PUBLIC, BASE).replace(/.$/, "x"));
   check("altered media link → 404", bad.status === 404, `HTTP ${bad.status}`);
-  await expect("update return note", "PATCH", `/returns/${rr.body.data.id}`, 200, { body: { phone: "9000000905", note: "too big for the room" } }, (r) => (r.body.data.note === "too big for the room" ? true : "not saved"));
-  await expect("cancel return (customer)", "POST", `/returns/${rr2.body.data.id}/cancel`, 200, { body: { phone: "9000000905" } }, (r) => (r.body.data.status === "cancelled" ? true : r.body.data.status));
+  await expect("update return note", "PATCH", `/returns/${rr.body.data.id}`, 200, { body: { phone: PH(5), note: "too big for the room" } }, (r) => (r.body.data.note === "too big for the room" ? true : "not saved"));
+  await expect("cancel return (customer)", "POST", `/returns/${rr2.body.data.id}/cancel`, 200, { body: { phone: PH(5) } }, (r) => (r.body.data.status === "cancelled" ? true : r.body.data.status));
   await expect("cancel return wrong phone → 403", "POST", `/returns/${rr.body.data.id}/cancel`, 403, { body: { phone: "9000000999" } });
 
   /* reviews */
   await expect("review before delivery → 409", "POST", "/orders/%23900102/reviews", 409, { body: { phone: "9000000001", delivery_rating: 5 } });
   const up4 = (await call("POST", "/uploads", { raw: jpg, headers: { "content-type": "image/jpeg" } })).body.data;
-  const rv = await expect("review with photo", "POST", `/orders/${dlv.id}/reviews`, 201, { body: { phone: "9000000905", delivery_rating: 4, product_rating: 5, text: "Lovely chair", media_ids: [up4.id] } }, (r) => (r.body.data.status === "pending" ? true : r.body.data.status));
-  await expect("second review on same order → 409", "POST", `/orders/${dlv.id}/reviews`, 409, { body: { phone: "9000000905", delivery_rating: 3 } });
+  const rv = await expect("review with photo", "POST", `/orders/${dlv.id}/reviews`, 201, { body: { phone: PH(5), delivery_rating: 4, product_rating: 5, text: "Lovely chair", media_ids: [up4.id] } }, (r) => (r.body.data.status === "pending" ? true : r.body.data.status));
+  await expect("second review on same order → 409", "POST", `/orders/${dlv.id}/reviews`, 409, { body: { phone: PH(5), delivery_rating: 3 } });
   await expect("rating out of range → 400", "POST", "/orders/%23900107/reviews", 400, { body: { phone: "9000000004", delivery_rating: 9 } });
   await expect("order's reviews", "GET", `/orders/${dlv.id}/reviews`, 200, {}, (r) => (r.body.data.length === 1 ? true : "wrong"));
   await expect("approved reviews (public) — none until staff approve", "GET", "/reviews?sku=TEST-CHAIR-01", 200, {}, (r) => (r.body.data.every((x) => !x.phone) ? true : "phone exposed"));
-
-  let hook = null;
-  /* webhooks first so staff actions produce events */
-  const echoUrl = `${PUBLIC}/sandbox/webhook-echo`;
-  await expect("webhook: http URL refused → 400", "POST", "/webhooks", 400, { body: { url: "http://example.com/hook", events: ["*"] } });
-  await expect("webhook: private address refused → 400", "POST", "/webhooks", 400, { body: { url: "https://127.0.0.1/hook", events: ["*"] } });
-  const wh = await call("POST", "/webhooks", { body: { url: echoUrl, events: ["*"] } });
-  check("register webhook (secret shown once)", wh.status === 201 && /^whsec_/.test(wh.body.data?.secret || ""), `HTTP ${wh.status}${wh.body.error ? ` ${wh.body.error.message}` : ""}`);
-  if (wh.status === 201) {
-    hook = wh.body.data;
-    await expect("list webhooks hides the secret", "GET", "/webhooks", 200, {}, (r) => (r.body.data.some((h) => h.id === hook.id && !h.secret) ? true : "secret shown"));
-    await expect("webhook test ping delivered", "POST", `/webhooks/${hook.id}/test`, 200, {}, (r) => (r.body.data.state === "ok" ? true : `${r.body.data.state} ${r.body.data.error || r.body.data.http_status}`));
-  }
 
   /* staff side: approve the return and the review (as the test admin) */
   const User = require("../src/models/User");
@@ -212,11 +215,16 @@ async function main() {
 
   /* order webhooks end to end */
   if (hook) {
-    const w = await mk("9000000906", "cod_tagged", [{ sku: "TEST-SHELF-03", price: 1999 }], 1);
+    const w = await mk(PH(6), "cod_tagged", [{ sku: "TEST-SHELF-03", price: 1999 }], 1);
     for (const to of ["ready_to_ship", "shipped", "out_for_delivery", "delivered", "cod_paid"]) await call("POST", `/sandbox/orders/${w.id}/advance`, { body: { to } });
     await expect("COD paid on delivery (COD tag) still COD", "GET", `/orders/${w.id}/payment`, 200, {}, (r) => (r.body.data.mode === "cod" ? true : r.body.data.mode));
-    await sleep(4000);
-    const echo = (await call("GET", "/sandbox/webhook-echo")).body.data || [];
+    let echo = [];
+    for (let i = 0; i < 12; i++) {
+      await sleep(5000);
+      echo = (await call("GET", "/sandbox/webhook-echo")).body.data || [];
+      const evs = echo.filter((e) => e.body.includes(w.id)).map((e) => e.headers.event);
+      if (["order.created", "order.shipped", "order.out_for_delivery", "order.delivered"].every((x) => evs.includes(x))) break;
+    }
     const mine = echo.filter((e) => e.body.includes(w.id));
     const got = mine.map((e) => e.headers.event);
     for (const ev of ["order.created", "order.shipped", "order.out_for_delivery", "order.delivered"]) check(`webhook ${ev} received`, got.includes(ev), got.join(", "));
@@ -226,7 +234,7 @@ async function main() {
       const want = crypto.createHmac("sha256", hook.secret).update(`${t}.${one.body}`).digest("hex");
       check("webhook signature verifies (HMAC-SHA256 over t.body)", want === v1 && Math.abs(Date.now() / 1000 - Number(t)) < 300);
       const d = JSON.parse(one.body).data;
-      check("webhook carries Shopify id + name + phone + status + time", d.shopify_order_id && d.shopify_order_name && d.phone === "+919000000906" && d.status && d.status_at, JSON.stringify({ id: d.shopify_order_id, name: d.shopify_order_name, phone: d.phone, status: d.status }));
+      check("webhook carries Shopify id + name + phone + status + time", d.shopify_order_id && d.shopify_order_name && d.phone === `+91${PH(6)}` && d.status && d.status_at, JSON.stringify({ id: d.shopify_order_id, name: d.shopify_order_name, phone: d.phone, status: d.status }));
     }
     const ret = echo.filter((e) => e.body.includes(rr.body.data.id)).map((e) => e.headers.event);
     for (const ev of ["return.requested", "return.approved", "return.pickup_booked", "return.picked_up", "return.closed"]) check(`webhook ${ev} received`, ret.includes(ev), ret.join(", "));
