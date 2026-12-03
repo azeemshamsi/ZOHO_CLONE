@@ -907,6 +907,36 @@ const MIGRATIONS = [
       }
     },
   },
+  {
+    // COD orders (tagged "CASHFREE - COD" etc., paid only by the "manual" method) that were marked paid once the
+    // courier's cash came in were saved as prepaid by an older sync (and the earlier fix skipped them: it needed
+    // $regex, and they already showed as paid). Payment mode only — invoices and payments already recorded stay.
+    id: "2026-12-03-cod-orders-marked-paid",
+    run: async () => {
+      const ShopifyOrder = require("../models/ShopifyOrder");
+      const rx = /\bcod\b|cash on delivery|cash_on_delivery|cash-on-delivery/i;
+      const list = await ShopifyOrder.find({ paymentMode: "prepaid" }, { organization: 1, name: 1, tags: 1, gateways: 1, total: 1, invoice: 1, shipment: 1, extraShipments: 1 }).lean();
+      const hit = list.filter((o) => {
+        const g = o.gateways || [];
+        const codTag = (o.tags || []).some((t) => rx.test(t)) || g.some((x) => rx.test(x));
+        return codTag && g.length && g.every((x) => /^manual$/i.test(x) || rx.test(x));
+      });
+      const byOrg = new Map();
+      for (const o of hit) {
+        await ShopifyOrder.updateOne({ _id: o._id }, { $set: { paymentMode: "cod", codAmount: o.total || 0, prepaidAmount: 0 } });
+        const k = String(o.organization);
+        const ids = byOrg.get(k) || byOrg.set(k, []).get(k);
+        if (o.shipment?.awb) ids.push(`${o._id}|shipment`);
+        (o.extraShipments || []).forEach((x, i) => x.awb && ids.push(`${o._id}|extraShipments.${i}`));
+      }
+      console.log(`[cc-diag] COD orders saved as prepaid, now COD: ${hit.length} (of ${list.length} prepaid); with an invoice: ${hit.filter((o) => o.invoice).length}; e.g. ${hit.slice(0, 8).map((o) => o.name).join(" ")}`);
+      const CC = require("./shopify/courierCharges");
+      for (const [org, ids] of byOrg) {
+        const r = await CC.estimateCharges(org, ids, { recalc: true });
+        console.log(`[cc-diag] courier estimates redone for those: ${r.set}`);
+      }
+    },
+  },
 ];
 
 async function runMigrations() {
