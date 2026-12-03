@@ -124,7 +124,9 @@ function Requests() {
               {list.map((r) => (
                 <tr key={r._id}>
                   <td>
-                    <strong>{r.number}</strong>
+                    <button className="link-btn" style={{ fontWeight: 600 }} onClick={() => show(r._id)}>
+                      {r.number}
+                    </button>
                     <div className="muted small">{when(r.createdAt)}</div>
                   </td>
                   <td>
@@ -413,6 +415,7 @@ function Keys() {
   const [readOnly, setReadOnly] = useState(false);
   const [shown, setShown] = useState(null); // the new key, once
   const [revoke, setRevoke] = useState(null);
+  const [showOff, setShowOff] = useState(false);
   const load = () => api.get("/app-requests/keys").then((r) => setD(r.data)).catch((e) => toast(errMsg(e), "error"));
   useEffect(() => {
     load();
@@ -462,7 +465,7 @@ function Keys() {
           </tr>
         </thead>
         <tbody>
-          {d.keys.map((k) => (
+          {d.keys.filter((k) => showOff || k.active).map((k) => (
             <tr key={k._id} style={{ opacity: k.active ? 1 : 0.5 }}>
               <td>
                 {k.name}
@@ -493,6 +496,12 @@ function Keys() {
           ))}
         </tbody>
       </table>
+      {!d.keys.some((k) => k.active) && !showOff && <p className="muted">No key is switched on.</p>}
+      {d.keys.some((k) => !k.active) && (
+        <button className="link-btn small" onClick={() => setShowOff(!showOff)}>
+          {showOff ? "Hide switched-off keys" : `Show ${d.keys.filter((k) => !k.active).length} switched-off keys`}
+        </button>
+      )}
       <Modal open={!!shown} title="Copy this key now" onClose={() => setShown(null)} footer={<button className="btn btn-primary" onClick={() => setShown(null)}>I've copied it</button>}>
         {shown && (
           <>
@@ -513,6 +522,7 @@ function Keys() {
 
 function Webhooks() {
   const [d, setD] = useState(null);
+  const [showOff, setShowOff] = useState(false);
   const load = () => api.get("/app-requests/webhooks").then((r) => setD(r.data)).catch((e) => toast(errMsg(e), "error"));
   useEffect(() => {
     load();
@@ -527,8 +537,8 @@ function Webhooks() {
       <p className="muted small" style={{ marginTop: 0 }}>
         The app registers its webhook URLs through the API. Each event is signed (HMAC-SHA256) and retried for 24 hours if the app doesn't answer.
       </p>
-      {!d.hooks.length ? (
-        <p className="muted">No webhooks registered.</p>
+      {!d.hooks.filter((h) => showOff || h.active).length ? (
+        <p className="muted">{d.hooks.length ? "No webhook is switched on." : "No webhooks registered."}</p>
       ) : (
         <table className="table">
           <thead>
@@ -541,7 +551,7 @@ function Webhooks() {
             </tr>
           </thead>
           <tbody>
-            {d.hooks.map((h) => (
+            {d.hooks.filter((h) => showOff || h.active).map((h) => (
               <tr key={h._id}>
                 <td className="small" style={{ wordBreak: "break-all" }}>
                   {h.url}
@@ -561,6 +571,11 @@ function Webhooks() {
             ))}
           </tbody>
         </table>
+      )}
+      {d.hooks.some((h) => !h.active) && (
+        <button className="link-btn small" onClick={() => setShowOff(!showOff)}>
+          {showOff ? "Hide switched-off webhooks" : `Show ${d.hooks.filter((h) => !h.active).length} switched-off webhooks`}
+        </button>
       )}
       <h4 className="section-title">Recent deliveries</h4>
       <table className="table compact">

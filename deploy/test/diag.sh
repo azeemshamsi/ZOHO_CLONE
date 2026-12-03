@@ -46,6 +46,12 @@ for name in ordexago.com www.ordexago.com test.ordexago.com; do
     echo "$line"
   done
 done
+echo "-- record inventory via 8.8.8.8 (to copy if the DNS moves)"
+for q in "ordexago.com A" "ordexago.com MX" "ordexago.com TXT" "www.ordexago.com CNAME" "www.ordexago.com A" "test.ordexago.com A" "_dmarc.ordexago.com TXT" "titan1._domainkey.ordexago.com TXT" "titan._domainkey.ordexago.com TXT" "mail._domainkey.ordexago.com TXT" "brevo1._domainkey.ordexago.com CNAME" "brevo2._domainkey.ordexago.com CNAME" "brevo1._domainkey.ordexago.com TXT" "default._domainkey.ordexago.com TXT" "google._domainkey.ordexago.com TXT" "autodiscover.ordexago.com CNAME" "mail.ordexago.com CNAME" "mail.ordexago.com A" "webmail.ordexago.com CNAME" "ftp.ordexago.com A" "api.ordexago.com A"; do
+  set -- $q
+  ans=$(dig +short +time=4 @8.8.8.8 $1 $2 | sed 's/\(.\{60\}\).*/\1…/' | tr '\n' ' ')
+  [ -n "$ans" ] && echo "  $1 $2 → $(echo "$ans" | sed -E 's/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/(ip)/g')"
+done
 echo "-- certificates (renewal checks CAA):"
 sudo certbot certificates 2>/dev/null | grep -E "Certificate Name|Domains|Expiry" || true
 sudo grep -h "CAA\|caa" /var/log/letsencrypt/letsencrypt.log* 2>/dev/null | tail -5 || true

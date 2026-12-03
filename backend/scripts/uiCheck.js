@@ -242,11 +242,13 @@ async function main() {
   check("the key works", okNew.status === 200, `HTTP ${okNew.status}`);
   await page.getByRole("button", { name: "I've copied it" }).click();
   await page.waitForTimeout(400);
+  check("switched-off keys hidden until asked", !(await page.locator("tr", { hasText: "Self-test read-only" }).count()));
   const krow = page.locator("tr", { hasText: `UI check key ${run}` });
   check("key listed by its first characters only", (await krow.innerText()).includes(shown.slice(0, 15)) && !(await krow.innerText()).includes(shown.slice(15)));
   await krow.getByRole("button", { name: "Switch off" }).click();
   await page.locator(".modal").getByRole("button", { name: "Switch off", exact: true }).click();
   await page.waitForTimeout(800);
+  check("switched-off key leaves the list", !(await krow.count()));
   const offNew = await fetch(`${API}/me`, { headers: { authorization: `Bearer ${shown}` } });
   check("switched off → refused at once", offNew.status === 401, `HTTP ${offNew.status}`);
   await shot("keys-after");
@@ -271,8 +273,11 @@ async function main() {
     const over = await mp.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     check("phone width: page doesn't scroll sideways", over <= 2, `${over}px wider`);
     await shot("phone-requests", mp);
-    await mp.locator("tr", { hasText: r1.number }).getByRole("button", { name: "Open" }).click();
+    await mp.locator("tr", { hasText: r1.number }).getByRole("button", { name: r1.number }).click({ timeout: 8000 });
     await mp.waitForTimeout(1000);
+    check("phone: request opens from its number", await mp.getByText("UI check: leg broken").isVisible());
+    const wide = await mp.evaluate(() => { const m = document.querySelector(".modal"); return m ? m.scrollWidth - m.clientWidth : -1; });
+    check("phone: request dialog fits the screen", wide >= 0 && wide <= 2, `${wide}px`);
     await shot("phone-request-open", mp);
 
   } catch (e) {
