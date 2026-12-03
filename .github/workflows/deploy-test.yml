@@ -1,0 +1,32 @@
+name: Deploy TEST copy (test.ordexago.com)
+
+# Pushes to the `test` branch update the separate test copy on the Oracle server (/opt/ordexago-test, its own
+# database, own secrets, sandbox on). Never touches the live app in /opt/ordexago.
+on:
+  push:
+    branches: [test]
+  workflow_dispatch:
+
+jobs:
+  deploy-test:
+    runs-on: ubuntu-latest
+    env:
+      HOST: ${{ secrets.ORACLE_HOST }}
+    steps:
+      - name: Skip when the Oracle server isn't set up
+        if: env.HOST == ''
+        run: echo "ORACLE_HOST secret not set — skipping."
+      - name: Update the test copy
+        if: env.HOST != ''
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.ORACLE_HOST }}
+          username: ${{ secrets.ORACLE_USER }}
+          key: ${{ secrets.ORACLE_SSH_KEY }}
+          command_timeout: 30m
+          script: |
+            set -e
+            T=/opt/ordexago-test
+            if [ ! -d "$T/.git" ]; then sudo mkdir -p "$T" && sudo chown "$USER":"$USER" "$T" && git clone -q -b test git@github.com:azeemshamsi/ZOHO_CLONE.git "$T"; fi
+            cd "$T" && git fetch -q origin test && git reset -q --hard origin/test
+            bash "$T/deploy/test/update-test.sh"
