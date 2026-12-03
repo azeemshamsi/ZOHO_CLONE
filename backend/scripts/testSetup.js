@@ -41,7 +41,9 @@ async function main() {
 
   const email = String(process.env.TEST_ADMIN_EMAIL || "").trim().toLowerCase();
   const pw = String(process.env.TEST_ADMIN_PASSWORD || "");
-  if (email && pw) {
+  if (email && pw) await admin(email, pw).catch((e) => console.log(`testSetup: test admin NOT set — ${e.message}. Change the TEST_ADMIN_PASSWORD secret in GitHub and deploy again.`));
+  else console.log("testSetup: TEST_ADMIN_EMAIL / TEST_ADMIN_PASSWORD not set — no admin login yet");
+  async function admin(email, pw) {
     let u = await User.findOne({ email });
     const P = require("../src/utils/password");
     if (!u) {
@@ -56,7 +58,7 @@ async function main() {
       console.log("testSetup: test admin password updated");
     }
     if (!(await Membership.exists({ user: u._id, organization: org._id }))) await Membership.create({ user: u._id, organization: org._id, role: "admin", status: "active" });
-  } else console.log("testSetup: TEST_ADMIN_EMAIL / TEST_ADMIN_PASSWORD not set — no admin login yet");
+  }
 
   if (!(await ShopifyStore.exists({ organization: org._id }))) await ShopifyStore.create({ organization: org._id, shop: "sandbox-woodentwist.myshopify.com", shopName: "Wooden Twist (TEST)", connected: false, autoSync: false });
   await R.policyOf(org._id);
