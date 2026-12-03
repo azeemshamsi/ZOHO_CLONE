@@ -1960,6 +1960,9 @@ function RateCard({ rc, onChange, flat, name = "", onLists, pending }) {
               <input {...num("gst_pct")} />
             </Field>
           </div>
+          <label className="small" style={{ display: "block", marginBottom: 8 }}>
+            <input type="checkbox" checked={!!x.fuel_on_cod} onChange={(e) => setX("fuel_on_cod", e.target.checked)} /> Fuel surcharge is also charged on the COD charge (as on DTDC bills)
+          </label>
           {!flat && (
             <>
               <div className="row-2">

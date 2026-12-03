@@ -63,7 +63,7 @@ function computeRateCard(rc, ctx) {
   const cw = ctx.cw;
   const x = rc.extras || {};
   const freight = slabFreight(cw, zoneRate, rc.rate_type || "slab");
-  const fuel = (freight * num(x.fuel_surcharge_pct)) / 100;
+  let fuel = (freight * num(x.fuel_surcharge_pct)) / 100;
   const docket = num(x.docket_charge);
 
   // ECC: destination district in the courier's list (or the pincode in its ECC list)
@@ -107,6 +107,8 @@ function computeRateCard(rc, ctx) {
   const custom1 = custom(x.custom1_type || "fixed", x.custom1_value);
   const custom2 = custom(x.custom2_type || "fixed", x.custom2_value);
   const cod = ctx.isCod ? Math.max(num(x.cod_flat), (value * num(x.cod_pct)) / 100) : 0;
+  // Some couriers (DTDC franchises) put the fuel surcharge on freight + COD charge.
+  if (x.fuel_on_cod && cod > 0) fuel += (cod * num(x.fuel_surcharge_pct)) / 100;
 
   const taxable = freight + fuel + docket + ecc + owsp + ras + idc + efss + fov + custom1 + custom2 + cod;
   const gst = (taxable * (x.gst_pct === undefined || x.gst_pct === "" || x.gst_pct === null ? 18 : num(x.gst_pct))) / 100;

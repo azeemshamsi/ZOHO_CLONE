@@ -308,8 +308,14 @@ async function importBill(org, user, { buffer, fileName, billNo, billDate }) {
     items = fromPdfLines(lines, known);
     // Also read the bill's AWB table on its own ("1  7D138941310  01-10-2026 … 783.47"), so AWBs that aren't in
     // OrdexaGo are listed as not found instead of the whole bill failing.
-    const seen = new Set(items.map((i) => i.awb));
-    for (const it of fromPdfTable(lines)) if (!seen.has(it.awb)) (seen.add(it.awb), items.push(it));
+    const seen = new Map(items.map((i) => [i.awb, i]));
+    for (const it of fromPdfTable(lines)) {
+      const had = seen.get(it.awb);
+      // The table also gives the weight the courier charged ("… D71  33.840  0.00  478.97").
+      if (had) {
+        if (had.weight == null && it.weight) had.weight = it.weight;
+      } else (seen.set(it.awb, it), items.push(it));
+    }
     if (!items.length) throw new Error("No AWB-wise lines found in this PDF — if it's a scan, ask the courier for the bill's Excel / CSV annexure");
     // Lines are often freight only; fuel surcharge and GST come on the summary. Spread them proportionally so each
     // AWB also has the amount actually paid (gross).
@@ -385,7 +391,7 @@ async function importBill(org, user, { buffer, fileName, billNo, billDate }) {
   const ids = [];
   for (const { o, paths } of touched.values()) for (const p of paths) ids.push(`${o._id}|${p}`);
   try {
-    const est = await estimateCharges(org, ids);
+    const est = await estimateCharges(org, ids, { recalc: true }); // estimates redone with the billed weight
     res.estimated = est.set;
     res.noRateCard = est.noRateCard;
   } catch (e) {
@@ -532,6 +538,7 @@ async function estimateCharges(org, ids, { recalc = false } = {}) {
       out.noRateCard.add(sh.courierName || sh.carrier || "?");
       continue;
     }
+    const billLine = (sh.bill?.lines || []).filter((l) => !l.dup && l.kind !== "rto").pop();
     const billW = (sh.bill?.lines || []).map((l) => l.weight).filter((w) => w > 0).pop();
     // Dead weight: typed in here, else the courier's bill, else the booking, else the products.
     const manualW = sh.weightSource === "manual" && sh.weight > 0 ? sh.weight : 0;
@@ -570,14 +577,29 @@ async function estimateCharges(org, ids, { recalc = false } = {}) {
       const loc = await locatePincode(to);
       const ecc = await CourierPincode.findOne({ account: acc._id, kind: "ecc", pincode: to }).lean();
       const eccConfigured = !!(await CourierPincode.exists({ account: acc._id, kind: "ecc" }));
-      const r = computeRateCard(rc, { zone, cw, orderValue: o.total || 0, isCod: o.paymentMode === "cod", destState: loc.state, destDistrict: loc.district, eccListed: !!ecc, eccListConfigured: eccConfigured });
+      const ctx = { zone, cw, destState: loc.state, destDistrict: loc.district, eccListed: !!ecc, eccListConfigured: eccConfigured };
+      // COD charge on the amount collected on delivery (all of it for COD, the rest for part-paid orders).
+      const codValue = sh.codAmount > 0 ? sh.codAmount : o.paymentMode === "partial" ? o.codAmount || 0 : o.total || 0;
+      let r = computeRateCard(rc, { ...ctx, orderValue: o.paymentMode === "prepaid" ? o.total || 0 : codValue, isCod: o.paymentMode === "cod" || o.paymentMode === "partial" });
+      let codNote = "";
+      // Prepaid now, but shipped as COD (e.g. a manual order marked paid once the courier's cash came in): the
+      // courier's bill then carries the COD charge. Counted as COD when the bill equals the COD figure.
+      if (o.paymentMode === "prepaid" && billLine && (num(rc.extras?.cod_pct) > 0 || num(rc.extras?.cod_flat) > 0)) {
+        const alt = computeRateCard(rc, { ...ctx, orderValue: o.total || 0, isCod: true });
+        const billed = billLine.gross ?? null;
+        if (alt.total > 0 && billed != null && Math.abs(alt.total - billed) <= 1 && Math.abs(r.total - billed) > 1) {
+          r = alt;
+          codNote = "shipped as COD";
+        }
+      }
       if (!(r.total > 0)) {
         out.failed++;
         continue;
       }
       sh.charge = round2(r.total);
       sh.chargeSource = "rate card (estimated)";
-      sh.chargeBasis = { weight, cw, volumetric: cwt.volumetric || 0, dims: dimsFrom ? `${dims.length}×${dims.breadth}×${dims.height}` : "", dimsFrom, zone, from, account: acc.name };
+      const usedDims = dimsFrom;
+      sh.chargeBasis = { weight, cw, volumetric: usedDims ? cwt.volumetric || 0 : 0, dims: usedDims ? `${dims.length}×${dims.breadth}×${dims.height}` : "", dimsFrom: usedDims ? dimsFrom : "", zone, from, account: acc.name, ...(r.breakdown?.cod_charge ? { cod: r.breakdown.cod_charge } : {}), ...(codNote ? { codNote } : {}) };
       o.markModified(path === "shipment" ? "shipment" : "extraShipments");
       await o.save();
       out.set++;

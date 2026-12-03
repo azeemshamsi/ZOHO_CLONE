@@ -530,7 +530,8 @@ export function CourierCharges() {
                             title={`${r.chargeBasis.account || ""}: dead weight ${r.chargeBasis.weight} kg from the ${r.chargeBasis.from}${r.chargeBasis.dims ? `; volumetric ${r.chargeBasis.volumetric} kg from ${r.chargeBasis.dims} cm (${r.chargeBasis.dimsFrom})` : "; no box size, so dead weight only"}; charged on the higher`}
                           >
                             {r.chargeBasis.cw ?? r.chargeBasis.weight} kg
-                            {r.chargeBasis.volumetric > r.chargeBasis.weight ? " (volumetric)" : ` (${r.chargeBasis.from})`} · zone {r.chargeBasis.zone}
+                            {r.chargeBasis.volumetric > r.chargeBasis.weight ? " (volumetric)" : r.chargeBasis.from === "bill" ? " (courier's bill)" : ` (${r.chargeBasis.from})`} · zone {r.chargeBasis.zone}
+                            {r.chargeBasis.cod > 0 && ` · COD ₹${r.chargeBasis.cod}${r.chargeBasis.codNote ? ` (${r.chargeBasis.codNote})` : ""}`}
                           </div>
                         )}
                       </>
