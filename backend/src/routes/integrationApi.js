@@ -434,6 +434,13 @@ router.get(
         reasons: p.returns.reasons,
         restricted_reasons: R.RESTRICTED_REASONS,
         ...R.mediaRules(p.returns),
+        // R1: each reason's own settings (window, types, refund methods, fees) and the product rules' messages
+        reason_policies: require("../utils/returns/engine")
+          .activeReasons(p)
+          .map((x) => ({ code: x.code, label: x.label, help_text: x.helpText, window_days: x.windowDays ?? p.returns.windowDays, types: x.types, refund_methods: x.refundMethods, refund_shipping: x.refundShipping, restocking_fee: x.fee.kind === "none" ? null : { kind: x.fee.kind, value: x.fee.value, tiers: x.fee.tiers || [] }, store_credit_bonus_pct: x.storeCreditBonusPct })),
+        product_rules: require("../utils/returns/engine")
+          .rulesOf(p)
+          .map((x) => ({ name: x.name, applies_to: x.match?.kind, action: x.action, message: x.message || "" })),
         refund_default: p.returns.refundDefault,
         bank_refund_deduction_pct: p.returns.bankDeductionPct,
         uploads: { image_max_mb: p.uploads.imageMaxMb, video_max_mb: p.uploads.videoMaxMb, max_files: p.uploads.maxFilesPerRequest, types: ["image/jpeg", "image/png", "image/webp", "image/heic", ...(p.returns.videoAllowed ? ["video/mp4", "video/quicktime"] : [])] },
@@ -478,39 +485,17 @@ router.post(
     const o = await findOrder(req.org, req.params.ref);
     samePhone(o, d.phone);
     const policy = await R.policyOf(req.org);
-    const el = await R.eligibility(o.toObject(), policy);
-    if (!el.eligible) throw new ApiError(409, "not_eligible", el.reason || "Nothing on this order can be requested");
-    if (!policy.returns.reasons.some((r) => r.code === d.reason)) throw new ApiError(400, "invalid_reason", `Reason must be one of: ${policy.returns.reasons.map((r) => r.code).join(", ")}`);
-    if (d.type === "exchange" && !d.exchange_for) throw new ApiError(400, "exchange_for_required", "Say what they want instead (size / colour / product)");
-    const items = [];
-    for (const it of d.items) {
-      const l = el.lines.find((x) => x.line_id === it.line_id);
-      if (!l) throw new ApiError(400, "invalid_line", `Line ${it.line_id} isn't on this order`);
-      if (it.quantity > l.available_quantity) throw new ApiError(409, "quantity_too_high", `${l.sku}: up to ${l.available_quantity} can be requested`);
-      if (!l.allowed_types.includes(d.type)) throw new ApiError(409, "type_not_allowed", `${l.sku}: ${l.note || "not allowed"} (allowed: ${l.allowed_types.join(", ") || "none"})`);
-      if (!l.allowed_reasons.includes(d.reason)) throw new ApiError(409, "reason_not_allowed", `${l.sku}: allowed reasons ${l.allowed_reasons.join(", ")}`);
-      const ol = o.lines.find((x) => x.lineId === it.line_id);
-      items.push({ lineId: it.line_id, sku: l.sku, title: l.title, quantity: it.quantity, unitPrice: ol?.quantity ? Math.round((ol.total / ol.quantity) * 100) / 100 : 0 });
-    }
+    const RS = require("../utils/returns/service");
+    const asApi = (e) => (e.code && e.status ? new ApiError(e.status, e.code, e.message) : e);
+    // Rules first (eligibility, reason, window, type, quantity), then the photos.
+    const v = await RS.validate(o.toObject(), policy, { type: d.type, reason: d.reason, items: d.items, exchangeFor: d.exchange_for }).catch((e) => {
+      throw asApi(e);
+    });
     const mr = R.mediaRules(policy.returns);
     const media = await mediaList(req.org, d.media_ids, policy, { requireVideo: mr.video_required, minPhotos: mr.min_photos });
     if (!policy.returns.photosAllowed && media.some((m) => m.kind === "image")) throw new ApiError(400, "photos_not_allowed", "Photos aren't accepted — send a video");
-    const r = await AppReturn.create({
-      organization: req.org,
-      number: await nextNumber(req.org),
-      order: o._id,
-      orderName: o.name,
-      shopifyId: o.shopifyId,
-      phoneNorm: o.phoneNorm,
-      type: d.type,
-      reason: d.reason,
-      items,
-      note: d.note,
-      exchangeFor: d.exchange_for,
-      media,
-      status: "requested",
-      history: [{ status: "requested", at: new Date(), by: `app (${req.appKey.prefix})`, note: "" }],
-      createdByKey: req.appKey._id,
+    const r = await RS.create({ org: req.org, order: o.toObject(), policy, source: "app", by: `app (${req.appKey.prefix})`, type: d.type, reason: d.reason, items: d.items, note: d.note, exchangeFor: d.exchange_for, media, createdByKey: req.appKey._id }).catch((e) => {
+      throw asApi(e);
     });
     await M.markAttached(media.map((m) => m.id));
     await E.returnEvent(r, "return.requested");
@@ -522,11 +507,12 @@ router.post(
 router.get(
   "/returns",
   ah(async (req, res) => {
-    const q = check(Joi.object({ phone: phoneJ, order: Joi.string().trim().max(60), status: Joi.string().valid("requested", "approved", "rejected", "pickup_booked", "picked_up", "closed", "cancelled"), limit: Joi.number().integer().min(1).max(100).default(25) }), req.query);
+    const q = check(Joi.object({ phone: phoneJ, order: Joi.string().trim().max(60), status: Joi.string().valid("requested", "approved", "rejected", "pickup_booked", "picked_up", "closed", "cancelled"), stage: Joi.string().valid(...Object.keys(require("../utils/returns/engine").STAGES)), limit: Joi.number().integer().min(1).max(100).default(25) }), req.query);
     const f = { organization: req.org };
     if (q.phone) f.phoneNorm = normPhone(q.phone) || "-";
     if (q.order) f.order = (await findOrder(req.org, q.order))._id;
     if (q.status) f.status = q.status;
+    if (q.stage) f.stage = q.stage;
     if (!q.phone && !q.order) throw new ApiError(400, "filter_required", "Filter by phone or order");
     const list = await AppReturn.find(f).sort({ createdAt: -1 }).limit(q.limit).lean();
     res.json({ data: list.map((r) => S.returnOut(r, signLink)) });
@@ -568,11 +554,8 @@ router.post(
     const d = check(Joi.object({ phone: phoneJ.required(), reason: Joi.string().trim().allow("").max(300).default("") }), req.body);
     const r = await findReturn(req.org, req.params.id);
     if (normPhone(d.phone) !== r.phoneNorm) throw new ApiError(403, "phone_mismatch", "This phone number doesn't match the request");
-    if (!["requested", "approved"].includes(r.status)) throw new ApiError(409, "not_cancellable", `The request is ${r.status} — it can't be cancelled now`);
-    r.status = "cancelled";
-    r.history.push({ status: "cancelled", at: new Date(), by: `app (${req.appKey.prefix})`, note: d.reason });
-    await r.save();
-    await E.returnEvent(r, "return.cancelled");
+    if (!["requested", "approved"].includes(r.status) || !["requested", "accepted"].includes(require("../utils/returns/engine").stageOf(r))) throw new ApiError(409, "not_cancellable", `The request is ${r.status} — it can't be cancelled now`);
+    await require("../utils/returns/service").move(r, "cancelled", { by: `app (${req.appKey.prefix})`, note: d.reason });
     res.locals.changed = { return: r.number, cancelled: true };
     res.json({ data: S.returnOut(r.toObject(), signLink) });
   })

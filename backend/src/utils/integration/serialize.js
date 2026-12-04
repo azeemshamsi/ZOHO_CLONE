@@ -122,11 +122,16 @@ function returnOut(r, signLink) {
     exchange_for: r.exchangeFor || "",
     media: (r.media || []).map((m) => mediaOut(m, signLink)),
     status: r.status,
+    // R1 additions
+    stage: require("../returns/engine").stageOf(r),
+    stage_label: require("../returns/engine").STAGES[require("../returns/engine").stageOf(r)]?.label || "",
+    source: r.source || "app",
+    money: r.money?.itemsValue != null ? { items_value: r.money.itemsValue, shipping: r.money.shipping || 0, restocking_fee: r.money.fee || 0, charges: r.money.charges || 0, store_credit_bonus: r.money.bonus || 0, bank_deduction: r.money.bankDeduction || 0, refund_amount: r.money.refund || 0, method: r.money.method || null } : null,
     decision: r.decision?.at
       ? { at: iso(r.decision.at), note: r.decision.note || "", refund_method: r.decision.refundMethod || null, refund_amount: r.decision.refundAmount ?? null, deduction_pct: r.decision.deductionPct ?? null, refund_issued: !!r.decision.refundIssued }
       : null,
     pickup: r.pickup?.awb ? { courier: r.pickup.courier || "", awb: r.pickup.awb, tracking_url: r.pickup.trackingUrl || null } : null,
-    history: (r.history || []).map((h) => ({ status: h.status, at: iso(h.at), note: h.note || "" })),
+    history: (r.history || []).map((h) => ({ status: h.status, ...(h.stage ? { stage: h.stage } : {}), at: iso(h.at), note: h.note || "" })),
     created_at: iso(r.createdAt),
     updated_at: iso(r.updatedAt),
   };

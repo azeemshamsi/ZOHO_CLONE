@@ -39,7 +39,9 @@ router.get(
     res.send({ ...r, orderInfo: o });
   })
 );
-const NEXT = { approve: ["requested"], reject: ["requested"], pickup_booked: ["approved"], picked_up: ["approved", "pickup_booked"], closed: ["approved", "pickup_booked", "picked_up"] };
+// Staff actions → stages (R1). "closed" = parcel received / replacement sent: received, then (until QC screens
+// arrive with R4) straight to completed.
+const ACTION_STAGE = { approve: "accepted", reject: "rejected", pickup_booked: "pickup_scheduled", picked_up: "picked_up", closed: "received" };
 router.post(
   "/returns/:id/:action(approve|reject|pickup_booked|picked_up|closed)",
   ah(async (req, res) => {
@@ -48,34 +50,46 @@ router.post(
         note: Joi.string().allow("").max(1000).default(""),
         refundMethod: Joi.string().valid("store_credit", "bank", "none", "").default(""),
         refundAmount: Joi.number().min(0).max(10000000).allow(null),
+        charges: Joi.number().min(0).max(10000000).default(0), // other charges taken off the refund
         courier: Joi.string().allow("").max(80),
         awb: Joi.string().allow("").max(60),
         trackingUrl: Joi.string().uri().allow("").max(500),
       }),
       req.body
     );
+    const RS = require("../utils/returns/service");
+    const EN = require("../utils/returns/engine");
     const r = await AppReturn.findOne({ _id: oid(req.params.id), organization: storeOrg(req) });
     if (!r) throw new HttpError(404, "Request not found");
     const action = req.params.action;
-    if (!NEXT[action].includes(r.status)) throw new HttpError(409, `The request is ${r.status.replace(/_/g, " ")}`);
     if (action === "reject" && !d.note.trim()) throw new HttpError(400, "Say why it is rejected — the customer sees this");
     const policy = await R.policyOf(storeOrg(req));
-    if (action === "approve" || action === "closed") {
-      if (d.refundMethod) {
-        r.decision.refundMethod = d.refundMethod;
-        const gross = r.items.reduce((a, i) => a + (i.unitPrice || 0) * i.quantity, 0);
-        r.decision.deductionPct = d.refundMethod === "bank" ? policy.returns.bankDeductionPct : 0;
-        r.decision.refundAmount = d.refundAmount ?? (d.refundMethod === "none" ? 0 : Math.round(gross * (1 - (r.decision.deductionPct || 0) / 100) * 100) / 100);
-      }
+    const set = {};
+    if ((action === "approve" || action === "closed") && d.refundMethod) {
+      const order = await require("../models/ShopifyOrder").findById(r.order).lean();
+      const rp = EN.reasonPolicy(policy, r.reason);
+      if (rp && d.refundMethod !== "none" && !rp.refundMethods.includes(d.refundMethod) && !d.note.trim()) throw new HttpError(400, `"${rp.label}" refunds by ${rp.refundMethods.join(" / ")} — add a note to make an exception`);
+      const money = EN.refundFor({ type: r.type, items: r.items, order, reason: r.reason, method: d.refundMethod, charges: d.charges, policy });
+      r.money = money;
+      r.decision.refundMethod = d.refundMethod;
+      r.decision.deductionPct = d.refundMethod === "bank" ? policy.returns.bankDeductionPct : 0;
+      // Staff may enter another amount (logged); otherwise the rules' figure.
+      r.decision.refundAmount = d.refundAmount ?? money.refund;
+      r.markModified("money");
     }
     if (action === "approve" || action === "reject") Object.assign(r.decision, { by: who(req), at: new Date(), note: d.note });
-    if (action === "pickup_booked") r.pickup = { courier: d.courier || "", awb: d.awb || "", trackingUrl: d.trackingUrl || "" };
-    r.status = { approve: "approved", reject: "rejected" }[action] || action;
-    r.history.push({ status: r.status, at: new Date(), by: who(req), note: d.note });
+    if (action === "pickup_booked") set.pickup = { courier: d.courier || "", awb: d.awb || "", trackingUrl: d.trackingUrl || "" };
     r.markModified("decision");
-    await r.save();
-    await E.returnEvent(r, `return.${r.status === "pickup_booked" ? "pickup_booked" : r.status}`);
-    audit.log(req, "app_return_decision", { organization: storeOrg(req), target: r.number, meta: { action, refundMethod: r.decision.refundMethod || "", refundAmount: r.decision.refundAmount ?? null } });
+    try {
+      await RS.move(r, ACTION_STAGE[action], { by: who(req), note: d.note, set });
+      if (action === "closed") {
+        await RS.move(r, "qc_completed", { by: who(req), silent: true, note: "no separate QC yet" });
+        await RS.move(r, "completed", { by: who(req), silent: true });
+      }
+    } catch (e) {
+      throw new HttpError(e.status || 409, e.message);
+    }
+    audit.log(req, "app_return_decision", { organization: storeOrg(req), target: r.number, meta: { action, stage: r.stage, refundMethod: r.decision.refundMethod || "", refundAmount: r.decision.refundAmount ?? null } });
     res.send(r);
   })
 );
@@ -238,6 +252,39 @@ router.put(
           photosAllowed: Joi.boolean(),
           bankDeductionPct: Joi.number().min(0).max(100),
           policyText: Joi.string().allow("").max(5000),
+          // R1: per-reason settings and product rules
+          reasonPolicies: Joi.array()
+            .items(
+              Joi.object({
+                code: Joi.string().trim().pattern(/^[a-z0-9_]{2,40}$/).required(),
+                helpText: Joi.string().allow("").max(500),
+                internalNote: Joi.string().allow("").max(500),
+                windowDays: Joi.number().integer().min(0).max(365).allow(null),
+                types: Joi.array().items(Joi.string().valid("return", "replacement", "exchange")).min(1),
+                refundMethods: Joi.array().items(Joi.string().valid("store_credit", "bank")).min(1),
+                refundShipping: Joi.boolean(),
+                fee: Joi.object({ kind: Joi.string().valid("none", "percent", "fixed").required(), value: Joi.number().min(0).max(100000).default(0), tiers: Joi.array().items(Joi.object({ from: Joi.number().min(0).required(), value: Joi.number().min(0).required() })).max(10).default([]) }),
+                storeCreditBonusPct: Joi.number().min(0).max(100),
+                autoApprove: Joi.boolean().valid(false).messages({ "any.only": "Auto-approve stays off until the owner approves it" }),
+                active: Joi.boolean(),
+                sort: Joi.number().integer().min(0).max(100),
+              })
+            )
+            .max(20),
+          rules: Joi.array()
+            .items(
+              Joi.object({
+                name: Joi.string().trim().min(1).max(80).required(),
+                active: Joi.boolean().default(true),
+                match: Joi.object({ kind: Joi.string().valid("sku", "tag", "sale", "collection", "default").required(), values: Joi.array().items(Joi.string().trim().max(120)).max(500).default([]) }).required(),
+                action: Joi.string().valid("normal", "replacement_only", "exclude").required(),
+                reasons: Joi.array().items(Joi.string().trim().max(40)).max(20).default([]),
+                windowDays: Joi.number().integer().min(0).max(365).allow(null).default(null),
+                message: Joi.string().allow("").max(300).default(""),
+                sort: Joi.number().integer().min(0).max(1000).default(0),
+              })
+            )
+            .max(100),
         }),
         cancel: Joi.object({ windowMinutes: Joi.number().integer().min(0).max(60 * 24 * 30), beforeBookingOnly: Joi.boolean(), saleNoCancel: Joi.boolean() }),
         uploads: Joi.object({ imageMaxMb: Joi.number().min(1).max(20), videoMaxMb: Joi.number().min(1).max(300), maxFilesPerRequest: Joi.number().integer().min(1).max(20) }),
@@ -246,7 +293,17 @@ router.put(
       }),
       req.body
     );
-    await R.policyOf(storeOrg(req));
+    const cur = await R.policyOf(storeOrg(req));
+    const rr = d.returns || {};
+    if (rr.rules) {
+      const names = rr.rules.map((x) => x.name.toLowerCase());
+      const dup = names.find((n, i) => names.indexOf(n) !== i);
+      if (dup) throw new HttpError(400, `Two rules are called "${dup}" — give each rule its own name`);
+      for (const x of rr.rules) if (x.match.kind !== "default" && x.match.kind !== "sale" && !x.match.values.length) throw new HttpError(400, `Rule "${x.name}": add at least one ${x.match.kind}`);
+    }
+    const codes = new Set((rr.reasons || cur.returns.reasons).map((x) => x.code));
+    for (const x of rr.reasonPolicies || []) if (!codes.has(x.code)) throw new HttpError(400, `Unknown reason "${x.code}"`);
+    for (const x of rr.rules || []) for (const c of x.reasons) if (!codes.has(c)) throw new HttpError(400, `Rule "${x.name}": unknown reason "${c}"`);
     const set = {};
     for (const [sec, v] of Object.entries(d)) for (const [k, x] of Object.entries(v || {})) set[`${sec}.${k}`] = x;
     const p = await AppPolicy.findOneAndUpdate({ organization: storeOrg(req) }, { $set: set }, { new: true });

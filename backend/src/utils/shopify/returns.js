@@ -98,6 +98,10 @@ async function markReturnCreated(ctx, order, store, note = "") {
   order.statusChangedAt = new Date();
   if (note) order.returnNote = note;
   await order.save();
+  // One return list (R1): the whole-order return is also a return record (unless one is already open).
+  await require("../returns/service")
+    .fromOrderReturn(order, { by: ctx.user?.name || "staff", note })
+    .catch((e) => console.error(`[returns] record for ${order.name}: ${e.message}`));
   return { warning };
 }
 
@@ -167,6 +171,9 @@ async function markReturnClosed(ctx, order, store, { background = false, shopify
   order.status = "returned";
   if (!retry) order.returnedAt = new Date();
   order.statusChangedAt = new Date();
+  await require("../returns/service")
+    .closeOrderReturn(order, { by: ctx.user?.name || "staff" })
+    .catch((e) => console.error(`[returns] close records for ${order.name}: ${e.message}`));
   const run = async () => {
     const r = await finishReturn(ctx, order, store, was, { shopifyDone });
     order.returnSync = { state: r.error ? "error" : "done", message: [r.warning, r.error].filter(Boolean).join(" · "), creditNoteNumber: r.creditNote || order.returnSync?.creditNoteNumber || "", at: new Date(), was };

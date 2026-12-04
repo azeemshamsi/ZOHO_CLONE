@@ -58,6 +58,7 @@ async function returnEvent(r, event) {
     shopify_order_name: r.orderName,
     phone: r.phoneNorm,
     status: r.status,
+    stage: require("../returns/engine").stageOf(r),
     status_at: (last?.at || new Date()).toISOString(),
     type: r.type,
     note: last?.note || "",

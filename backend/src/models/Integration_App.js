@@ -114,6 +114,44 @@ const AppPolicy = mongoose.model(
         refundDefault: { type: String, default: "store_credit" },
         bankDeductionPct: { type: Number, default: 5 },
         policyText: { type: String, default: "" },
+        // Per-reason settings (R1). A reason without an entry uses the defaults above.
+        reasonPolicies: {
+          type: [
+            {
+              _id: false,
+              code: String,
+              helpText: { type: String, default: "" }, // shown to the customer
+              internalNote: { type: String, default: "" }, // staff only
+              windowDays: { type: Number, default: null }, // null = the policy's window
+              types: { type: [String], default: ["return", "replacement", "exchange"] },
+              refundMethods: { type: [String], default: ["store_credit", "bank"] },
+              refundShipping: { type: Boolean, default: false }, // refund the shipping when the whole order comes back
+              fee: { kind: { type: String, default: "none" }, value: { type: Number, default: 0 }, tiers: { type: [{ _id: false, from: Number, value: Number }], default: [] } },
+              storeCreditBonusPct: { type: Number, default: 0 },
+              autoApprove: { type: Boolean, default: false }, // built, off
+              active: { type: Boolean, default: true },
+              sort: { type: Number, default: 0 },
+            },
+          ],
+          default: [],
+        },
+        // Product rules (R1): first match by product (SKU) → tag → collection → default.
+        //   action "normal" (reasons allowed below), "replacement_only" (damage / defect / wrong only), "exclude".
+        rules: {
+          type: [
+            {
+              name: String,
+              active: { type: Boolean, default: true },
+              match: { kind: { type: String, default: "tag" }, values: { type: [String], default: [] } }, // sku | tag | collection | default
+              action: { type: String, default: "normal" },
+              reasons: { type: [String], default: [] }, // empty = all active reasons
+              windowDays: { type: Number, default: null },
+              message: { type: String, default: "" }, // shown to the customer when excluded / limited
+              sort: { type: Number, default: 0 },
+            },
+          ],
+          default: undefined, // unset = built from saleTags / nonReturnableTags (as before)
+        },
       },
       cancel: {
         windowMinutes: { type: Number, default: 60 },
@@ -132,7 +170,7 @@ const AppPolicy = mongoose.model(
   )
 );
 
-const historyItem = { _id: false, status: String, at: Date, by: String, note: String };
+const historyItem = { _id: false, status: String, stage: String, at: Date, by: String, note: String };
 const media = { _id: false, id: String, kind: String, type: { type: String }, size: Number, name: String }; // "type" spelled out: a bare `type` key would mean the whole object is a String
 
 const AppReturn = mongoose.model(
@@ -144,14 +182,30 @@ const AppReturn = mongoose.model(
       order: { type: ObjectId, ref: "ShopifyOrder", required: true, index: true },
       orderName: String,
       shopifyId: String,
-      phoneNorm: { type: String, required: true },
-      type: { type: String, enum: ["return", "replacement", "exchange"], required: true },
+      phoneNorm: { type: String, default: "" },
+      type: { type: String, enum: ["return", "replacement", "exchange", "refund_only"], required: true },
       reason: { type: String, required: true },
-      items: { type: [{ _id: false, lineId: String, sku: String, title: String, quantity: Number, unitPrice: Number }], default: [] },
+      items: { type: [{ _id: false, lineId: String, sku: String, title: String, quantity: Number, unitPrice: Number, value: Number }], default: [] },
       note: { type: String, default: "" },
       exchangeFor: { type: String, default: "" }, // what they want instead (size / colour / SKU)
       media: { type: [media], default: [] },
       status: { type: String, enum: ["requested", "approved", "rejected", "pickup_booked", "picked_up", "closed", "cancelled"], default: "requested" },
+      // R1: the detailed stage (status above stays as the app API knows it; it follows the stage).
+      stage: { type: String, default: "requested", index: true },
+      source: { type: String, default: "app" }, // app | staff | order (Store → Returns) | portal | shopify | rto | import
+      rule: { name: String, action: String }, // product rule that applied
+      money: {
+        itemsValue: Number, // what the customer paid for these items (discounts spread over lines)
+        shipping: Number, // refunded shipping
+        fee: Number, // restocking fee
+        charges: Number, // other charges staff entered
+        bonus: Number, // store-credit bonus
+        bankDeduction: Number,
+        refund: Number,
+        method: String,
+      },
+      exception: { by: String, at: Date, note: String }, // staff allowed it outside the rules (e.g. after the window)
+      imported: { from: String, ref: String, at: Date }, // e.g. finished in Opswarex: blocks asking again
       decision: {
         by: String,
         at: Date,

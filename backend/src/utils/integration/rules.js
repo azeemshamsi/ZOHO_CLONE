@@ -12,7 +12,7 @@ async function policyOf(org) {
 
 const low = (a) => (a || []).map((x) => String(x).trim().toLowerCase()).filter(Boolean);
 const RESTRICTED_REASONS = ["damaged_in_transit", "defective", "wrong_product"];
-const OPEN = ["requested", "approved", "pickup_booked", "picked_up"];
+const OPEN = ["requested", "approved", "pickup_booked", "picked_up"]; // app statuses still open (stages: returns/engine OPEN_STAGES)
 
 // Per line: sale (any discount on it, or a sale tag) and non-returnable (custom-made etc. tags).
 function lineFlags(l, policy) {
@@ -28,48 +28,9 @@ function mediaRules(r) {
   return { video_required: videoAllowed && !!r.videoRequired, video_allowed: videoAllowed, photos_allowed: !!r.photosAllowed, photo_required: !!r.photoRequired, min_photos: r.photoRequired ? Math.max(1, r.minPhotos || 1) : 0 };
 }
 
-// What may be requested on a delivered order.
-async function eligibility(order, policy, { now = Date.now() } = {}) {
-  const r = policy.returns;
-  const reasons = r.reasons.map((x) => x.code);
-  const out = { eligible: false, reason: "", deadline: null, lines: [], reasons: r.reasons, ...mediaRules(r) };
-  if (order.status !== "delivered") {
-    out.reason = order.status === "return_created" ? "A return is already in progress for this order" : "Returns and replacements can be requested once the order is delivered";
-    return out;
-  }
-  const delivered = order.deliveredAt ? new Date(order.deliveredAt).getTime() : null;
-  if (r.windowDays > 0 && delivered) {
-    const deadline = delivered + r.windowDays * 86400000;
-    out.deadline = new Date(deadline).toISOString();
-    if (now > deadline) {
-      out.reason = `The ${r.windowDays}-day request window ended on ${new Date(deadline).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata" })}`;
-      return out;
-    }
-  }
-  const open = await AppReturn.find({ order: order._id, status: { $in: OPEN } }).lean();
-  const taken = {};
-  for (const x of open) for (const i of x.items || []) taken[i.lineId] = (taken[i.lineId] || 0) + (i.quantity || 0);
-  for (const l of order.lines || []) {
-    if (!(l.quantity > 0)) continue;
-    const f = lineFlags(l, policy);
-    const restricted = f.nonReturnable || (f.sale && r.saleNoReturn);
-    const left = Math.max(0, l.quantity - (taken[l.lineId] || 0));
-    out.lines.push({
-      line_id: l.lineId,
-      sku: l.sku,
-      title: l.title,
-      quantity: l.quantity,
-      available_quantity: left,
-      sale: f.sale,
-      non_returnable: f.nonReturnable,
-      allowed_types: left ? (restricted ? ["replacement"] : ["return", "replacement", "exchange"]) : [],
-      allowed_reasons: left ? (restricted ? reasons.filter((c) => RESTRICTED_REASONS.includes(c)) : reasons) : [],
-      note: restricted ? (f.nonReturnable ? "Custom-made / non-returnable: replacement only, for damage or defect" : "Sale product: no change-of-mind return; replacement for damage or defect") : "",
-    });
-  }
-  out.eligible = out.lines.some((l) => l.available_quantity > 0);
-  if (!out.eligible && !out.reason) out.reason = "Everything on this order already has a request open";
-  return out;
+// What may be requested on a delivered order (the return engine, R1: product rules, per-reason windows).
+async function eligibility(order, policy, opts = {}) {
+  return require("../returns/service").eligibility(order, policy, opts);
 }
 
 // Can the customer cancel now?

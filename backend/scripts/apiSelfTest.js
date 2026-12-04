@@ -253,6 +253,51 @@ async function main() {
     check("staff approve review", v1.status === 200 && v1.body.status === "approved", `HTTP ${v1.status}`);
     await expect("approved review now public, first name only", "GET", "/reviews?sku=TEST-CHAIR-01", 200, {}, (r) => (r.body.data.some((x) => x.id === rv.body.data.id && !x.phone && x.customer_name === "Run") ? true : "not listed"));
     await expect("payment shows the decided refund", "GET", `/orders/${dlv.id}/payment`, 200, {}, (r) => (r.body.data.refunds.some((x) => x.method === "store_credit" && x.amount === 8999) ? true : "no refund row"));
+
+    /* ---- R1: one return record, stages, rules, money, Store → Returns, Opswarex import ---- */
+    await expect("R1: return shows its stage (completed) and stage history", "GET", `/returns/${rr.body.data.id}`, 200, {}, (r) => (r.body.data.stage === "completed" && r.body.data.status === "closed" && r.body.data.history.some((h) => h.stage === "received") && r.body.data.source === "app" ? true : JSON.stringify({ st: r.body.data.stage, s: r.body.data.status })));
+    await expect("R1: a returned item can't be requested again → 409", "POST", `/orders/${dlv.id}/returns`, 409, { body: { phone: PH(5), type: "replacement", reason: "defective", items: [{ line_id: l1.line_id, quantity: 1 }], media_ids: [] } }, (r) => (["quantity_too_high", "not_eligible"].includes(r.body.error.code) ? true : r.body.error.code));
+    const pol = (await staff("GET", "/policy")).body;
+    const dupe = await staff("PUT", "/policy", { returns: { rules: [{ name: "Glass", match: { kind: "tag", values: ["glass"] }, action: "exclude" }, { name: "glass", match: { kind: "tag", values: ["x"] }, action: "normal" }] } });
+    check("R1: two rules with the same name → 400", dupe.status === 400, `HTTP ${dupe.status}`);
+    const auto = await staff("PUT", "/policy", { returns: { reasonPolicies: [{ code: "defective", autoApprove: true }] } });
+    check("R1: auto-approve can't be switched on yet → 400", auto.status === 400, `HTTP ${auto.status}`);
+    const setP = await staff("PUT", "/policy", { returns: { reasonPolicies: [{ code: "defective", windowDays: 30, helpText: "Tell us what doesn't work", fee: { kind: "percent", value: 10 }, storeCreditBonusPct: 5, refundShipping: false }], rules: [{ name: "Lamps excluded (test)", match: { kind: "sku", values: ["TEST-LAMP-04"] }, action: "exclude", message: "Lamps can't be returned (test rule)" }] } });
+    check("R1: per-reason policy and product rule saved", setP.status === 200, `HTTP ${setP.status} ${setP.body.message || ""}`);
+    await expect("R1: policy lists reason settings and product rules", "GET", "/returns/policy", 200, {}, (r) => { const d = r.body.data; const def = d.reason_policies.find((x) => x.code === "defective"); return def?.window_days === 30 && def.restocking_fee?.kind === "percent" && d.product_rules.some((x) => x.action === "exclude") ? true : JSON.stringify(def); });
+    // #900105 was delivered 10 days ago: past 7 days, inside the 30 days for "defective" only.
+    const el5 = await expect("R1: 10 days after delivery, only 'defective' (30-day window) is open", "GET", "/orders/%23900105/returns/eligibility?phone=9000000003", 200, {}, (r) => { const l = r.body.data.lines[0]; return r.body.data.eligible && l.allowed_reasons.join() === "defective" && l.reasons.find((x) => x.code === "other")?.open === false ? true : JSON.stringify(l?.allowed_reasons); });
+    await expect("R1: 'other' after its window → 409 window_passed", "POST", "/orders/%23900105/returns", 409, { body: { phone: "9000000003", type: "return", reason: "other", items: [{ line_id: el5.body.data.lines[0].line_id, quantity: 1 }], media_ids: [up3.body.data.id] } }, (r) => (r.body.error.code === "window_passed" ? true : r.body.error.code));
+    const rr5 = await expect("R1: 'defective' inside its 30 days → 201 with money", "POST", "/orders/%23900105/returns", 201, { body: { phone: "9000000003", type: "return", reason: "defective", items: [{ line_id: el5.body.data.lines[0].line_id, quantity: 1 }], media_ids: [up3.body.data.id] } }, (r) => (r.body.data.stage === "requested" && r.body.data.money?.items_value > 0 ? true : JSON.stringify(r.body.data.money)));
+    const a5 = await staff("POST", `/returns/${rr5.body.data.id}/approve`, { refundMethod: "store_credit", charges: 100 });
+    const iv = rr5.body.data.money.items_value;
+    const want = Math.round((Math.max(0, iv - Math.round(iv * 10) / 100 - 100) * 1.05) * 100) / 100;
+    check("R1: approve → refund = value − 10% fee − ₹100 charges + 5% store-credit bonus", a5.status === 200 && Math.abs((a5.body.money?.refund || 0) - want) < 0.02 && a5.body.stage === "accepted", `HTTP ${a5.status} got ${a5.body.money?.refund} want ${want}`);
+    const bad5 = await staff("POST", `/returns/${rr5.body.data.id}/closed`, {});
+    check("R1: closed straight from accepted is allowed (received → completed)", bad5.status === 200 && bad5.body.stage === "completed", `HTTP ${bad5.status} ${bad5.body.stage}`);
+    const lamp = await expect("R1: excluded product → not offered, with the rule's message", "GET", "/orders/%23900104/returns/eligibility?phone=9000000002", 200, {}, (r) => (r.body.data.lines[0].allowed_reasons.length === 0 && /test rule/.test(r.body.data.lines[0].note) ? true : JSON.stringify(r.body.data.lines[0])));
+    // Store → Returns (whole order) on the same return list
+    const so = await mk(PH(7), "cod_tagged", [{ sku: "TEST-SHELF-03", price: 1999 }], 3 * 24 * 60);
+    for (const to of ["shipped", "delivered"]) await call("POST", `/sandbox/orders/${so.id}/advance`, { body: { to, days_ago: 1 } });
+    const sr = await fetch(`http://127.0.0.1:${process.env.PORT || 8090}/api/shopify/orders/return`, { method: "POST", headers: { authorization: `Bearer ${tok}`, "content-type": "application/json", "x-org": String(org._id) }, body: JSON.stringify({ ids: [so.id], action: "create", note: "self-test whole-order return" }) });
+    check("R1: Store → Returns 'return created' works", sr.status === 200, `HTTP ${sr.status}`);
+    await expect("R1: … and shows in the one return list (source order, accepted)", "GET", `/returns?order=${so.id}`, 200, {}, (r) => (r.body.data.length === 1 && r.body.data[0].source === "order" && r.body.data[0].stage === "accepted" ? true : JSON.stringify(r.body.data.map((x) => [x.source, x.stage]))));
+    await fetch(`http://127.0.0.1:${process.env.PORT || 8090}/api/shopify/orders/return`, { method: "POST", headers: { authorization: `Bearer ${tok}`, "content-type": "application/json", "x-org": String(org._id) }, body: JSON.stringify({ ids: [so.id], action: "close" }) });
+    await expect("R1: scanning it back completes the record", "GET", `/returns?order=${so.id}`, 200, {}, (r) => (r.body.data[0]?.stage === "completed" ? true : r.body.data[0]?.stage));
+    // Opswarex import: a return already done there blocks the item here
+    const IO = require("../src/utils/returns/importOpswarex");
+    const row = { order: dlv.name, sku: "TEST-SALE-05", quantity: 1, type: "replacement", state: "done", ref: `OPS-${runId}`, note: "self-test" };
+    const dry = await IO.importRows(org._id, [row]);
+    check("R1: Opswarex import dry run saves nothing", dry.would === 1 && dry.imported === 0, JSON.stringify(dry));
+    const imp = await IO.importRows(org._id, [row], { commit: true });
+    check("R1: Opswarex import", imp.imported === 1, JSON.stringify(imp));
+    await expect("R1: the imported item can't be requested again", "GET", `/orders/${dlv.id}/returns/eligibility?phone=${PH(5)}`, 200, {}, (r) => (r.body.data.lines.find((l) => l.sku === "TEST-SALE-05")?.available_quantity === 0 ? true : JSON.stringify(r.body.data.lines.map((l) => [l.sku, l.available_quantity]))));
+    const again = await IO.importRows(org._id, [row], { commit: true });
+    check("R1: importing the same Opswarex return twice → skipped", again.imported === 0 && again.skipped.length === 1, JSON.stringify(again));
+    await expect("R1: imported record: completed, nothing to refund", "GET", `/returns?order=${dlv.id}`, 200, {}, (r) => { const x = r.body.data.find((y) => y.source === "import"); return x && x.stage === "completed" && x.money?.refund_amount === 0 && x.decision?.refund_method === "none" ? true : JSON.stringify(x && [x.stage, x.money]); });
+    // put the policy back
+    const back = await staff("PUT", "/policy", { returns: { reasonPolicies: [], rules: [] } });
+    check("R1: policy put back", back.status === 200, `HTTP ${back.status}`);
   } else check("staff side (approve / reject)", false, "no test admin yet — add the TEST_ADMIN_EMAIL / TEST_ADMIN_PASSWORD secrets");
 
   /* order webhooks end to end */
