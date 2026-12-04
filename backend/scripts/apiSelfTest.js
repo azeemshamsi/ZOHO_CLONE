@@ -71,6 +71,8 @@ async function main() {
   const { AppKey } = require("../src/models/Integration_App");
   const C = require("../src/utils/integration/core");
   const org = await Organization.findOne({ name: "Wooden Twist India — TEST" });
+  // Start from the default return rules (a run that stopped half-way may have left test rules behind).
+  await require("../src/models/Integration_App").AppPolicy.updateOne({ organization: org?._id }, { $set: { "returns.reasonPolicies": [], "returns.rules": [] } });
   if (!org) throw new Error("no test company — run testSetup first");
   const { key } = await C.createKey(org._id, null, { name: "Self-test (temporary)", scopes: ["read", "write"] });
   const { key: roKey } = await C.createKey(org._id, null, { name: "Self-test read-only (temporary)", scopes: ["read"] });
