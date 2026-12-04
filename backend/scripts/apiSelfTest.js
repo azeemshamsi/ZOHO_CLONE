@@ -190,7 +190,9 @@ async function main() {
   for (const to of ["shipped", "delivered"]) await call("POST", `/sandbox/orders/${dlv.id}/advance`, { body: { to, days_ago: 1 } });
   const el = await expect("eligibility per line", "GET", `/orders/${dlv.id}/returns/eligibility?phone=${PH(5)}`, 200, {}, (r) => (r.body.data.eligible && r.body.data.lines[1].allowed_types.join() === "replacement" && r.body.data.photo_required === true && r.body.data.video_allowed === false ? true : JSON.stringify(r.body.data.lines.map((l) => l.allowed_types))));
   await expect("eligibility wrong phone → 403", "GET", `/orders/${dlv.id}/returns/eligibility?phone=9000000999`, 403);
-  await expect("eligibility after 7 days → not eligible", "GET", "/orders/%23900105/returns/eligibility?phone=9000000003", 200, {}, (r) => (r.body.data.eligible === false && /7-day/.test(r.body.data.reason) ? true : r.body.data.reason));
+  const old10 = await mk(PH(8), "store_credit_online", [{ sku: "TEST-CHAIR-01", price: 8999 }], 15 * 24 * 60);
+  for (const to of ["shipped", "delivered"]) await call("POST", `/sandbox/orders/${old10.id}/advance`, { body: { to, days_ago: 10 } });
+  await expect("eligibility after 7 days → not eligible", "GET", `/orders/${old10.id}/returns/eligibility?phone=${PH(8)}`, 200, {}, (r) => (r.body.data.eligible === false && /7-day/.test(r.body.data.reason) ? true : r.body.data.reason));
   const [l1, l2] = el.body.data.lines;
   await expect("return without a photo → 400 photo_required", "POST", `/orders/${dlv.id}/returns`, 400, { body: { phone: PH(5), type: "return", reason: "other", items: [{ line_id: l1.line_id, quantity: 1 }], media_ids: [] } }, (r) => (r.body.error.code === "photo_required" ? true : r.body.error.code));
   await expect("change-of-mind return on sale line → 409", "POST", `/orders/${dlv.id}/returns`, 409, { body: { phone: PH(5), type: "return", reason: "other", items: [{ line_id: l2.line_id, quantity: 1 }], media_ids: [up2.body.data.id] } });
@@ -257,7 +259,10 @@ async function main() {
     /* ---- R1: one return record, stages, rules, money, Store → Returns, Opswarex import ---- */
     await expect("R1: return shows its stage (completed) and stage history", "GET", `/returns/${rr.body.data.id}`, 200, {}, (r) => (r.body.data.stage === "completed" && r.body.data.status === "closed" && r.body.data.history.some((h) => h.stage === "received") && r.body.data.source === "app" ? true : JSON.stringify({ st: r.body.data.stage, s: r.body.data.status })));
     await expect("R1: a returned item can't be requested again → 409", "POST", `/orders/${dlv.id}/returns`, 409, { body: { phone: PH(5), type: "replacement", reason: "defective", items: [{ line_id: l1.line_id, quantity: 1 }], media_ids: [] } }, (r) => (["quantity_too_high", "not_eligible"].includes(r.body.error.code) ? true : r.body.error.code));
-    const pol = (await staff("GET", "/policy")).body;
+    // The test changes the policy: put it back whatever happens (and clear what a crashed earlier run left).
+    const restorePolicy = () => staff("PUT", "/policy", { returns: { reasonPolicies: [], rules: [] } });
+    await restorePolicy();
+    try {
     const dupe = await staff("PUT", "/policy", { returns: { rules: [{ name: "Glass", match: { kind: "tag", values: ["glass"] }, action: "exclude" }, { name: "glass", match: { kind: "tag", values: ["x"] }, action: "normal" }] } });
     check("R1: two rules with the same name → 400", dupe.status === 400, `HTTP ${dupe.status}`);
     const auto = await staff("PUT", "/policy", { returns: { reasonPolicies: [{ code: "defective", autoApprove: true }] } });
@@ -265,10 +270,10 @@ async function main() {
     const setP = await staff("PUT", "/policy", { returns: { reasonPolicies: [{ code: "defective", windowDays: 30, helpText: "Tell us what doesn't work", fee: { kind: "percent", value: 10 }, storeCreditBonusPct: 5, refundShipping: false }], rules: [{ name: "Lamps excluded (test)", match: { kind: "sku", values: ["TEST-LAMP-04"] }, action: "exclude", message: "Lamps can't be returned (test rule)" }] } });
     check("R1: per-reason policy and product rule saved", setP.status === 200, `HTTP ${setP.status} ${setP.body.message || ""}`);
     await expect("R1: policy lists reason settings and product rules", "GET", "/returns/policy", 200, {}, (r) => { const d = r.body.data; const def = d.reason_policies.find((x) => x.code === "defective"); return def?.window_days === 30 && def.restocking_fee?.kind === "percent" && d.product_rules.some((x) => x.action === "exclude") ? true : JSON.stringify(def); });
-    // #900105 was delivered 10 days ago: past 7 days, inside the 30 days for "defective" only.
-    const el5 = await expect("R1: 10 days after delivery, only 'defective' (30-day window) is open", "GET", "/orders/%23900105/returns/eligibility?phone=9000000003", 200, {}, (r) => { const l = r.body.data.lines[0]; return r.body.data.eligible && l.allowed_reasons.join() === "defective" && l.reasons.find((x) => x.code === "other")?.open === false ? true : JSON.stringify(l?.allowed_reasons); });
-    await expect("R1: 'other' after its window → 409 window_passed", "POST", "/orders/%23900105/returns", 409, { body: { phone: "9000000003", type: "return", reason: "other", items: [{ line_id: el5.body.data.lines[0].line_id, quantity: 1 }], media_ids: [up3.body.data.id] } }, (r) => (r.body.error.code === "window_passed" ? true : r.body.error.code));
-    const rr5 = await expect("R1: 'defective' inside its 30 days → 201 with money", "POST", "/orders/%23900105/returns", 201, { body: { phone: "9000000003", type: "return", reason: "defective", items: [{ line_id: el5.body.data.lines[0].line_id, quantity: 1 }], media_ids: [up3.body.data.id] } }, (r) => (r.body.data.stage === "requested" && r.body.data.money?.items_value > 0 ? true : JSON.stringify(r.body.data.money)));
+    // old10 was delivered 10 days ago: past 7 days, inside the 30 days for "defective" only.
+    const el5 = await expect("R1: 10 days after delivery, only 'defective' (30-day window) is open", "GET", `/orders/${old10.id}/returns/eligibility?phone=${PH(8)}`, 200, {}, (r) => { const l = r.body.data.lines[0]; return r.body.data.eligible && l.allowed_reasons.join() === "defective" && l.reasons.find((x) => x.code === "other")?.open === false ? true : JSON.stringify(l?.allowed_reasons); });
+    await expect("R1: 'other' after its window → 409 window_passed", "POST", `/orders/${old10.id}/returns`, 409, { body: { phone: PH(8), type: "return", reason: "other", items: [{ line_id: el5.body.data.lines[0].line_id, quantity: 1 }], media_ids: [up3.body.data.id] } }, (r) => (r.body.error.code === "window_passed" ? true : r.body.error.code));
+    const rr5 = await expect("R1: 'defective' inside its 30 days → 201 with money", "POST", `/orders/${old10.id}/returns`, 201, { body: { phone: PH(8), type: "return", reason: "defective", items: [{ line_id: el5.body.data.lines[0].line_id, quantity: 1 }], media_ids: [up3.body.data.id] } }, (r) => (r.body.data.stage === "requested" && r.body.data.money?.items_value > 0 ? true : JSON.stringify(r.body.data.money)));
     const a5 = await staff("POST", `/returns/${rr5.body.data.id}/approve`, { refundMethod: "store_credit", charges: 100 });
     const iv = rr5.body.data.money.items_value;
     const want = Math.round((Math.max(0, iv - Math.round(iv * 10) / 100 - 100) * 1.05) * 100) / 100;
@@ -295,9 +300,10 @@ async function main() {
     const again = await IO.importRows(org._id, [row], { commit: true });
     check("R1: importing the same Opswarex return twice → skipped", again.imported === 0 && again.skipped.length === 1, JSON.stringify(again));
     await expect("R1: imported record: completed, nothing to refund", "GET", `/returns?order=${dlv.id}`, 200, {}, (r) => { const x = r.body.data.find((y) => y.source === "import"); return x && x.stage === "completed" && x.money?.refund_amount === 0 && x.decision?.refund_method === "none" ? true : JSON.stringify(x && [x.stage, x.money]); });
-    // put the policy back
-    const back = await staff("PUT", "/policy", { returns: { reasonPolicies: [], rules: [] } });
-    check("R1: policy put back", back.status === 200, `HTTP ${back.status}`);
+    } finally {
+      const back = await restorePolicy();
+      check("R1: policy put back", back.status === 200, `HTTP ${back.status}`);
+    }
   } else check("staff side (approve / reject)", false, "no test admin yet — add the TEST_ADMIN_EMAIL / TEST_ADMIN_PASSWORD secrets");
 
   /* order webhooks end to end */
