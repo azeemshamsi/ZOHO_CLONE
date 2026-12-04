@@ -144,6 +144,14 @@ async function finishReturn(ctx, order, store, was, { shopifyDone = false } = {}
     } catch (e) {
       out.warning = `Closed in OrdexaGo; Shopify: ${e.message}`;
     }
+  // A replacement / exchange parcel coming back is not a sale reversed: no automatic credit note until the
+  // accountant decides how replacements are booked (India, 4 Dec 2026). Staff make one by hand if needed.
+  const { AppReturn } = require("../../models/Integration_App");
+  const swaps = order._id ? await AppReturn.countDocuments({ order: order._id, type: { $in: ["replacement", "exchange"] }, stage: { $nin: ["rejected", "cancelled"] } }) : 0;
+  if (swaps && order.invoice && !order.returnCreditNote) {
+    out.warning = [out.warning, "Replacement / exchange: no credit note made automatically (make one by hand if the accountant asks)"].filter(Boolean).join(" · ");
+    return out;
+  }
   if (order.invoice && store?.returnCreditNote !== false && !order.returnCreditNote) {
     try {
       const cn = await creditNoteFor({ ...ctx, org: order.invoiceOrg || ctx.org }, order, store);
