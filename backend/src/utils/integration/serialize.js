@@ -58,6 +58,8 @@ function orderOut(o, { full = true } = {}) {
     shopify_order_gid: o.shopifyId || null,
     name: o.name,
     number: o.orderNumber || null,
+    // R2 addition: a free replacement for another order's return (null otherwise)
+    replacement_for: o.replacement ? { order_name: o.replacement.ofName || "", return_number: o.replacement.returnNumber || "", label: o.replacement.label || "" } : null,
     created_at: iso(o.orderDate),
     updated_at: iso(o.updatedAt),
     phone: o.phoneNorm || "",
@@ -126,6 +128,7 @@ function returnOut(r, signLink) {
     stage: require("../returns/engine").stageOf(r),
     stage_label: require("../returns/engine").STAGES[require("../returns/engine").stageOf(r)]?.label || "",
     source: r.source || "app",
+    replacement_order: r.replacementOrder?.name ? { name: r.replacementOrder.name, label: r.replacementOrder.label || "" } : null, // R2
     money: r.money?.itemsValue != null ? { items_value: r.money.itemsValue, shipping: r.money.shipping || 0, restocking_fee: r.money.fee || 0, charges: r.money.charges || 0, store_credit_bonus: r.money.bonus || 0, bank_deduction: r.money.bankDeduction || 0, refund_amount: r.money.refund || 0, method: r.money.method || null } : null,
     decision: r.decision?.at
       ? { at: iso(r.decision.at), note: r.decision.note || "", refund_method: r.decision.refundMethod || null, refund_amount: r.decision.refundAmount ?? null, deduction_pct: r.decision.deductionPct ?? null, refund_issued: !!r.decision.refundIssued }

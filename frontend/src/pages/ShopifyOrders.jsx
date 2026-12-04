@@ -2781,8 +2781,22 @@ function OrderModal({ id, couriers, onClose, onChanged, onShip, readOnly: roIn, 
           </div>
           <div className="muted small">
             {new Date(o.orderDate).toLocaleString("en-IN")}
+            {!fk &&
+              !o.amazon &&
+              can(me, "app_requests", "full") &&
+              ["delivered", "returned", "rto", "shipped", "return_created"].includes(o.status) && (
+                <>
+                  {" · "}
+                  <Link to={`/customer-app?newReturn=${encodeURIComponent(o.name)}`}>Create return</Link>
+                </>
+              )}
           </div>
         </div>
+        {o.replacement && (
+          <div className="alert alert-info">
+            Free replacement {o.replacement.label} for {o.replacement.ofName} (return {o.replacement.returnNumber}) — nothing to collect, not invoiced.
+          </div>
+        )}
         {o.reverse?.awb && (
           <ReverseBox
             o={o}

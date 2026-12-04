@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import api, { errMsg } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { money } from "../lib/format";
@@ -98,20 +99,275 @@ function MediaThumb({ m }) {
   );
 }
 
+// R2: stage tabs (each may hold several stages), with counts from the server.
+const TABS = [
+  ["requested", "Waiting for you"],
+  ["accepted", "Accepted"],
+  ["pickup_scheduled", "Pickup scheduled"],
+  ["in_transit", "On the way back"],
+  ["received", "Received"],
+  ["refund_pending", "Refund to issue"],
+  ["completed", "Completed"],
+  ["rejected", "Rejected"],
+  ["cancelled", "Cancelled"],
+  ["all", "All"],
+];
+const TYPES = [
+  ["return", "Return (refund)"],
+  ["replacement", "Replacement"],
+  ["exchange", "Exchange"],
+  ["refund_only", "Refund only (no pickup)"],
+];
+const STAGE_CLS = {
+  requested: "pill-amber",
+  accepted: "pill-green",
+  completed: "pill-green",
+  refunded: "pill-green",
+  rejected: "pill-red",
+  refund_pending: "pill-amber",
+};
+const typeLabel = (t) => (TYPES.find((x) => x[0] === t) || [t, t])[1];
+const SOURCE = {
+  app: "customer app",
+  staff: "staff",
+  order: "Store → Returns",
+  portal: "website",
+  shopify: "Shopify",
+  rto: "RTO",
+  import: "Opswarex",
+};
+
+// The form for a staff-made return and for editing one: items from the order, type, reason, refund.
+// offer = GET /app-requests/order-offer; init = the return being edited (or null for a new one).
+function ReturnForm({ offer, init, onSave, onCancel, saving }) {
+  const lines = offer.eligibility.lines;
+  const mine = Object.fromEntries((init?.items || []).map((i) => [i.lineId, i.quantity]));
+  const [f, setF] = useState({
+    type: init?.type || "return",
+    reason: init?.reason || offer.reasons[0]?.code || "",
+    qty: Object.fromEntries(lines.map((l) => [l.line_id, mine[l.line_id] || 0])),
+    note: init?.note || "",
+    exchangeFor: init?.exchangeFor || "",
+    refundMethod: init?.money?.method || "",
+    charges: init?.money?.charges || 0,
+    exception: init?.exception?.note || "",
+    why: "",
+  });
+  const set = (k, v) => setF((x) => ({ ...x, [k]: v }));
+  const chosen = lines.filter((l) => f.qty[l.line_id] > 0);
+  // A reason outside its window (or not offered for the product) needs an exception note.
+  const outside = chosen.some((l) => {
+    const r = l.reasons.find((x) => x.code === f.reason);
+    return !r || !r.open || (f.type !== "refund_only" && !r.types.includes(f.type));
+  });
+  const refund = ["return", "refund_only"].includes(f.type);
+  const ok =
+    chosen.length &&
+    f.reason &&
+    (!outside || f.exception.trim()) &&
+    (f.type !== "exchange" || f.exchangeFor.trim());
+  const submit = () =>
+    onSave({
+      type: f.type,
+      reason: f.reason,
+      items: chosen.map((l) => ({ line_id: l.line_id, quantity: Number(f.qty[l.line_id]) })),
+      note: f.note,
+      exchangeFor: f.exchangeFor,
+      exception: f.exception,
+      ...(refund && f.refundMethod ? { refundMethod: f.refundMethod } : {}),
+      ...(refund ? { charges: Number(f.charges) || 0 } : {}),
+      ...(init ? { why: f.why } : {}),
+    });
+  return (
+    <div className="return-form">
+      <div className="table-wrap">
+        <table className="table compact">
+          <thead>
+            <tr>
+              <th>Item</th>
+              <th className="num">Paid / unit</th>
+              <th className="num">Can return</th>
+              <th className="num">Quantity</th>
+            </tr>
+          </thead>
+          <tbody>
+            {lines.map((l) => {
+              const max = l.available_quantity + (mine[l.line_id] || 0);
+              return (
+                <tr key={l.line_id}>
+                  <td>
+                    {l.title}
+                    <div className="muted small">
+                      {l.sku}
+                      {l.note ? ` · ${l.note}` : ""}
+                    </div>
+                  </td>
+                  <td className="num">{money(l.unit_paid)}</td>
+                  <td className="num">{max}</td>
+                  <td className="num">
+                    <input
+                      type="number"
+                      min="0"
+                      max={max}
+                      aria-label={`Quantity of ${l.sku}`}
+                      value={f.qty[l.line_id]}
+                      disabled={!max}
+                      onChange={(e) =>
+                        set("qty", {
+                          ...f.qty,
+                          [l.line_id]: Math.max(0, Math.min(max, Number(e.target.value) || 0)),
+                        })
+                      }
+                      style={{ width: 70 }}
+                    />
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+      <div className="row-2">
+        <Field label="Type">
+          <select value={f.type} onChange={(e) => set("type", e.target.value)}>
+            {TYPES.map(([k, l]) => (
+              <option key={k} value={k}>
+                {l}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Reason">
+          <select value={f.reason} onChange={(e) => set("reason", e.target.value)}>
+            {offer.reasons.map((r) => (
+              <option key={r.code} value={r.code}>
+                {r.label}
+              </option>
+            ))}
+          </select>
+        </Field>
+      </div>
+      {f.type === "exchange" && (
+        <Field label="What they want instead" required>
+          <input value={f.exchangeFor} onChange={(e) => set("exchangeFor", e.target.value)} placeholder="size / colour / SKU" />
+        </Field>
+      )}
+      {refund && (
+        <div className="row-2">
+          <Field label="Refund by" hint="Worked out from the rules; recorded only — issue it yourself">
+            <select value={f.refundMethod} onChange={(e) => set("refundMethod", e.target.value)}>
+              <option value="">Policy default</option>
+              <option value="store_credit">Store credit (wallet)</option>
+              <option value="bank">Bank (deduction applies)</option>
+              <option value="none">No refund</option>
+            </select>
+          </Field>
+          <Field label="Other charges (₹)" hint="Taken off the refund">
+            <input type="number" min="0" value={f.charges} onChange={(e) => set("charges", e.target.value)} />
+          </Field>
+        </div>
+      )}
+      {outside && (
+        <Field label="Exception note" required hint="This reason is outside its window or not offered for this product — say why you allow it (kept on the return)">
+          <input value={f.exception} onChange={(e) => set("exception", e.target.value)} />
+        </Field>
+      )}
+      <Field label="Note">
+        <textarea rows={2} value={f.note} onChange={(e) => set("note", e.target.value)} />
+      </Field>
+      {init && (
+        <Field label="Why you changed it (in the history)">
+          <input value={f.why} onChange={(e) => set("why", e.target.value)} />
+        </Field>
+      )}
+      <div style={{ display: "flex", gap: 8 }}>
+        <button className="btn btn-primary" disabled={!ok || saving} onClick={submit}>
+          {init ? "Save changes" : "Make return"}
+        </button>
+        <button className="btn" onClick={onCancel}>
+          Back
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function MoneyBox({ m }) {
+  if (!m || m.itemsValue == null) return null;
+  const row = (l, v, sign = "") =>
+    v ? (
+      <tr>
+        <td>{l}</td>
+        <td className="num">
+          {sign}
+          {money(v)}
+        </td>
+      </tr>
+    ) : null;
+  return (
+    <div className="table-wrap" style={{ maxWidth: 380 }}>
+      <table className="table compact">
+        <tbody>
+          {row("Items (what was paid)", m.itemsValue)}
+          {row("Shipping refunded", m.shipping, "+ ")}
+          {row("Restocking fee", m.fee, "− ")}
+          {row("Other charges", m.charges, "− ")}
+          {row("Store-credit bonus", m.bonus, "+ ")}
+          {row("Bank deduction", m.bankDeduction, "− ")}
+          <tr>
+            <td>
+              <strong>Refund{m.method ? ` (${m.method.replace("_", " ")})` : ""}</strong>
+            </td>
+            <td className="num">
+              <strong>{money(m.refund || 0)}</strong>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
 function Requests() {
-  const [status, setStatus] = useState("requested");
-  const [list, setList] = useState(null);
+  const [params, setParams] = useSearchParams();
+  const [tab, setTab] = useState("requested");
+  const [q, setQ] = useState("");
+  const [qGo, setQGo] = useState("");
+  const [type, setType] = useState("");
+  const [board, setBoard] = useState(null);
   const [open, setOpen] = useState(null);
   const [act, setAct] = useState(null); // { action, note, refundMethod, refundAmount, courier, awb }
+  const [mode, setMode] = useState(null); // null | "edit" | "reopen" | "cancel" | "replace"
+  const [offer, setOffer] = useState(null);
+  const [newRet, setNewRet] = useState(null); // { ref, offer }
+  const [saving, setSaving] = useState(false);
   const load = () =>
     api
-      .get("/app-requests/returns", { params: { status } })
-      .then((r) => setList(r.data))
+      .get("/app-requests/returns-board", { params: { tab, q: qGo, type } })
+      .then((r) => setBoard(r.data))
       .catch((e) => toast(errMsg(e), "error"));
   useEffect(() => {
-    setList(null);
+    setBoard(null);
     load();
-  }, [status]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [tab, qGo, type]); // eslint-disable-line react-hooks/exhaustive-deps
+  // From an order: Customer App?newReturn=#1234 opens the new-return form for it.
+  useEffect(() => {
+    const ref = params.get("newReturn");
+    if (ref) {
+      setNewRet({ ref, offer: null });
+      findOffer(ref);
+      params.delete("newReturn");
+      setParams(params, { replace: true });
+    }
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const findOffer = async (ref) => {
+    try {
+      const r = await api.get("/app-requests/order-offer", { params: { ref } });
+      setNewRet({ ref, offer: r.data });
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+  };
   const show = async (id) => {
     try {
       setOpen((await api.get(`/app-requests/returns/${id}`)).data);
@@ -119,68 +375,99 @@ function Requests() {
       toast(errMsg(e), "error");
     }
   };
-  const doAct = async () => {
+  const close = () => (setOpen(null), setAct(null), setMode(null), setOffer(null));
+  const run = async (fn, msg) => {
+    setSaving(true);
     try {
-      const body = { note: act.note || "" };
-      if (["approve", "closed"].includes(act.action) && act.refundMethod) {
-        body.refundMethod = act.refundMethod;
-        if (act.refundAmount !== "" && act.refundAmount != null)
-          body.refundAmount = Number(act.refundAmount);
-      }
-      if (act.action === "pickup_booked")
-        Object.assign(body, { courier: act.courier || "", awb: act.awb || "" });
-      await api.post(`/app-requests/returns/${open._id}/${act.action}`, body);
-      toast("Saved — the customer app is told");
+      await fn();
+      toast(msg);
       setAct(null);
-      await show(open._id);
+      setMode(null);
+      setOffer(null);
+      if (open) await show(open._id);
       load();
     } catch (e) {
       toast(errMsg(e), "error");
+    } finally {
+      setSaving(false);
     }
   };
-  const refunded = async (undo = false) => {
+  const doAct = () => {
+    const body = { note: act.note || "" };
+    if (["approve", "closed"].includes(act.action) && act.refundMethod) {
+      body.refundMethod = act.refundMethod;
+      if (act.refundAmount !== "" && act.refundAmount != null) body.refundAmount = Number(act.refundAmount);
+    }
+    if (act.action === "pickup_booked") Object.assign(body, { courier: act.courier || "", awb: act.awb || "" });
+    return run(() => api.post(`/app-requests/returns/${open._id}/${act.action}`, body), "Saved — the customer app is told");
+  };
+  const refunded = (undo = false) =>
+    run(() => api.post(`/app-requests/returns/${open._id}/refund-issued`, { undo, ref: act?.ref || "" }), undo ? "Mark removed" : "Marked issued");
+  const startEdit = async () => {
     try {
-      await api.post(`/app-requests/returns/${open._id}/refund-issued`, {
-        undo,
-        ref: act?.ref || "",
-      });
-      await show(open._id);
-      load();
+      const r = await api.get("/app-requests/order-offer", { params: { ref: open.order } });
+      setOffer(r.data);
+      setMode("edit");
     } catch (e) {
       toast(errMsg(e), "error");
     }
   };
-  const gross = open
-    ? open.items.reduce((a, i) => a + (i.unitPrice || 0) * i.quantity, 0)
-    : 0;
+  const slip = async () => {
+    try {
+      const r = await api.get(`/app-requests/returns/${open._id}/slip`, { responseType: "blob" });
+      window.open(URL.createObjectURL(r.data), "_blank");
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+  };
+  const gross = open ? open.items.reduce((a, i) => a + (i.unitPrice || 0) * i.quantity, 0) : 0;
+  const st = open?.stage;
+  const counts = board?.counts || {};
   return (
     <div className="card">
-      <div
-        style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 10 }}
-      >
-        {[
-          "requested",
-          "approved",
-          "pickup_booked",
-          "picked_up",
-          "closed",
-          "rejected",
-          "cancelled",
-          "all",
-        ].map((s) => (
-          <button
-            key={s}
-            className={`btn btn-sm${status === s ? " btn-primary" : ""}`}
-            onClick={() => setStatus(s)}
-          >
-            {STATUS[s] || "All"}
+      <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 10 }}>
+        {TABS.map(([k, l]) => (
+          <button key={k} className={`btn btn-sm${tab === k ? " btn-primary" : ""}`} onClick={() => setTab(k)}>
+            {l}
+            {counts[k] ? <> <span className="tab-count">{counts[k]}</span></> : null}
           </button>
         ))}
       </div>
-      {!list ? (
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10, alignItems: "center" }}>
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            setQGo(q.trim());
+          }}
+          style={{ display: "flex", gap: 6, flex: "1 1 260px" }}
+        >
+          <input
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            placeholder="Return no., order no., AWB, phone or customer"
+            aria-label="Search returns"
+            style={{ flex: 1, minWidth: 0 }}
+          />
+          <button className="btn btn-sm" type="submit">
+            Search
+          </button>
+        </form>
+        <select value={type} onChange={(e) => setType(e.target.value)} aria-label="Type">
+          <option value="">All types</option>
+          {TYPES.map(([k, l]) => (
+            <option key={k} value={k}>
+              {l}
+            </option>
+          ))}
+        </select>
+        <button className="btn btn-sm btn-primary" onClick={() => setNewRet({ ref: "", offer: null })}>
+          New return
+        </button>
+      </div>
+      {!board ? (
         <Spinner />
-      ) : !list.length ? (
-        <p className="muted">Nothing here.</p>
+      ) : !board.list.length ? (
+        <p className="muted">{qGo ? `Nothing matches “${qGo}”.` : "Nothing here."}</p>
       ) : (
         <div className="table-wrap">
           <table className="table">
@@ -190,54 +477,41 @@ function Requests() {
                 <th>Order</th>
                 <th>Type / reason</th>
                 <th>Items</th>
-                <th>Status</th>
+                <th>Stage</th>
                 <th></th>
               </tr>
             </thead>
             <tbody>
-              {list.map((r) => (
+              {board.list.map((r) => (
                 <tr key={r._id}>
                   <td>
-                    <button
-                      className="link-btn"
-                      style={{ fontWeight: 600 }}
-                      onClick={() => show(r._id)}
-                    >
+                    <button className="link-btn" style={{ fontWeight: 600 }} onClick={() => show(r._id)}>
                       {r.number}
                     </button>
-                    <div className="muted small">{when(r.createdAt)}</div>
+                    <div className="muted small">
+                      {when(r.createdAt)} · {SOURCE[r.source] || r.source || "customer app"}
+                    </div>
                   </td>
                   <td>
                     {r.orderName}
                     <div className="muted small">{r.phoneNorm}</div>
                   </td>
                   <td>
-                    {r.type}
-                    <div className="muted small">
-                      {r.reason.replace(/_/g, " ")}
-                    </div>
+                    {typeLabel(r.type)}
+                    <div className="muted small">{r.reason.replace(/_/g, " ")}</div>
                   </td>
-                  <td className="small">
-                    {r.items.map((i) => `${i.quantity} × ${i.sku}`).join(", ")}
+                  <td className="small">{r.items.map((i) => `${i.quantity} × ${i.sku}`).join(", ")}</td>
+                  <td>
+                    <span className={`pill ${STAGE_CLS[r.stage] || ""}`}>{r.stageLabel}</span>
+                    {r.replacementOrder?.label && <div className="small muted">sent: {r.replacementOrder.label}</div>}
+                    {r.decision?.refundMethod && r.decision.refundMethod !== "none" && (
+                      <div className="small muted">
+                        {r.decision.refundIssued ? "refund issued" : `refund to issue: ${money(r.decision.refundAmount)}`}
+                      </div>
+                    )}
                   </td>
                   <td>
-                    <span className={`pill ${CLS[r.status] || ""}`}>
-                      {STATUS[r.status]}
-                    </span>
-                    {r.decision?.refundMethod &&
-                      r.decision.refundMethod !== "none" && (
-                        <div className="small muted">
-                          {r.decision.refundIssued
-                            ? "refund issued"
-                            : `refund to issue: ${money(r.decision.refundAmount)}`}
-                        </div>
-                      )}
-                  </td>
-                  <td>
-                    <button
-                      className="link-btn small"
-                      onClick={() => show(r._id)}
-                    >
+                    <button className="link-btn small" onClick={() => show(r._id)}>
                       Open
                     </button>
                   </td>
@@ -247,45 +521,118 @@ function Requests() {
           </table>
         </div>
       )}
-      <Modal
-        open={!!open}
-        wide
-        title={open ? `${open.number} · ${open.orderName}` : ""}
-        onClose={() => (setOpen(null), setAct(null))}
-      >
+
+      {/* New return (from the list, or from an order) */}
+      <Modal open={!!newRet} wide title="New return" onClose={() => setNewRet(null)}>
+        {newRet && (
+          <>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                findOffer(newRet.ref.trim());
+              }}
+              style={{ display: "flex", gap: 6, marginBottom: 10 }}
+            >
+              <input
+                value={newRet.ref}
+                onChange={(e) => setNewRet({ ref: e.target.value, offer: null })}
+                placeholder="Order number or AWB"
+                aria-label="Order number or AWB"
+                style={{ flex: 1, minWidth: 0 }}
+              />
+              <button className="btn" type="submit" disabled={!newRet.ref.trim()}>
+                Find order
+              </button>
+            </form>
+            {newRet.offer && (
+              <>
+                <p className="small">
+                  <strong>{newRet.offer.order.name}</strong> · {newRet.offer.order.customer?.name} · {newRet.offer.order.paymentMode} {money(newRet.offer.order.total)} · {newRet.offer.order.status}
+                  {newRet.offer.order.deliveredAt ? ` · delivered ${when(newRet.offer.order.deliveredAt)}` : ""}
+                </p>
+                {!newRet.offer.eligibility.lines.some((l) => l.available_quantity > 0) ? (
+                  <p className="muted">{newRet.offer.eligibility.reason || "Nothing left to return on this order."}</p>
+                ) : (
+                  <ReturnForm
+                    offer={newRet.offer}
+                    saving={saving}
+                    onCancel={() => setNewRet(null)}
+                    onSave={async (body) => {
+                      setSaving(true);
+                      try {
+                        const r = await api.post("/app-requests/returns", { ...body, ref: String(newRet.offer.order.id) });
+                        toast(`Return ${r.data.number} made — accepted`);
+                        setNewRet(null);
+                        load();
+                        show(r.data._id);
+                      } catch (e) {
+                        toast(errMsg(e), "error");
+                      } finally {
+                        setSaving(false);
+                      }
+                    }}
+                  />
+                )}
+              </>
+            )}
+          </>
+        )}
+      </Modal>
+
+      <Modal open={!!open} wide title={open ? `${open.number} · ${open.orderName}` : ""} onClose={close}>
         {open && (
           <>
             <p>
-              <span className={`pill ${CLS[open.status] || ""}`}>
-                {STATUS[open.status]}
-              </span>{" "}
-              <strong>{open.type}</strong> — {open.reason.replace(/_/g, " ")}
+              <span className={`pill ${STAGE_CLS[st] || ""}`}>{open.stageLabel}</span> <strong>{typeLabel(open.type)}</strong> — {open.reason.replace(/_/g, " ")}
               {open.exchangeFor && <> · wants: {open.exchangeFor}</>}
+              <span className="muted small"> · from {SOURCE[open.source] || "customer app"}</span>
             </p>
             <p className="small">
-              {open.orderInfo?.customer?.name} · {open.phoneNorm} · order{" "}
-              {open.orderInfo?.paymentMode} {money(open.orderInfo?.total)} ·
-              delivered {when(open.orderInfo?.deliveredAt)}
+              {open.orderInfo?.customer?.name} · {open.phoneNorm} · order {open.orderInfo?.paymentMode} {money(open.orderInfo?.total)} · delivered {when(open.orderInfo?.deliveredAt)}
             </p>
-            <div className="table-wrap">
-              <table className="table compact">
-                <tbody>
-                  {open.items.map((i) => (
-                    <tr key={i.lineId}>
-                      <td>{i.title}</td>
-                      <td>{i.sku}</td>
-                      <td className="num">{i.quantity}</td>
-                      <td className="num">{money(i.unitPrice * i.quantity)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            {open.note && <p className="small">Customer: “{open.note}”</p>}
+            {open.exception?.note && (
+              <p className="small">
+                <strong>Exception:</strong> {open.exception.note} ({open.exception.by})
+              </p>
+            )}
+            {mode === "edit" && offer ? (
+              <ReturnForm
+                offer={offer}
+                init={open}
+                saving={saving}
+                onCancel={() => (setMode(null), setOffer(null))}
+                onSave={(body) => run(() => api.put(`/app-requests/returns/${open._id}`, body), "Saved — refund worked out again")}
+              />
+            ) : (
+              <>
+                <div className="table-wrap">
+                  <table className="table compact">
+                    <tbody>
+                      {open.items.map((i) => (
+                        <tr key={i.lineId}>
+                          <td>{i.title}</td>
+                          <td>{i.sku}</td>
+                          <td className="num">{i.quantity}</td>
+                          <td className="num">{money(i.value ?? i.unitPrice * i.quantity)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <MoneyBox m={open.money} />
+              </>
+            )}
+            {open.note && <p className="small">Note: “{open.note}”</p>}
             <Media list={open.media} />
             {open.pickup?.awb && (
               <p className="small">
                 Pickup: {open.pickup.courier} {open.pickup.awb}
+              </p>
+            )}
+            {open.replacementOrder?.label && (
+              <p className="small">
+                Replacement sent: <strong>{open.replacementOrder.label}</strong> (Shopify {open.replacementOrder.name}) — free, nothing to collect
+                {open.challan ? ` · delivery challan ${open.challan.number} (₹0${open.challan.status === "cancelled" ? ", cancelled" : ""})` : ""}
               </p>
             )}
             {open.decision?.refundMethod && (
@@ -301,22 +648,13 @@ function Requests() {
                 {money(open.decision.refundAmount)} ·{" "}
                 {open.decision.refundIssued ? (
                   <>
-                    issued
-                    {open.decision.refundRef
-                      ? ` (${open.decision.refundRef})`
-                      : ""}{" "}
-                    <button
-                      className="link-btn small"
-                      onClick={() => refunded(true)}
-                    >
+                    issued{open.decision.refundRef ? ` (${open.decision.refundRef})` : ""}{" "}
+                    <button className="link-btn small" onClick={() => refunded(true)}>
                       undo
                     </button>
                   </>
                 ) : open.decision.refundMethod !== "none" ? (
-                  <button
-                    className="link-btn small"
-                    onClick={() => refunded(false)}
-                  >
+                  <button className="link-btn small" onClick={() => refunded(false)}>
                     I've issued it in Shopify / Cashfree
                   </button>
                 ) : null}
@@ -325,110 +663,116 @@ function Requests() {
             <div className="small muted" style={{ margin: "8px 0" }}>
               {open.history.map((h, i) => (
                 <div key={i}>
-                  {when(h.at)} · {STATUS[h.status] || h.status} · {h.by}
+                  {when(h.at)} · {h.stage ? h.stage.replace(/_/g, " ") : STATUS[h.status] || h.status} · {h.by}
                   {h.note ? ` — ${h.note}` : ""}
                 </div>
               ))}
             </div>
-            {!act ? (
+            {mode === "edit" ? null : mode ? (
+              <div className="card" style={{ marginTop: 8 }}>
+                {mode === "replace" ? (
+                  <p className="small">
+                    Makes a Shopify order for {open.items.map((i) => `${i.quantity} × ${i.sku}`).join(", ")} at 100 % discount, tagged “replacement”, marked paid — not COD, nothing collected, never invoiced
+                    {open.type === "exchange" ? ". For another size / colour, change the SKU below." : "."}
+                  </p>
+                ) : null}
+                {mode === "replace" && open.type === "exchange" && (
+                  <Field label="SKU to send (blank = the same item)">
+                    <input value={act?.sku || ""} onChange={(e) => setAct({ ...(act || {}), sku: e.target.value })} />
+                  </Field>
+                )}
+                {mode !== "replace" && (
+                  <Field label={mode === "reopen" ? "Why it is reopened (in the history)" : "Why it is cancelled (the customer sees this)"} required>
+                    <textarea rows={2} value={act?.note || ""} onChange={(e) => setAct({ ...(act || {}), note: e.target.value })} />
+                  </Field>
+                )}
+                <div style={{ display: "flex", gap: 8 }}>
+                  <button
+                    className={`btn ${mode === "cancel" ? "btn-danger" : "btn-primary"}`}
+                    disabled={saving || (mode !== "replace" && !act?.note?.trim())}
+                    onClick={() =>
+                      mode === "replace"
+                        ? run(
+                            () =>
+                              api.post(`/app-requests/returns/${open._id}/replacement-order`, act?.sku?.trim() ? { lines: [{ sku: act.sku.trim(), quantity: open.items.reduce((a, i) => a + i.quantity, 0) }] } : {}),
+                            "Replacement order made"
+                          )
+                        : run(() => api.post(`/app-requests/returns/${open._id}/${mode}`, { note: act.note }), mode === "reopen" ? "Reopened" : "Return cancelled")
+                    }
+                  >
+                    {mode === "replace" ? "Make replacement order" : mode === "reopen" ? "Reopen" : "Cancel return"}
+                  </button>
+                  <button className="btn" onClick={() => (setMode(null), setAct(null))}>
+                    Back
+                  </button>
+                </div>
+              </div>
+            ) : !act ? (
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                 {open.status === "requested" && (
                   <>
-                    <button
-                      className="btn btn-primary"
-                      onClick={() =>
-                        setAct({
-                          action: "approve",
-                          refundMethod:
-                            open.type === "return" ? "store_credit" : "",
-                          refundAmount: "",
-                        })
-                      }
-                    >
+                    <button className="btn btn-primary" onClick={() => setAct({ action: "approve", refundMethod: open.type === "return" ? "store_credit" : "", refundAmount: "" })}>
                       Approve…
                     </button>
-                    <button
-                      className="btn btn-danger"
-                      onClick={() => setAct({ action: "reject", note: "" })}
-                    >
+                    <button className="btn btn-danger" onClick={() => setAct({ action: "reject", note: "" })}>
                       Reject…
                     </button>
                   </>
                 )}
                 {open.status === "approved" && (
-                  <button
-                    className="btn"
-                    onClick={() =>
-                      setAct({ action: "pickup_booked", courier: "", awb: "" })
-                    }
-                  >
+                  <button className="btn" onClick={() => setAct({ action: "pickup_booked", courier: "", awb: "" })}>
                     Pickup booked…
                   </button>
                 )}
                 {["approved", "pickup_booked"].includes(open.status) && (
-                  <button
-                    className="btn"
-                    onClick={() => setAct({ action: "picked_up", note: "" })}
-                  >
+                  <button className="btn" onClick={() => setAct({ action: "picked_up", note: "" })}>
                     Picked up
                   </button>
                 )}
-                {["approved", "pickup_booked", "picked_up"].includes(
-                  open.status,
-                ) && (
-                  <button
-                    className="btn"
-                    onClick={() =>
-                      setAct({
-                        action: "closed",
-                        note: "",
-                        refundMethod: open.decision?.refundMethod || "",
-                      })
-                    }
-                  >
+                {["approved", "pickup_booked", "picked_up"].includes(open.status) && (
+                  <button className="btn" onClick={() => setAct({ action: "closed", note: "", refundMethod: open.decision?.refundMethod || "" })}>
                     Close (received / replaced)…
                   </button>
                 )}
+                {["replacement", "exchange"].includes(open.type) && !open.replacementOrder?.label && !["requested", "rejected", "cancelled"].includes(st) && (
+                  <button className="btn" onClick={() => setMode("replace")}>
+                    Replacement order…
+                  </button>
+                )}
+                {open.editable && !open.replacementOrder?.label && (
+                  <button className="btn" onClick={startEdit}>
+                    Edit…
+                  </button>
+                )}
+                {["requested", "accepted", "pickup_scheduled"].includes(st) && (
+                  <button className="btn" onClick={() => setMode("cancel")}>
+                    Cancel return…
+                  </button>
+                )}
+                {open.reopenTo && (
+                  <button className="btn" onClick={() => setMode("reopen")}>
+                    Reopen…
+                  </button>
+                )}
+                <button className="btn" onClick={slip}>
+                  Slip
+                </button>
               </div>
             ) : (
               <div className="card" style={{ marginTop: 8 }}>
                 {["approve", "closed"].includes(act.action) && (
                   <div className="row-2">
-                    <Field
-                      label="Refund"
-                      hint="Recorded only — issue it yourself in Shopify (store credit) or Cashfree"
-                    >
-                      <select
-                        value={act.refundMethod}
-                        onChange={(e) =>
-                          setAct({ ...act, refundMethod: e.target.value })
-                        }
-                      >
-                        <option value="">
-                          No refund (replacement / exchange)
-                        </option>
-                        <option value="store_credit">
-                          Store credit (wallet) — policy
-                        </option>
-                        <option value="bank">
-                          Bank — exception, 5% deducted
-                        </option>
+                    <Field label="Refund" hint="Recorded only — issue it yourself in Shopify (store credit) or Cashfree">
+                      <select value={act.refundMethod} onChange={(e) => setAct({ ...act, refundMethod: e.target.value })}>
+                        <option value="">No refund (replacement / exchange)</option>
+                        <option value="store_credit">Store credit (wallet) — policy</option>
+                        <option value="bank">Bank — exception, 5% deducted</option>
                         <option value="none">None</option>
                       </select>
                     </Field>
                     {act.refundMethod && act.refundMethod !== "none" && (
-                      <Field
-                        label="Amount (₹)"
-                        hint={`Blank = ${money(act.refundMethod === "bank" ? gross * 0.95 : gross)}`}
-                      >
-                        <input
-                          type="number"
-                          min="0"
-                          value={act.refundAmount}
-                          onChange={(e) =>
-                            setAct({ ...act, refundAmount: e.target.value })
-                          }
-                        />
+                      <Field label="Amount (₹)" hint={`Blank = the rules' figure (${money(act.refundMethod === "bank" ? gross * 0.95 : gross)} before fees)`}>
+                        <input type="number" min="0" value={act.refundAmount} onChange={(e) => setAct({ ...act, refundAmount: e.target.value })} />
                       </Field>
                     )}
                   </div>
@@ -436,42 +780,18 @@ function Requests() {
                 {act.action === "pickup_booked" && (
                   <div className="row-2">
                     <Field label="Courier">
-                      <input
-                        value={act.courier}
-                        onChange={(e) =>
-                          setAct({ ...act, courier: e.target.value })
-                        }
-                      />
+                      <input value={act.courier} onChange={(e) => setAct({ ...act, courier: e.target.value })} />
                     </Field>
                     <Field label="AWB">
-                      <input
-                        value={act.awb}
-                        onChange={(e) =>
-                          setAct({ ...act, awb: e.target.value })
-                        }
-                      />
+                      <input value={act.awb} onChange={(e) => setAct({ ...act, awb: e.target.value })} />
                     </Field>
                   </div>
                 )}
-                <Field
-                  label={
-                    act.action === "reject"
-                      ? "Why (the customer sees this)"
-                      : "Note for the customer (optional)"
-                  }
-                >
-                  <textarea
-                    rows={2}
-                    value={act.note || ""}
-                    onChange={(e) => setAct({ ...act, note: e.target.value })}
-                  />
+                <Field label={act.action === "reject" ? "Why (the customer sees this)" : "Note for the customer (optional)"}>
+                  <textarea rows={2} value={act.note || ""} onChange={(e) => setAct({ ...act, note: e.target.value })} />
                 </Field>
                 <div style={{ display: "flex", gap: 8 }}>
-                  <button
-                    className={`btn ${act.action === "reject" ? "btn-danger" : "btn-primary"}`}
-                    disabled={act.action === "reject" && !act.note?.trim()}
-                    onClick={doAct}
-                  >
+                  <button className={`btn ${act.action === "reject" ? "btn-danger" : "btn-primary"}`} disabled={saving || (act.action === "reject" && !act.note?.trim())} onClick={doAct}>
                     Save
                   </button>
                   <button className="btn" onClick={() => setAct(null)}>
@@ -990,6 +1310,7 @@ function Policy({ admin }) {
           minPhotos: Number(returns.minPhotos) || 1,
           photosAllowed: returns.photosAllowed,
           bankDeductionPct: returns.bankDeductionPct,
+          replacementPosting: returns.replacementPosting || "challan",
           policyText: returns.policyText,
         },
         cancel,
@@ -1019,6 +1340,21 @@ function Policy({ admin }) {
           <input {...num("returns", "bankDeductionPct")} />
         </Field>
       </div>
+      <Field
+        label="Replacement parcels are booked as"
+        hint="A free replacement is never invoiced. The accountant decides how it is booked."
+      >
+        <select
+          disabled={!admin}
+          value={p.returns.replacementPosting || "challan"}
+          onChange={(e) =>
+            setP({ ...p, returns: { ...p.returns, replacementPosting: e.target.value } })
+          }
+        >
+          <option value="challan">Zero-value delivery challan</option>
+          <option value="none">Nothing (no document)</option>
+        </select>
+      </Field>
       <label className="small" style={{ display: "block" }}>
         <input {...chk("returns", "saleNoReturn")} /> Sale / discounted
         products: no change-of-mind return (replacement for damage / defect

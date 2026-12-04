@@ -85,3 +85,11 @@ test("money: fee tiers, shipping only for the whole order, bonus for store credi
   assert.strictEqual(E.refundFor({ type: "replacement", items: [{ lineId: "a", quantity: 1, value: 1000 }], order, reason: "defective", method: "store_credit", policy: p }).refund, 0);
   assert.strictEqual(E.unitPaid({ quantity: 3, total: 1000 }), 333.33);
 });
+
+test("R2: a replacement order is recognised by its mark or by both OrdexaGo tags (not by 'replacement' alone)", () => {
+  const { isReplacement } = require("../src/utils/shopify/invoice");
+  assert.strictEqual(isReplacement({ replacement: { label: "#1-R1" } }), true);
+  assert.strictEqual(isReplacement({ tags: ["replacement", "replacement-of-201563"] }), true);
+  assert.strictEqual(isReplacement({ tags: ["replacement"] }), false); // a store's own tag stays a normal order
+  assert.strictEqual(isReplacement({ tags: [] }), false);
+});

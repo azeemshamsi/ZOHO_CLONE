@@ -29,6 +29,120 @@ router.get(
     res.send(list);
   })
 );
+/* ---------- R2: staff screens ---------- */
+const ST = () => require("../utils/returns/staff");
+const asHttp = (e) => (e.code && e.status ? new HttpError(e.status, e.message) : e);
+const itemsSchema = Joi.array().items(Joi.object({ line_id: Joi.string().max(100).required(), quantity: Joi.number().integer().min(1).max(1000).required() })).min(1).max(50);
+// List with stage tabs + counts, search (return no. / order no. / AWB / phone / customer name), type and source filters.
+router.get(
+  "/returns-board",
+  ah(async (req, res) => {
+    const q = req.query;
+    res.send(await ST().list(storeOrg(req), { tab: String(q.tab || "requested"), q: String(q.q || "").slice(0, 80), type: ["return", "replacement", "exchange", "refund_only"].includes(q.type) ? q.type : "", source: String(q.source || "").slice(0, 20) }));
+  })
+);
+// An order to make a return on: its lines and reasons (open or needing an exception note).
+router.get(
+  "/order-offer",
+  ah(async (req, res) => {
+    try {
+      res.send(await ST().offer(storeOrg(req), String(req.query.ref || "").slice(0, 80), await R.policyOf(storeOrg(req))));
+    } catch (e) {
+      throw asHttp(e);
+    }
+  })
+);
+const staffBody = {
+  type: Joi.string().valid("return", "replacement", "exchange", "refund_only"),
+  reason: Joi.string().max(60),
+  items: itemsSchema,
+  note: Joi.string().allow("").max(1000),
+  exchangeFor: Joi.string().allow("").max(200),
+  exception: Joi.string().allow("").max(500),
+  refundMethod: Joi.string().valid("store_credit", "bank", "none", ""),
+  charges: Joi.number().min(0).max(10000000),
+};
+// A return made by staff (from the list or the order): accepted straight away. Outside the rules (after the window,
+// a reason not allowed for the product) it needs an exception note, kept on the return.
+router.post(
+  "/returns",
+  ah(async (req, res) => {
+    const d = validate(Joi.object({ ...staffBody, ref: Joi.string().max(80).required(), type: staffBody.type.required(), reason: staffBody.reason.required(), items: itemsSchema.required() }), req.body);
+    let r;
+    try {
+      r = await ST().staffCreate(storeOrg(req), d, { by: who(req), policy: await R.policyOf(storeOrg(req)) });
+    } catch (e) {
+      throw asHttp(e);
+    }
+    audit.log(req, "app_return_staff_create", { organization: storeOrg(req), target: r.number, meta: { order: r.orderName, type: r.type, exception: r.exception?.note || "" } });
+    res.status(201).send(r);
+  })
+);
+// Edit an open return (before pickup): money worked out again; every change written in its history and the audit log.
+router.put(
+  "/returns/:id",
+  ah(async (req, res) => {
+    const d = validate(Joi.object({ ...staffBody, why: Joi.string().allow("").max(500) }), req.body);
+    const r = await AppReturn.findOne({ _id: oid(req.params.id), organization: storeOrg(req) });
+    if (!r) throw new HttpError(404, "Request not found");
+    let out;
+    try {
+      out = await ST().edit(r, d, { by: who(req), policy: await R.policyOf(storeOrg(req)) });
+    } catch (e) {
+      throw asHttp(e);
+    }
+    if (out.changes.length) audit.log(req, "app_return_edit", { organization: storeOrg(req), target: r.number, meta: { changes: out.changes.join("; ").slice(0, 900) } });
+    res.send({ ...out.r.toObject(), changes: out.changes });
+  })
+);
+router.post(
+  "/returns/:id/:act(reopen|cancel)",
+  ah(async (req, res) => {
+    const d = validate(Joi.object({ note: Joi.string().allow("").max(1000).default("") }), req.body);
+    const r = await AppReturn.findOne({ _id: oid(req.params.id), organization: storeOrg(req) });
+    if (!r) throw new HttpError(404, "Request not found");
+    try {
+      await ST()[req.params.act](r, { by: who(req), note: d.note });
+    } catch (e) {
+      throw asHttp(e);
+    }
+    audit.log(req, `app_return_${req.params.act}`, { organization: storeOrg(req), target: r.number, meta: { note: d.note, stage: r.stage } });
+    res.send(r);
+  })
+);
+router.get(
+  "/returns/:id/slip",
+  ah(async (req, res) => {
+    const r = await AppReturn.findOne({ _id: oid(req.params.id), organization: storeOrg(req) }).lean();
+    if (!r) throw new HttpError(404, "Request not found");
+    const o = await require("../models/ShopifyOrder").findById(r.order, { customer: 1, shippingAddress: 1 }).lean();
+    ST().slip(r, o, res);
+  })
+);
+// The free replacement order (100 % discount, tag "replacement", never COD) + zero-value delivery challan.
+router.post(
+  "/returns/:id/replacement-order",
+  ah(async (req, res) => {
+    const d = validate(Joi.object({ lines: Joi.array().items(Joi.object({ sku: Joi.string().max(60).required(), title: Joi.string().allow("").max(200), quantity: Joi.number().integer().min(1).max(100).default(1) })).max(20) }), req.body);
+    const r = await AppReturn.findOne({ _id: oid(req.params.id), organization: storeOrg(req) });
+    if (!r) throw new HttpError(404, "Request not found");
+    let out;
+    try {
+      out = await ST().replacementOrder(r, { lines: d.lines, by: who(req), user: req.user, policy: await R.policyOf(storeOrg(req)) });
+    } catch (e) {
+      throw asHttp(e);
+    }
+    audit.log(req, "app_return_replacement_order", { organization: storeOrg(req), target: r.number, meta: { order: out.order.name, label: out.label, challan: out.challan?.number || "" } });
+    res.status(201).send({ return: r, order: { id: out.order._id, name: out.order.name, label: out.label, total: out.order.total, paymentMode: out.order.paymentMode, tags: out.order.tags }, challan: out.challan });
+  })
+);
+router.get(
+  "/challans",
+  ah(async (req, res) => {
+    const { AppChallan } = require("../models/Integration_App");
+    res.send(await AppChallan.find({ organization: storeOrg(req) }).sort({ createdAt: -1 }).limit(300).lean());
+  })
+);
 router.get(
   "/returns/:id",
   ah(async (req, res) => {
@@ -36,7 +150,11 @@ router.get(
     if (!r) throw new HttpError(404, "Request not found");
     const ShopifyOrder = require("../models/ShopifyOrder");
     const o = await ShopifyOrder.findById(r.order, { name: 1, status: 1, total: 1, paymentMode: 1, deliveredAt: 1, lines: 1, customer: 1, shippingAddress: 1 }).lean();
-    res.send({ ...r, orderInfo: o });
+    const EN = require("../utils/returns/engine");
+    const st = EN.stageOf(r);
+    let challan = null;
+    if (r.replacementOrder?.challan) challan = await require("../models/Integration_App").AppChallan.findById(r.replacementOrder.challan, { number: 1, status: 1, total: 1 }).lean();
+    res.send({ ...r, orderInfo: o, stage: st, stageLabel: EN.STAGES[st]?.label, editable: ST().EDITABLE.includes(st), reopenTo: EN.REOPEN[st] || null, challan });
   })
 );
 // Staff actions → stages (R1). "closed" = parcel received / replacement sent: received, then (until QC screens
@@ -251,6 +369,7 @@ router.put(
           minPhotos: Joi.number().integer().min(1).max(6),
           photosAllowed: Joi.boolean(),
           bankDeductionPct: Joi.number().min(0).max(100),
+          replacementPosting: Joi.string().valid("challan", "none"),
           policyText: Joi.string().allow("").max(5000),
           // R1: per-reason settings and product rules
           reasonPolicies: Joi.array()

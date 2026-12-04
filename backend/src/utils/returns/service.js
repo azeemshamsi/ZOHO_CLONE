@@ -50,6 +50,12 @@ async function eligibility(order, policy, { now = Date.now(), staff = false, exc
   for (const l of order.lines || []) {
     if (!(l.quantity > 0)) continue;
     const offer = E.lineOffer(l, policy, { deliveredMs, now });
+    // R2: a free replacement order can still be reported damaged / defective / wrong — for another replacement only
+    // (nothing was paid, so nothing to refund).
+    if (order.replacement) {
+      offer.reasons = offer.reasons.filter((x) => E.RESTRICTED.includes(x.code)).map((x) => ({ ...x, types: x.types.includes("replacement") ? ["replacement"] : [] }));
+      offer.note = offer.note || "Free replacement: report damage or a defect for another replacement";
+    }
     const left = Math.max(0, l.quantity - (used[l.lineId] || 0));
     const open = offer.reasons.filter((x) => x.open || staff);
     for (const x of offer.reasons)
@@ -93,12 +99,12 @@ async function eligibility(order, policy, { now = Date.now(), staff = false, exc
  * Check a request against eligibility and build its items. Throws { status, code, message } errors (the app API
  * turns them into its error format). staff = an exception (after the window / outside a rule) with a note.
  */
-async function validate(order, policy, { type, reason, items, exchangeFor, staff = false, exception }) {
+async function validate(order, policy, { type, reason, items, exchangeFor, staff = false, exception, except, now }) {
   if (staff && type !== "refund_only" && !["return", "replacement", "exchange"].includes(type)) throw err(400, "invalid_type", "Type must be return, replacement, exchange or refund_only");
   if (!staff && type === "refund_only") throw err(400, "invalid_type", "Refund only is for staff");
   if (!policy.returns.reasons.some((x) => x.code === reason)) throw err(400, "invalid_reason", `Reason must be one of: ${policy.returns.reasons.map((x) => x.code).join(", ")}`);
   if (type === "exchange" && !exchangeFor) throw err(400, "exchange_for_required", "Say what they want instead (size / colour / product)");
-  const el = await eligibility(order, policy, { staff: staff && !!exception });
+  const el = await eligibility(order, policy, { staff: staff && !!exception, except, ...(now ? { now: new Date(now).getTime() } : {}) });
   if (!el.eligible && !(staff && exception)) throw err(409, "not_eligible", el.reason || "Nothing on this order can be requested");
   const out = [];
   for (const it of items) {

@@ -76,6 +76,9 @@ const advanceOf = (o) => {
 };
 
 function payment(o, total) {
+  // R2: a free replacement made by OrdexaGo is never COD and collects nothing.
+  const t = o.tags || [];
+  if (t.some((x) => /^replacement$/i.test(x)) && t.some((x) => /^replacement-of-/i.test(x))) return { paymentMode: "prepaid", prepaidAmount: total, codAmount: 0 };
   const gws = o.paymentGatewayNames || [];
   // COD: a COD payment method, a COD tag (checkout apps such as Cashfree tag "CASHFREE - COD" and use the
   // "manual" method), or an order still pending with nothing paid online.

@@ -262,7 +262,7 @@ async function main() {
     await expect("R1: return shows its stage (completed) and stage history", "GET", `/returns/${rr.body.data.id}`, 200, {}, (r) => (r.body.data.stage === "completed" && r.body.data.status === "closed" && r.body.data.history.some((h) => h.stage === "received") && r.body.data.source === "app" ? true : JSON.stringify({ st: r.body.data.stage, s: r.body.data.status })));
     await expect("R1: a returned item can't be requested again → 409", "POST", `/orders/${dlv.id}/returns`, 409, { body: { phone: PH(5), type: "replacement", reason: "defective", items: [{ line_id: l1.line_id, quantity: 1 }], media_ids: [] } }, (r) => (["quantity_too_high", "not_eligible"].includes(r.body.error.code) ? true : r.body.error.code));
     // The test changes the policy: put it back whatever happens (and clear what a crashed earlier run left).
-    const restorePolicy = () => staff("PUT", "/policy", { returns: { reasonPolicies: [], rules: [] } });
+    const restorePolicy = () => staff("PUT", "/policy", { returns: { reasonPolicies: [], rules: [], replacementPosting: "challan" } });
     await restorePolicy();
     try {
     const dupe = await staff("PUT", "/policy", { returns: { rules: [{ name: "Glass", match: { kind: "tag", values: ["glass"] }, action: "exclude" }, { name: "glass", match: { kind: "tag", values: ["x"] }, action: "normal" }] } });
@@ -305,6 +305,76 @@ async function main() {
     } finally {
       const back = await restorePolicy();
       check("R1: policy put back", back.status === 200, `HTTP ${back.status}`);
+    }
+    /* ---- R2: staff screens — list, search, staff-made returns, edit, cancel / reopen, slip, replacement order ---- */
+    await sleep(61000); // stay under the app API's 60 writes a minute
+    try {
+      const raw = async (path) => fetch(`http://127.0.0.1:${process.env.PORT || 8090}/api/app-requests${path}`, { headers: { authorization: `Bearer ${tok}`, "x-org": String(org._id) } });
+      const b1 = await staff("GET", "/returns-board?tab=all");
+      check("R2: return list with stage counts", b1.status === 200 && Array.isArray(b1.body.list) && b1.body.counts.all >= b1.body.list.length && b1.body.counts.completed >= 1, `HTTP ${b1.status} ${JSON.stringify(b1.body.counts)}`);
+      const b2 = await staff("GET", `/returns-board?tab=all&q=${encodeURIComponent(dlv.name)}`);
+      check("R2: search by order number", b2.status === 200 && b2.body.list.length >= 1 && b2.body.list.every((x) => x.orderName === dlv.name), `HTTP ${b2.status} ${b2.body.list?.map((x) => x.orderName)}`);
+      const b3 = await staff("GET", `/returns-board?tab=all&q=${encodeURIComponent(`Run ${runId}`)}&type=replacement`);
+      check("R2: search by customer name + type filter", b3.status === 200 && b3.body.list.every((x) => x.type === "replacement"), `HTTP ${b3.status}`);
+      // a prepaid order, 2 chairs, delivered yesterday
+      const o2 = await mk(PH(9), "prepaid_cashfree", [{ sku: "TEST-CHAIR-01", price: 5000, quantity: 2 }], 3 * 24 * 60);
+      for (const to of ["shipped", "delivered"]) await call("POST", `/sandbox/orders/${o2.id}/advance`, { body: { to, days_ago: 1 } });
+      const of2 = await staff("GET", `/order-offer?ref=${encodeURIComponent(o2.name)}`);
+      check("R2: find an order to make a return on", of2.status === 200 && of2.body.eligibility.lines[0]?.available_quantity === 2 && of2.body.eligibility.lines[0].reasons.length > 0, `HTTP ${of2.status} ${of2.body.message || ""}`);
+      const line2 = of2.body.eligibility.lines[0].line_id;
+      const c2 = await staff("POST", "/returns", { ref: o2.name, type: "return", reason: "other", items: [{ line_id: line2, quantity: 1 }], refundMethod: "bank" });
+      check("R2: staff-made return → accepted, source staff, bank refund − 5 %", c2.status === 201 && c2.body.stage === "accepted" && c2.body.source === "staff" && c2.body.money?.refund === 4750, `HTTP ${c2.status} ${c2.body.message || JSON.stringify(c2.body.money)}`);
+      const e2 = await staff("PUT", `/returns/${c2.body._id}`, { items: [{ line_id: line2, quantity: 2 }], why: "customer sends both" });
+      check("R2: edit → refund worked out again and logged", e2.status === 200 && e2.body.money?.refund === 9500 && e2.body.history.some((h) => /edited: .*items 1×TEST-CHAIR-01 → 2×TEST-CHAIR-01/.test(h.note)), `HTTP ${e2.status} ${e2.body.message || e2.body.money?.refund}`);
+      const e3 = await staff("PUT", `/returns/${c2.body._id}`, { items: [{ line_id: line2, quantity: 3 }] });
+      check("R2: edit to more than was bought → 409", e3.status === 409, `HTTP ${e3.status}`);
+      const x1 = await staff("POST", `/returns/${c2.body._id}/cancel`, { note: "" });
+      check("R2: cancel without a reason → 400", x1.status === 400, `HTTP ${x1.status}`);
+      const x2 = await staff("POST", `/returns/${c2.body._id}/cancel`, { note: "customer kept it" });
+      check("R2: cancel with a reason", x2.status === 200 && x2.body.stage === "cancelled", `HTTP ${x2.status} ${x2.body.message || x2.body.stage}`);
+      const x3 = await staff("POST", `/returns/${c2.body._id}/reopen`, { note: "customer changed their mind again" });
+      check("R2: reopen with a reason → requested, logged", x3.status === 200 && x3.body.stage === "requested" && x3.body.history.some((h) => /^reopened: /.test(h.note)), `HTTP ${x3.status} ${x3.body.message || x3.body.stage}`);
+      const sl = await raw(`/returns/${c2.body._id}/slip`);
+      const slb = Buffer.from(await sl.arrayBuffer());
+      check("R2: return slip (PDF placeholder)", sl.status === 200 && slb.slice(0, 4).toString() === "%PDF", `HTTP ${sl.status}`);
+      // after the window: needs an exception note
+      const o3 = await mk(PH(10), "cod_tagged", [{ sku: "TEST-SHELF-03", price: 1999 }], 20 * 24 * 60);
+      for (const to of ["shipped", "delivered"]) await call("POST", `/sandbox/orders/${o3.id}/advance`, { body: { to, days_ago: 10 } });
+      const of3 = await staff("GET", `/order-offer?ref=${encodeURIComponent(o3.name)}`);
+      const line3 = of3.body.eligibility.lines[0].line_id;
+      const n3 = await staff("POST", "/returns", { ref: o3.name, type: "replacement", reason: "defective", items: [{ line_id: line3, quantity: 1 }] });
+      check("R2: staff return after the window without an exception note → 409", n3.status === 409, `HTTP ${n3.status} ${n3.body.message || ""}`);
+      const y3 = await staff("POST", "/returns", { ref: o3.name, type: "replacement", reason: "defective", items: [{ line_id: line3, quantity: 1 }], exception: "goodwill — loyal customer" });
+      check("R2: … with an exception note → made, note kept", y3.status === 201 && y3.body.exception?.note === "goodwill — loyal customer" && y3.body.money?.refund === 0, `HTTP ${y3.status} ${y3.body.message || ""}`);
+      // replacement order: 100 % discount, tag replacement, never COD, challan ₹0
+      const ro = await staff("POST", `/returns/${y3.body._id}/replacement-order`, {});
+      const rob = ro.body.order || {};
+      check("R2: replacement order → total 0, prepaid (not COD), tagged, named #<order>-R1", ro.status === 201 && rob.total === 0 && rob.paymentMode === "prepaid" && rob.tags.includes("replacement") && rob.label === `${o3.name}-R1`, `HTTP ${ro.status} ${ro.body.message || JSON.stringify(rob)}`);
+      check("R2: … with a zero-value delivery challan", ro.body.challan?.number?.startsWith("DC-") && ro.body.challan.total === 0 && ro.body.challan.lines[0]?.value === 0, JSON.stringify(ro.body.challan));
+      const ro2 = await staff("POST", `/returns/${y3.body._id}/replacement-order`, {});
+      check("R2: a second replacement order for the same return → 409", ro2.status === 409, `HTTP ${ro2.status}`);
+      const ShopifyOrder = require("../src/models/ShopifyOrder");
+      const repl = await ShopifyOrder.findById(rob.id);
+      let refused = "";
+      try {
+        await require("../src/utils/shopify/invoice").invoiceOrder({ org: org._id }, repl, {});
+      } catch (e) {
+        refused = e.message;
+      }
+      check("R2: the replacement order can't be invoiced (not a sale)", /replacement/i.test(refused), refused || "invoiced!");
+      await expect("R2: app API shows the replacement order on the return", "GET", `/returns/${y3.body._id}`, 200, {}, (r) => (r.body.data.replacement_order?.label === `${o3.name}-R1` ? true : JSON.stringify(r.body.data.replacement_order)));
+      for (const to of ["shipped", "delivered"]) await call("POST", `/sandbox/orders/${rob.id}/advance`, { body: { to, days_ago: 0 } });
+      await expect("R2: a delivered replacement can be reported damaged — for another replacement only", "GET", `/orders/${rob.id}/returns/eligibility?phone=${PH(10)}`, 200, {}, (r) => { const l = r.body.data.lines[0]; return r.body.data.eligible && l.allowed_types.join() === "replacement" && l.allowed_reasons.every((x) => ["damaged_in_transit", "defective", "wrong_product"].includes(x)) ? true : JSON.stringify([l?.allowed_types, l?.allowed_reasons]); });
+      await expect("R2: app API marks the order as a replacement", "GET", `/orders/${rob.id}?phone=${PH(10)}`, 200, {}, (r) => (r.body.data.replacement_for?.label === `${o3.name}-R1` ? true : JSON.stringify(r.body.data.replacement_for)));
+      const ed = await staff("PUT", `/returns/${y3.body._id}`, { note: "x" });
+      check("R2: no edits once the replacement order is made → 409", ed.status === 409, `HTTP ${ed.status}`);
+      const xc = await staff("POST", `/returns/${y3.body._id}/cancel`, { note: "self-test" });
+      const ch = await staff("GET", "/challans");
+      check("R2: cancelling the return cancels (keeps) its challan", xc.status === 200 && ch.body.find((c) => c._id === ro.body.challan._id)?.status === "cancelled", `HTTP ${xc.status}`);
+      const pp = await staff("PUT", "/policy", { returns: { replacementPosting: "none" } });
+      check("R2: replacement booking is a setting (challan / none)", pp.status === 200 && pp.body.returns?.replacementPosting === "none", `HTTP ${pp.status} ${pp.body.returns?.replacementPosting}`);
+    } finally {
+      await restorePolicy();
     }
   } else check("staff side (approve / reject)", false, "no test admin yet — add the TEST_ADMIN_EMAIL / TEST_ADMIN_PASSWORD secrets");
 

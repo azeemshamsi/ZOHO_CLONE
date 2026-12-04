@@ -171,7 +171,7 @@ async function main() {
   await modal.getByRole("button", { name: "Close (received / replaced)…" }).click();
   await modal.getByRole("button", { name: "Save", exact: true }).click();
   await toastOk();
-  check("closed", await modal.getByText("Closed").first().isVisible());
+  check("closed (completed)", await modal.getByText("Completed").first().isVisible());
   await modal.getByRole("button", { name: "I've issued it in Shopify / Cashfree" }).click();
   await toastOk();
   check("refund marked issued", await modal.getByText(/issued/).first().isVisible());
@@ -189,11 +189,67 @@ async function main() {
   await toastOk();
   check("rejected", await modal.getByText("Rejected").first().isVisible());
   await closeModal();
-  for (const s of ["Approved", "Pickup booked", "Picked up", "Closed", "Rejected", "Withdrawn by customer", "All"]) {
-    await page.getByRole("button", { name: s, exact: true }).first().click();
+  const STAGE_TABS = ["Accepted", "Pickup scheduled", "On the way back", "Received", "Refund to issue", "Completed", "Rejected", "Cancelled", "All", "Waiting for you"];
+  for (const s of STAGE_TABS) {
+    await page.getByRole("button", { name: new RegExp(`^${s}( \\d+)?$`) }).first().click();
     await page.waitForTimeout(500);
   }
-  check("every status filter loads", !apiFails.some((x) => x.includes("/app-requests/returns")), apiFails.filter((x) => x.includes("/app-requests/returns")).join("; "));
+  check("every stage tab loads", !apiFails.some((x) => x.includes("/app-requests/returns")), apiFails.filter((x) => x.includes("/app-requests/returns")).join("; "));
+  const cnt = await page.getByRole("button", { name: /^Completed \d+$/ }).count();
+  check("stage tabs show counts", cnt === 1);
+
+  /* R2: new return from the list, edit, replacement order, cancel / reopen, search, from an order */
+  const o4 = await mk("cod_tagged", [{ sku: "TEST-SHELF-03", price: 1999, quantity: 2 }], 3 * 1440);
+  for (const to of ["shipped", "delivered"]) await call("POST", `/sandbox/orders/${o4.id}/advance`, { body: { to, days_ago: 1 } });
+  await page.getByRole("button", { name: "New return", exact: true }).click();
+  await page.waitForTimeout(400);
+  const nm = page.locator(".modal").last();
+  await nm.getByLabel("Order number or AWB").fill(o4.name);
+  await nm.getByRole("button", { name: "Find order" }).click();
+  await page.waitForTimeout(1000);
+  check("R2: new return finds the order and its items", await nm.getByLabel("Quantity of TEST-SHELF-03").isVisible());
+  await nm.getByLabel("Quantity of TEST-SHELF-03").fill("1");
+  await nm.locator("label", { hasText: "Type" }).locator("select").selectOption("replacement");
+  await shot("r2-new-return");
+  await nm.getByRole("button", { name: "Make return" }).click();
+  await page.waitForTimeout(1500);
+  const dm = page.locator(".modal").last();
+  check("R2: staff-made return opens, accepted", (await dm.getByText("Accepted").first().isVisible()) && (await dm.getByText("from staff").isVisible()));
+  await dm.getByRole("button", { name: "Edit…" }).click();
+  await page.waitForTimeout(1000);
+  await dm.getByLabel("Quantity of TEST-SHELF-03").fill("2");
+  await dm.locator("label", { hasText: "Why you changed it" }).locator("input").fill("UI check: both shelves");
+  await dm.getByRole("button", { name: "Save changes" }).click();
+  await page.waitForTimeout(1200);
+  check("R2: edit saved and logged", await dm.getByText(/edited: .*items 1×TEST-SHELF-03 → 2×TEST-SHELF-03/).isVisible());
+  await dm.getByRole("button", { name: "Replacement order…" }).click();
+  await dm.getByRole("button", { name: "Make replacement order" }).click();
+  await page.waitForTimeout(1500);
+  check("R2: replacement order made (#order-R1, challan ₹0)", (await dm.getByText(`${o4.name}-R1`).first().isVisible()) && (await dm.getByText(/delivery challan DC-\d+ \(₹0\)/).isVisible()));
+  check("R2: no edit once the replacement is made", !(await dm.getByRole("button", { name: "Edit…" }).count()));
+  await shot("r2-replacement");
+  await dm.getByRole("button", { name: "Cancel return…" }).click();
+  check("R2: cancel needs a reason", await dm.getByRole("button", { name: "Cancel return", exact: true }).isDisabled());
+  await dm.locator("textarea").fill("UI check: customer kept it");
+  await dm.getByRole("button", { name: "Cancel return", exact: true }).click();
+  await page.waitForTimeout(1200);
+  check("R2: cancelled, challan cancelled too", (await dm.getByText("Cancelled").first().isVisible()) && (await dm.getByText(/₹0, cancelled/).isVisible()));
+  await dm.getByRole("button", { name: "Reopen…" }).click();
+  await dm.locator("textarea").fill("UI check: reopened");
+  await dm.getByRole("button", { name: "Reopen", exact: true }).click();
+  await page.waitForTimeout(1200);
+  check("R2: reopened → requested, reason in the history", (await dm.getByText("Requested").first().isVisible()) && (await dm.getByText(/reopened: UI check: reopened/).isVisible()));
+  await dm.getByRole("button", { name: "Close", exact: true }).click();
+  await page.waitForTimeout(300);
+  await page.getByLabel("Search returns").fill(o4.name);
+  await page.getByRole("button", { name: "Search", exact: true }).click();
+  await page.getByRole("button", { name: /^All( \d+)?$/ }).first().click();
+  await page.waitForTimeout(900);
+  check("R2: search by order number", (await page.locator("tbody tr", { hasText: o4.name }).count()) >= 1 && !(await page.locator("tbody tr", { hasText: o.name }).count()));
+  await page.goto(`${APP}/customer-app?newReturn=${encodeURIComponent(o4.name)}`, { waitUntil: "networkidle" });
+  await page.waitForTimeout(1000);
+  check("R2: 'Create return' link from an order opens the form for it", await page.locator(".modal").last().getByText(o4.name).first().isVisible());
+  await page.locator(".modal").last().getByRole("button", { name: "Close", exact: true }).click();
 
   /* Cancellations: mark refunded (asks for a reference) */
   await tab("Cancellations");
@@ -272,7 +328,7 @@ async function main() {
     const mp = await m.newPage();
     mp.on("pageerror", (e) => consoleErrors.push(`page error (phone): ${e.message.slice(0, 200)}`));
     await mp.goto(`${APP}/customer-app`, { waitUntil: "networkidle" });
-    await mp.getByRole("button", { name: "All", exact: true }).first().click();
+    await mp.getByRole("button", { name: /^All( \d+)?$/ }).first().click();
     await mp.waitForTimeout(800);
     const over = await mp.evaluate(() => document.documentElement.scrollWidth - 390); // the phone's real width (a phone browser widens innerWidth to fit wide content)
     check("phone width: page doesn't scroll sideways", over <= 2, `${over}px wider`);

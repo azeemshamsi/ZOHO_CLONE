@@ -47,6 +47,7 @@ function spec() {
       type: "object",
       properties: {
         id: { type: "string" },
+        replacement_for: { type: "object", nullable: true, description: "Added in R2: this order is a free replacement (100 % discount, never COD, nothing to collect) for a return on another order", properties: { order_name: { type: "string", example: "#201563" }, return_number: { type: "string", example: "RR-00012" }, label: { type: "string", example: "#201563-R1" } } },
         shopify_order_id: { type: "string" },
         shopify_order_gid: { type: "string" },
         name: { type: "string", example: "#200128" },
@@ -105,6 +106,7 @@ function spec() {
         status: { type: "string", enum: ["requested", "approved", "rejected", "pickup_booked", "picked_up", "closed", "cancelled"], description: "Unchanged. Follows the stage: requested→requested, accepted→approved, pickup_scheduled→pickup_booked, picked_up / in_transit / rto_in_transit→picked_up, received / qc_completed / refund_pending / refunded / completed→closed" },
         stage: { type: "string", enum: ["requested", "accepted", "rejected", "pickup_scheduled", "picked_up", "in_transit", "rto_in_transit", "received", "qc_completed", "refund_pending", "refunded", "completed", "cancelled"], description: "Added in R1: the detailed stage" },
         stage_label: { type: "string", example: "Pickup scheduled" },
+        replacement_order: { type: "object", nullable: true, description: "Added in R2: the free replacement order staff made for this return", properties: { name: { type: "string", description: "Shopify's order name" }, label: { type: "string", example: "#201563-R1" } } },
         source: { type: "string", enum: ["app", "staff", "order", "portal", "shopify", "rto", "import"], description: "Where the return came from (order = Store → Returns in OrdexaGo; import = handled in Opswarex)" },
         money: { type: "object", nullable: true, description: "Added in R1: the refund worked out from the rules", properties: { items_value: { type: "number", description: "What the customer paid for these items (order discounts spread over lines)" }, shipping: { type: "number" }, restocking_fee: { type: "number" }, charges: { type: "number" }, store_credit_bonus: { type: "number" }, bank_deduction: { type: "number" }, refund_amount: { type: "number" }, method: { type: "string", nullable: true } } },
         decision: { type: "object", nullable: true, properties: { at: { type: "string" }, note: { type: "string" }, refund_method: { type: "string", enum: ["store_credit", "bank", "none"], nullable: true }, refund_amount: { type: "number", nullable: true }, deduction_pct: { type: "number", nullable: true }, refund_issued: { type: "boolean" } } },

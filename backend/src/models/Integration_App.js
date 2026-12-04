@@ -113,6 +113,9 @@ const AppPolicy = mongoose.model(
         photosAllowed: { type: Boolean, default: true },
         refundDefault: { type: String, default: "store_credit" },
         bankDeductionPct: { type: Number, default: 5 },
+        // R2: how a replacement parcel is booked. "challan" = a zero-value delivery challan (India's choice, accountant
+        // to confirm); "none" = nothing booked. Switchable so the accountant's answer is a setting, not a code change.
+        replacementPosting: { type: String, enum: ["challan", "none"], default: "challan" },
         policyText: { type: String, default: "" },
         // Per-reason settings (R1). A reason without an entry uses the defaults above.
         reasonPolicies: {
@@ -219,6 +222,8 @@ const AppReturn = mongoose.model(
       pickup: { courier: String, awb: String, trackingUrl: String },
       history: { type: [historyItem], default: [] },
       createdByKey: { type: ObjectId, ref: "AppKey" },
+      // R2: the replacement parcel sent for this return (a Shopify order at 100 % discount, tag "replacement").
+      replacementOrder: { order: { type: ObjectId, ref: "ShopifyOrder" }, name: String, label: String, at: Date, by: String, challan: { type: ObjectId, ref: "AppChallan" } },
     },
     { timestamps: true }
   )
@@ -294,4 +299,30 @@ const AppMedia = mongoose.model(
   )
 );
 
-module.exports = { AppKey, AppIdem, AppWebhook, AppWebhookDelivery, AppPolicy, AppReturn, AppReview, AppCancel, AppMedia };
+// R2: zero-value delivery challan for a replacement parcel (goods out, no sale, no money). No ledger entry: the
+// value is nil. Cancelled, never deleted.
+const AppChallan = mongoose.model(
+  "AppChallan",
+  new mongoose.Schema(
+    {
+      organization: { type: ObjectId, ref: "Organization", required: true, index: true },
+      number: { type: String, required: true }, // DC-00001
+      date: { type: Date, default: Date.now },
+      purpose: { type: String, default: "replacement" },
+      order: { type: ObjectId, ref: "ShopifyOrder" }, // the replacement order
+      orderName: String,
+      originalOrder: { type: ObjectId, ref: "ShopifyOrder" },
+      originalName: String,
+      return: { type: ObjectId, ref: "AppReturn" },
+      returnNumber: String,
+      customer: { name: String, phone: String, address: String },
+      lines: { type: [{ _id: false, sku: String, title: String, quantity: Number, value: { type: Number, default: 0 } }], default: [] },
+      total: { type: Number, default: 0 },
+      status: { type: String, enum: ["open", "cancelled"], default: "open" },
+      by: String,
+    },
+    { timestamps: true }
+  )
+);
+
+module.exports = { AppKey, AppIdem, AppWebhook, AppWebhookDelivery, AppPolicy, AppReturn, AppReview, AppCancel, AppMedia, AppChallan };

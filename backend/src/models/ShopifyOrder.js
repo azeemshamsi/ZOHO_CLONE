@@ -117,6 +117,9 @@ const shopifyOrderSchema = new mongoose.Schema(
       ],
       default: "new",
     },
+    // R2: this order is a free replacement for a return ({ of, ofName, returnId, returnNumber, label }): never
+    // invoiced, never COD, no money; left out of sales, store credit and marketing.
+    replacement: { type: mongoose.Schema.Types.Mixed },
     returnStatus: String, // Shopify's
     shopifyReturnId: String,
     returnedAt: Date,
