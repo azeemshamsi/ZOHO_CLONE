@@ -63,7 +63,7 @@ const echoes = [];
 if (sandbox.on) {
   router.post("/sandbox/webhook-echo", express.raw({ type: () => true, limit: "1mb" }), (req, res) => {
     echoes.unshift({ at: new Date().toISOString(), headers: { event: req.get("x-ordexago-event"), signature: req.get("x-ordexago-signature"), delivery: req.get("x-ordexago-delivery") }, body: Buffer.isBuffer(req.body) ? req.body.toString("utf8") : JSON.stringify(req.body ?? "") }); // JSON already parsed by the app: re-serialised (same bytes for OrdexaGo's own payloads)
-    echoes.length = Math.min(echoes.length, 100);
+    echoes.length = Math.min(echoes.length, 500); // the self-test makes many events before it reads them
     res.json({ ok: true });
   });
 }
