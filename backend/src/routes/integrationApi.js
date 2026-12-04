@@ -406,7 +406,7 @@ router.put(
     res.status(r.done ? 201 : 200).json({ data: { ...r.out, ...(r.done ? { media: r.media } : {}) } });
   })
 );
-async function mediaList(org, ids, policy, { requireVideo = false } = {}) {
+async function mediaList(org, ids, policy, { requireVideo = false, minPhotos = 0 } = {}) {
   const uniq = [...new Set(ids || [])];
   if (uniq.length > policy.uploads.maxFilesPerRequest) throw new ApiError(400, "too_many_files", `Up to ${policy.uploads.maxFilesPerRequest} files`);
   const out = [];
@@ -416,7 +416,9 @@ async function mediaList(org, ids, policy, { requireVideo = false } = {}) {
     if (m.attached) throw new ApiError(400, "upload_used", `Upload ${id} is already attached to another request`);
     out.push({ id: m.id, kind: m.kind, type: m.type, size: m.size, name: m.name });
   }
+  if (!policy.returns.videoAllowed && out.some((m) => m.kind === "video")) throw new ApiError(400, "video_not_allowed", "Videos aren't accepted — send photos");
   if (requireVideo && !out.some((m) => m.kind === "video")) throw new ApiError(400, "video_required", "An unedited unboxing video is required");
+  if (out.filter((m) => m.kind === "image").length < minPhotos) throw new ApiError(400, "photo_required", minPhotos > 1 ? `Add at least ${minPhotos} photos` : "Add at least one photo");
   return out;
 }
 
@@ -431,11 +433,10 @@ router.get(
         sale_no_change_of_mind_return: p.returns.saleNoReturn,
         reasons: p.returns.reasons,
         restricted_reasons: R.RESTRICTED_REASONS,
-        video_required: p.returns.videoRequired,
-        photos_allowed: p.returns.photosAllowed,
+        ...R.mediaRules(p.returns),
         refund_default: p.returns.refundDefault,
         bank_refund_deduction_pct: p.returns.bankDeductionPct,
-        uploads: { image_max_mb: p.uploads.imageMaxMb, video_max_mb: p.uploads.videoMaxMb, max_files: p.uploads.maxFilesPerRequest, types: ["image/jpeg", "image/png", "image/webp", "image/heic", "video/mp4", "video/quicktime"] },
+        uploads: { image_max_mb: p.uploads.imageMaxMb, video_max_mb: p.uploads.videoMaxMb, max_files: p.uploads.maxFilesPerRequest, types: ["image/jpeg", "image/png", "image/webp", "image/heic", ...(p.returns.videoAllowed ? ["video/mp4", "video/quicktime"] : [])] },
         cancel: { window_minutes: p.cancel.windowMinutes, before_courier_booking_only: p.cancel.beforeBookingOnly, sale_no_cancel: p.cancel.saleNoCancel },
         policy_text: p.returns.policyText || "",
         approval: "Every request is approved or rejected by staff",
@@ -491,8 +492,9 @@ router.post(
       const ol = o.lines.find((x) => x.lineId === it.line_id);
       items.push({ lineId: it.line_id, sku: l.sku, title: l.title, quantity: it.quantity, unitPrice: ol?.quantity ? Math.round((ol.total / ol.quantity) * 100) / 100 : 0 });
     }
-    const media = await mediaList(req.org, d.media_ids, policy, { requireVideo: !!policy.returns.videoRequired });
-    if (!policy.returns.photosAllowed && media.some((m) => m.kind === "image")) throw new ApiError(400, "photos_not_allowed", "Photos aren't accepted — send the video only");
+    const mr = R.mediaRules(policy.returns);
+    const media = await mediaList(req.org, d.media_ids, policy, { requireVideo: mr.video_required, minPhotos: mr.min_photos });
+    if (!policy.returns.photosAllowed && media.some((m) => m.kind === "image")) throw new ApiError(400, "photos_not_allowed", "Photos aren't accepted — send a video");
     const r = await AppReturn.create({
       organization: req.org,
       number: await nextNumber(req.org),

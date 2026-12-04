@@ -44,9 +44,10 @@ const UNSUPPORTED = () => err(415, "unsupported_type", "Only JPEG, PNG, WEBP, HE
 
 function limits(policy) {
   const img = Math.min(HARD_MAX, (policy.uploads.imageMaxMb || 10) * MB);
-  const vid = Math.min(HARD_MAX, (policy.uploads.videoMaxMb || 300) * MB);
-  return { image: img, video: vid, any: Math.max(img, vid) };
+  const vid = policy.returns?.videoAllowed === false ? 0 : Math.min(HARD_MAX, (policy.uploads.videoMaxMb || 300) * MB);
+  return { image: img, video: vid, any: Math.max(img, vid), videoOff: vid === 0 };
 }
+const VIDEO_OFF = () => err(415, "video_not_allowed", "Videos aren't accepted — send photos (JPEG, PNG, WEBP or HEIC)");
 const tooLarge = (kind, max) => err(413, "too_large", `${kind === "video" ? "Videos" : kind === "image" ? "Photos" : "Files"} can be up to ${Math.round(max / MB)} MB`);
 
 async function freeBytes() {
@@ -94,6 +95,7 @@ async function readHead(file) {
 async function finish(rec, tmp, head, size, lim) {
   const s = sniff(head);
   if (!s) throw UNSUPPORTED();
+  if (s.kind === "video" && lim.videoOff) throw VIDEO_OFF();
   if (size > lim[s.kind]) throw tooLarge(s.kind, lim[s.kind]);
   const rel = finalPath(rec._id, s.ext);
   await fsp.mkdir(path.join(DIR, path.dirname(rel)), { recursive: true });
@@ -106,6 +108,7 @@ async function finish(rec, tmp, head, size, lim) {
 /* ---------- one request: the body streams to disk ---------- */
 async function saveStream(org, keyId, req, policy) {
   const lim = limits(policy);
+  if (lim.videoOff && /^video\//.test(String(req.headers["content-type"] || ""))) throw VIDEO_OFF();
   const declared = Number(req.headers["content-length"] || 0);
   if (declared > lim.any) throw tooLarge(null, lim.any);
   await roomFor(declared || lim.any);
@@ -129,6 +132,7 @@ async function startSession(org, keyId, { size, content_type }, policy) {
   const lim = limits(policy);
   const kind = /^video\//.test(content_type || "") ? "video" : /^image\//.test(content_type || "") ? "image" : null;
   if (!kind) throw UNSUPPORTED();
+  if (kind === "video" && lim.videoOff) throw VIDEO_OFF();
   if (size > lim[kind]) throw tooLarge(kind, lim[kind]);
   await roomFor(size);
   const rec = await AppMedia.create({ organization: org, key: keyId || undefined, state: "uploading", kind, size, received: 0, expiresAt: new Date(Date.now() + SESSION_HOURS * 3600000) });
@@ -181,6 +185,10 @@ async function putChunk(org, id, req, policy) {
     if (mt.count() !== len) {
       await fsp.truncate(tmp, r.received).catch(() => {});
       throw err(400, "bad_range", `Got ${mt.count()} bytes, Content-Range says ${len}`);
+    }
+    if (start === 0 && sniff(mt.head())?.kind === "video" && limits(policy).videoOff) {
+      await fsp.truncate(tmp, 0).catch(() => {});
+      throw VIDEO_OFF();
     }
     if (start === 0 && !sniff(mt.head())) {
       await fsp.truncate(tmp, 0).catch(() => {});

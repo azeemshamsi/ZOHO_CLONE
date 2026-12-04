@@ -116,8 +116,11 @@ function spec() {
         eligible: { type: "boolean" },
         reason: { type: "string" },
         deadline: { type: "string", format: "date-time", nullable: true },
-        video_required: { type: "boolean" },
+        video_required: { type: "boolean", description: "India: false" },
+        video_allowed: { type: "boolean", description: "India: false — video uploads are refused (415 video_not_allowed)" },
         photos_allowed: { type: "boolean" },
+        photo_required: { type: "boolean", description: "India: true" },
+        min_photos: { type: "integer", description: "Photos needed on every request (India: 1)" },
         reasons: { type: "array", items: { type: "object", properties: { code: { type: "string" }, label: { type: "string" } } } },
         lines: { type: "array", items: { type: "object", properties: { line_id: { type: "string" }, sku: { type: "string" }, title: { type: "string" }, quantity: { type: "integer" }, available_quantity: { type: "integer" }, sale: { type: "boolean" }, non_returnable: { type: "boolean" }, allowed_types: { type: "array", items: { type: "string" } }, allowed_reasons: { type: "array", items: { type: "string" } }, note: { type: "string" } } } },
       },
@@ -185,7 +188,7 @@ function spec() {
       post: {
         summary: "Request a return, replacement or exchange (waits for staff approval)",
         parameters: [orderRef, idem],
-        requestBody: body({ type: "object", required: ["phone", "type", "reason", "items"], properties: { phone, type: { type: "string", enum: ["return", "replacement", "exchange"] }, reason: { type: "string", example: "damaged_in_transit" }, items: { type: "array", items: { type: "object", required: ["line_id", "quantity"], properties: { line_id: { type: "string" }, quantity: { type: "integer" } } } }, note: { type: "string" }, exchange_for: { type: "string", description: "Required for exchange" }, media_ids: { type: "array", items: { type: "string" }, description: "From POST /uploads; an unboxing video is required by default" } } }),
+        requestBody: body({ type: "object", required: ["phone", "type", "reason", "items"], properties: { phone, type: { type: "string", enum: ["return", "replacement", "exchange"] }, reason: { type: "string", example: "damaged_in_transit" }, items: { type: "array", items: { type: "object", required: ["line_id", "quantity"], properties: { line_id: { type: "string" }, quantity: { type: "integer" } } } }, note: { type: "string" }, exchange_for: { type: "string", description: "Required for exchange" }, media_ids: { type: "array", items: { type: "string" }, description: "From POST /uploads. Photos only for India: at least min_photos (1) required (400 photo_required); videos refused unless the policy allows them (400 video_not_allowed)." } } }),
         responses: { 201: ok(ref("Return"), "Created"), ...errs(400, 401, 403, 404, 409) },
       },
     },
@@ -202,12 +205,12 @@ function spec() {
     "/returns": { get: { summary: "Requests by phone or order", parameters: [q("phone", { type: "string" }), q("order", { type: "string" }), q("status", { type: "string" }), q("limit", { type: "integer" })], responses: { 200: ok({ type: "array", items: ref("Return") }), ...errs(400, 401) } } },
     "/returns/{id}": {
       get: { summary: "One request", parameters: [idPath()], responses: { 200: ok(ref("Return")), ...errs(401, 404) } },
-      patch: { summary: "Add a note / more photos or video while it waits for staff", parameters: [idPath(), idem], requestBody: body({ type: "object", required: ["phone"], properties: { phone, note: { type: "string" }, exchange_for: { type: "string" }, add_media_ids: { type: "array", items: { type: "string" } } } }), responses: { 200: ok(ref("Return")), ...errs(400, 401, 403, 404, 409) } },
+      patch: { summary: "Add a note / more photos while it waits for staff", parameters: [idPath(), idem], requestBody: body({ type: "object", required: ["phone"], properties: { phone, note: { type: "string" }, exchange_for: { type: "string" }, add_media_ids: { type: "array", items: { type: "string" } } } }), responses: { 200: ok(ref("Return")), ...errs(400, 401, 403, 404, 409) } },
     },
     "/returns/{id}/cancel": { post: { summary: "Customer withdraws the request (requested / approved only)", parameters: [idPath(), idem], requestBody: body({ type: "object", required: ["phone"], properties: { phone, reason: { type: "string" } } }), responses: { 200: ok(ref("Return")), ...errs(401, 403, 404, 409) } } },
     "/uploads": {
       post: {
-        summary: "Upload one photo or video in a single request (raw bytes as the body, streamed to disk). Photos JPEG/PNG/WEBP/HEIC up to 10 MB, videos MP4/MOV up to 300 MB (admin settings, see /returns/policy). Returns an id for media_ids. For videos over ~50 MB on mobile data, use a resumable upload (/uploads/sessions).",
+        summary: "Upload one photo in a single request (raw bytes as the body, streamed to disk). Photos JPEG/PNG/WEBP/HEIC up to 10 MB. Videos (MP4/MOV, up to 300 MB) only while the admin allows them — India has them off, so a video gets 415 video_not_allowed (see /returns/policy). Returns an id for media_ids. For videos over ~50 MB on mobile data, use a resumable upload (/uploads/sessions).",
         parameters: [idem],
         requestBody: { required: true, content: { "image/jpeg": { schema: { type: "string", format: "binary" } }, "image/png": { schema: { type: "string", format: "binary" } }, "video/mp4": { schema: { type: "string", format: "binary" } }, "video/quicktime": { schema: { type: "string", format: "binary" } } } },
         responses: { 201: ok(ref("Media"), "Created"), ...errs(400, 401, 413, 415, 507) },

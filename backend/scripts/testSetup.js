@@ -64,6 +64,8 @@ async function main() {
   await R.policyOf(org._id);
   // Video limit raised from 50 to 300 MB (Dec 2026): move the test policy along if it still has the old default.
   await require("../src/models/Integration_App").AppPolicy.updateOne({ organization: org._id, "uploads.videoMaxMb": 50 }, { $set: { "uploads.videoMaxMb": 300 } });
+  // Photos only (India, 4 Dec 2026): videos off, at least one photo — moved once on the test policy.
+  await require("../src/models/Integration_App").AppPolicy.updateOne({ organization: org._id, "returns.videoAllowed": { $exists: false } }, { $set: { "returns.videoAllowed": false, "returns.videoRequired": false, "returns.photoRequired": true, "returns.minPhotos": 1 } });
   if (!(await CourierAccount.exists({ organization: org._id }))) await CourierAccount.create({ organization: org._id, carrier: "custom", name: "Test Courier", active: true, rateCard: { enabled: true, default_zone: "A", zones: [{ zone: "A", slabs: [{ up_to_kg: 10, price: 100 }], additional_per_kg: 10 }] } });
   for (const [pincode, state, district] of [["247001", "Uttar Pradesh", "Saharanpur"], ["110001", "Delhi", "New Delhi"], ["560001", "Karnataka", "Bangalore"], ["400001", "Maharashtra", "Mumbai"], ["700001", "West Bengal", "Kolkata"]])
     await PincodeLookup.updateOne({ pincode }, { $set: { pincode, state, district, at: new Date() } }, { upsert: true });

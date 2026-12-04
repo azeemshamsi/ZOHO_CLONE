@@ -985,6 +985,9 @@ function Policy({ admin }) {
           nonReturnableTags: returns.nonReturnableTags,
           reasons: returns.reasons,
           videoRequired: returns.videoRequired,
+          videoAllowed: returns.videoAllowed,
+          photoRequired: returns.photoRequired,
+          minPhotos: Number(returns.minPhotos) || 1,
           photosAllowed: returns.photosAllowed,
           bankDeductionPct: returns.bankDeductionPct,
           policyText: returns.policyText,
@@ -1022,12 +1025,27 @@ function Policy({ admin }) {
         only)
       </label>
       <label className="small" style={{ display: "block" }}>
-        <input {...chk("returns", "videoRequired")} /> Unedited unboxing video
-        required
+        <input {...chk("returns", "photoRequired")} /> Photos required — at
+        least{" "}
+        <input
+          {...num("returns", "minPhotos")}
+          min={1}
+          max={6}
+          style={{ width: 56, display: "inline-block" }}
+        />{" "}
+        on every request
       </label>
-      <label className="small" style={{ display: "block", marginBottom: 8 }}>
-        <input {...chk("returns", "photosAllowed")} /> Photos allowed too
+      <label className="small" style={{ display: "block" }}>
+        <input {...chk("returns", "videoAllowed")} /> Accept videos (off: video
+        uploads are refused)
       </label>
+      {p.returns.videoAllowed && (
+        <label className="small" style={{ display: "block" }}>
+          <input {...chk("returns", "videoRequired")} /> Video required on every
+          request
+        </label>
+      )}
+      <div style={{ marginBottom: 8 }} />
       <div className="row-2">
         <Field
           label="Product tags that mean SALE"

@@ -105,7 +105,11 @@ const AppPolicy = mongoose.model(
             { code: "other", label: "Other" },
           ],
         },
-        videoRequired: { type: Boolean, default: true }, // unedited unboxing video
+        // India (4 Dec 2026): photos only. Videos are a setting, off; when off, video uploads are refused.
+        photoRequired: { type: Boolean, default: true },
+        minPhotos: { type: Number, default: 1 },
+        videoAllowed: { type: Boolean, default: false },
+        videoRequired: { type: Boolean, default: false }, // only counts while videos are allowed
         photosAllowed: { type: Boolean, default: true },
         refundDefault: { type: String, default: "store_credit" },
         bankDeductionPct: { type: Number, default: 5 },

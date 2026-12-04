@@ -22,11 +22,17 @@ function lineFlags(l, policy) {
   return { sale, nonReturnable };
 }
 
+// What a customer must / may attach to a request (shown in the policy and on eligibility).
+function mediaRules(r) {
+  const videoAllowed = !!r.videoAllowed;
+  return { video_required: videoAllowed && !!r.videoRequired, video_allowed: videoAllowed, photos_allowed: !!r.photosAllowed, photo_required: !!r.photoRequired, min_photos: r.photoRequired ? Math.max(1, r.minPhotos || 1) : 0 };
+}
+
 // What may be requested on a delivered order.
 async function eligibility(order, policy, { now = Date.now() } = {}) {
   const r = policy.returns;
   const reasons = r.reasons.map((x) => x.code);
-  const out = { eligible: false, reason: "", deadline: null, lines: [], reasons: r.reasons, video_required: !!r.videoRequired, photos_allowed: !!r.photosAllowed };
+  const out = { eligible: false, reason: "", deadline: null, lines: [], reasons: r.reasons, ...mediaRules(r) };
   if (order.status !== "delivered") {
     out.reason = order.status === "return_created" ? "A return is already in progress for this order" : "Returns and replacements can be requested once the order is delivered";
     return out;
@@ -77,4 +83,4 @@ function cancelCheck(order, policy, { now = Date.now() } = {}) {
   return { ok: true, deadline: c.windowMinutes > 0 ? new Date(new Date(order.orderDate).getTime() + c.windowMinutes * 60000).toISOString() : null };
 }
 
-module.exports = { policyOf, eligibility, cancelCheck, lineFlags, RESTRICTED_REASONS, OPEN };
+module.exports = { mediaRules, policyOf, eligibility, cancelCheck, lineFlags, RESTRICTED_REASONS, OPEN };

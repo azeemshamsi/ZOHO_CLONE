@@ -85,10 +85,10 @@ async function main() {
   await shotPage.setContent("<body style='background:#c8a27a;font:40px sans-serif;padding:40px'>Damaged leg (made-up photo)</body>");
   const photo = await shotPage.screenshot({ type: "jpeg" });
   await shotPage.close();
-  const vid = Buffer.concat([Buffer.from([0, 0, 0, 0x18]), Buffer.from("ftypisom"), crypto.randomBytes(3 * 1024 * 1024)]);
-  const v1 = (await call("POST", "/uploads", { raw: vid, headers: { "content-type": "video/mp4" } })).body.data;
+  // Photos only (videos are off): a second and third copy of the photo, made unique.
+  const v1 = (await call("POST", "/uploads", { raw: Buffer.concat([photo, crypto.randomBytes(8)]), headers: { "content-type": "image/jpeg" } })).body.data;
   const p1 = (await call("POST", "/uploads", { raw: photo, headers: { "content-type": "image/jpeg" } })).body.data;
-  const v2 = (await call("POST", "/uploads", { raw: vid, headers: { "content-type": "video/mp4" } })).body.data;
+  const v2 = (await call("POST", "/uploads", { raw: Buffer.concat([photo, crypto.randomBytes(16)]), headers: { "content-type": "image/jpeg" } })).body.data;
   const r1 = (await call("POST", `/orders/${o.id}/returns`, { body: { phone, type: "return", reason: "damaged_in_transit", items: [{ line_id: el.lines[0].line_id, quantity: 1 }], note: "UI check: leg broken", media_ids: [v1.id, p1.id] } })).body.data;
   const r2 = (await call("POST", `/orders/${o.id}/returns`, { body: { phone, type: "replacement", reason: "defective", items: [{ line_id: el.lines[1].line_id, quantity: 1 }], media_ids: [v2.id] } })).body.data;
   const p2 = (await call("POST", "/uploads", { raw: photo, headers: { "content-type": "image/jpeg" } })).body.data;
@@ -142,15 +142,16 @@ async function main() {
     await page.waitForTimeout(300);
   };
   check("request opens with customer note", await page.getByText("UI check: leg broken").isVisible());
-  const vEl = page.locator("video").first();
-  check("unboxing video shown as a player", await vEl.isVisible());
-  const vsrc = await vEl.getAttribute("src");
+  const imgs = modal.locator("img[src*='/api/integration/v1/files/']");
+  await imgs.nth(1).waitFor({ timeout: 8000 }).catch(() => {});
+  check("customer's 2 photos shown", (await imgs.count()) === 2, `${await imgs.count()} shown`);
+  check("no video player (photos only)", !(await modal.locator("video").count()));
+  const vsrc = await imgs.first().getAttribute("src");
   const vr = await page.evaluate(async (s) => {
     const r = await fetch(s, { headers: { range: "bytes=0-1023" } });
     return { status: r.status, len: (await r.arrayBuffer()).byteLength };
   }, vsrc);
-  check("video streams in parts (Range 206), not downloaded whole", vr.status === 206 && vr.len === 1024, `HTTP ${vr.status}`);
-  check("photo shown", await page.locator("img[src*='/api/integration/v1/files/']").first().isVisible());
+  check("photo link serves in parts (Range 206)", vr.status === 206 && vr.len === 1024, `HTTP ${vr.status}`);
   await shot("request-open");
   await modal.getByRole("button", { name: "Approve…" }).click();
   check("approve form offers store credit by default", (await modal.locator("select").inputValue()) === "store_credit");
@@ -183,7 +184,7 @@ async function main() {
   await page.waitForTimeout(800);
   await modal.getByRole("button", { name: "Reject…" }).click();
   check("reject can't be saved without a reason", await modal.getByRole("button", { name: "Save", exact: true }).isDisabled());
-  await modal.locator("textarea").fill("Video shows the lamp working (UI check)");
+  await modal.locator("textarea").fill("Photo shows the lamp working (UI check)");
   await modal.getByRole("button", { name: "Save", exact: true }).click();
   await toastOk();
   check("rejected", await modal.getByText("Rejected").first().isVisible());
@@ -216,6 +217,9 @@ async function main() {
 
   /* Rules: change and put back */
   await tab("Rules");
+  const photoReq = page.locator("label", { hasText: "Photos required" }).locator("input[type=checkbox]");
+  const videoOk = page.locator("label", { hasText: "Accept videos" }).locator("input[type=checkbox]");
+  check("rules: photos required, videos off", (await photoReq.isChecked()) && !(await videoOk.isChecked()) && !(await page.locator("label", { hasText: "Video required on every request" }).count()));
   const vmax = page.locator("label, .field", { hasText: "Video max MB" }).locator("input").first();
   check("rules show video limit 300 MB", (await vmax.inputValue()) === "300", await vmax.inputValue());
   await vmax.fill("250");
