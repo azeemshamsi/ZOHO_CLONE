@@ -2,7 +2,7 @@
 
 For the app side. **No keys in this file.** Everything below was run against the test copy with made-up data on 3 Dec 2026.
 
-**Version 2 (3 Dec 2026, evening)** — answers your reply of 3 Dec. What changed in the API: §10. Test results: §11. Your items 1–6: §12. Still test only; nothing is on live.
+**Version 2 (3 Dec 2026, evening)** — answers your reply of 3 Dec. What changed in the API: §10. Test results: §11. Your items 1–6: §12 (item 1, DNS, fixed on 4 Dec). Still test only; nothing is on live.
 
 | | |
 |---|---|
@@ -2585,22 +2585,18 @@ OrdexaGo → Store → **Customer App → API keys** → **Switch off** on the k
 
 ## 12. Your items 1–6
 
-### 1. Domain `ordexago.com` (DNS)
+### 1. Domain `ordexago.com` (DNS) — fixed
 
-**Cause found: BigRock's name servers refuse most questions at random.** Checked from the server on 3 Dec, asking each of `dns1`–`dns4.bigrock.in` directly, 3 times over UDP and once over TCP, for `ordexago.com`, `www` and `test` and the record types resolvers ask for (A, AAAA, CAA, HTTPS, TXT, MX, SOA): about **three answers in four were `REFUSED`**, on every server, for every name and type. No setting in the DNS records causes that; it is BigRock's service.
+**Cause:** BigRock's name servers refused most questions at random. On 3 Dec, asking `dns1`–`dns4.bigrock.in` directly, about three answers in four were `REFUSED`, on every server, for every name and record type. That is why Cloudflare's resolver (`1.1.1.1`) returned `SERVFAIL` while Google's, which retries, usually worked.
 
-- Resolvers that give up quickly (Cloudflare `1.1.1.1`) return `SERVFAIL` with "No Reachable Authority"; Google and Quad9 retry until one server answers, so they usually work. That is why your table differed by resolver, and why `www` / `test` sometimes worked where the bare domain didn't — it's chance, not the name.
-- The records themselves are right (A for `@`, `www`, `test`; Titan mail; Brevo and Titan email signing; DMARC). DNSSEC isn't switched on, so nothing else to fix.
-- **Why it matters beyond the API:** the HTTPS certificate for `ordexago.com` renews automatically around **2 Jan 2027** and expires **1 Feb 2027**; renewal has to look the domain up, and with three in four lookups refused it can fail. Email checks (SPF / DKIM) on `help@ordexago.com` can fail the same way.
+**Fix (done by the owner on 3 Dec, 23:09 IST):** the domain stays registered at BigRock, but its DNS is now hosted by **Cloudflare** (name servers `athena.ns.cloudflare.com`, `yadiel.ns.cloudflare.com`). All 14 records were copied exactly and set to **"DNS only"**: Cloudflare only answers lookups, and traffic still goes straight to the server, so uploads, HTTPS and webhooks work as before.
 
-**What the owner should do (recommended): move the DNS hosting to Cloudflare (free), keep the domain registered at BigRock.**
-1. Make a free Cloudflare account → *Add a site* → `ordexago.com` → Free plan. It imports the records it can see.
-2. Check that **all** of these are there (compare with BigRock's DNS page; add any missing, copy values exactly): A `@`, A `www`, A `test` (the server's address); MX `mx1.titan.email` and `mx2.titan.email` (priority 100); TXT `brevo-code:…`; TXT `v=spf1 include:spf.titan.email ~all`; TXT `_dmarc`; TXT `titan1._domainkey`; CNAME `brevo1._domainkey` → `b1.ordexago-com.dkim.brevo.com`; CNAME `brevo2._domainkey` → `b2.ordexago-com.dkim.brevo.com`; and anything else on BigRock's page.
-3. Set every A / CNAME record to **"DNS only" (grey cloud)**, not proxied — so HTTPS, uploads and the attendance device keep working exactly as now.
-4. In BigRock → domain → *Name Servers*, replace `dns1`–`dns4.bigrock.in` with the two names Cloudflare shows.
-5. Tell me; I re-run the same checks with 8.8.8.8, 1.1.1.1, 9.9.9.9 and the new name servers. The change can take up to a day to spread; both old and new answer the same records meanwhile, so there's no downtime.
-
-(Alternative: send BigRock support the finding above and ask them to fix the refusals. That can work, but nothing is guaranteed and it would need re-checking over several days.)
+**Re-checked on 4 Dec, 11:00 IST, from the server:**
+- The `.com` registry, `8.8.8.8` and `1.1.1.1` all point to Cloudflare's name servers.
+- `ordexago.com`, `www` and `test`: A, AAAA, CAA, HTTPS, TXT, MX and SOA all answer `NOERROR`, every time, over UDP and TCP, from both Cloudflare name servers and from `8.8.8.8` and `1.1.1.1`. No `REFUSED`, no `SERVFAIL`.
+- Email records are all present: MX (Titan), SPF, DMARC, Titan DKIM, Brevo DKIM (`brevo1` / `brevo2`) and Brevo link records (`send`, `r.send`, `img.send`).
+- `https://ordexago.com`, `https://www.ordexago.com` and `https://test.ordexago.com` answer `200` with valid certificates; the `ordexago.com` certificate renews automatically before 1 Feb 2027.
+- `9.9.9.9` (Quad9) gave no answer to any question from the server, before and after the move, so the server's network can't reach Quad9 at all. Please re-check Quad9 from your side.
 
 ### 2. Videos up to 300 MB
 
