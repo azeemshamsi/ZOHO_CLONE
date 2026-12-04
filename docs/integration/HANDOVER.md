@@ -1,6 +1,8 @@
 # HANDOVER — OrdexaGo customer-app API (India)
 
-For the app side. **No keys in this file.** Everything below was run against the test copy with made-up data on 3 Dec 2026.
+For the app side. **No keys in this file.** Everything below was run against the test copy with made-up data (last run 4 Dec 2026).
+
+**Version 3 (4 Dec 2026)** — answers your second reply: **photos only** (§3, §10), DNS fixed and re-checked (§12.1), answers to 1.3 / 1.4 (§12.4). The returns and marketing build is in a separate file, `GAP_ANALYSIS.md`, waiting for approval.
 
 **Version 2 (3 Dec 2026, evening)** — answers your reply of 3 Dec. What changed in the API: §10. Test results: §11. Your items 1–6: §12 (item 1, DNS, fixed on 4 Dec). Still test only; nothing is on live.
 
@@ -17,7 +19,7 @@ For the app side. **No keys in this file.** Everything below was run against the
 - **JSON** in and out (uploads: the file's raw bytes). Times are ISO 8601 UTC. Money in ₹ (numbers).
 - **Errors:** `{ "error": { "code": "phone_mismatch", "message": "…", "details": [...] } }` with 400 invalid · 401 key missing / wrong / off · 403 read-only key or phone doesn't match · 404 · 409 not allowed now (rules; for an upload chunk: wrong offset) · 410 resumable upload expired · 413 too large · 415 file type · 422 Idempotency-Key reused / Shopify refused · 429 rate limit (`Retry-After` seconds) · 507 uploads paused because the server is short of space (try later).
 - **Idempotency:** send `Idempotency-Key: <8–100 chars>` on every write. The same key + same body within 24 h returns the first answer (header `Idempotent-Replayed: true`); same key + different body → 422; while the first is still running → 409.
-- **Rate limits per key:** 600 reads and 60 writes a minute, plus 600 upload chunks a minute (a 300 MB video is 38 chunks). `X-RateLimit-Remaining` on every answer.
+- **Rate limits per key:** 600 reads and 60 writes a minute, plus 600 upload chunks a minute (for resumable uploads). `X-RateLimit-Remaining` on every answer.
 - **Paging:** lists return `next_cursor`; pass it as `cursor` for the next page.
 - **Order reference** (`{ref}` in paths): OrdexaGo id, Shopify order id (number or `gid://shopify/Order/…`) or order name (`%23200128` or `200128`).
 - **Phone rule:** OrdexaGo keeps one normalised phone per order (`+91XXXXXXXXXX`, from the customer's phone, else the shipping, else the billing address). Lookups by phone return only orders with exactly that number. **Every write about an order or request must send the order's own phone** in the body (`phone`), or it gets 403 `phone_mismatch`.
@@ -40,9 +42,9 @@ All four are automated tests (they pass). Without the `COD` tag a COD order mark
 ## 3. Rules (all are admin settings in OrdexaGo → Customer App → Rules)
 
 - **Cancel:** within **60 min** of ordering, only **before a courier is booked**, and **not** if any product is on sale / discounted (switch on). The API cancels the order in Shopify (reason customer, restock, customer notified, **no refund**). Prepaid / part-paid orders are flagged for staff to refund (store credit by default) — no money moves automatically.
-- **Returns / replacements / exchanges:** only on **delivered** orders, within **7 days** of delivery (default, owner to confirm). Reasons: `damaged_in_transit`, `defective`, `wrong_product`, `size_colour_exchange`, `other`. **Sale / discounted** lines (any discount, or product tag `sale`) and **custom-made / non-returnable** lines (product tags `custom-made`, `non-returnable`, `customised`, `made-to-order`): **replacement only**, and only for damaged / defective / wrong product. An **unedited unboxing video is required**; photos allowed too. Use `GET /orders/{ref}/returns/eligibility` to show exactly what is allowed per line.
+- **Returns / replacements / exchanges:** only on **delivered** orders, within **7 days** of delivery (default, owner to confirm). Reasons: `damaged_in_transit`, `defective`, `wrong_product`, `size_colour_exchange`, `other`. **Sale / discounted** lines (any discount, or product tag `sale`) and **custom-made / non-returnable** lines (product tags `custom-made`, `non-returnable`, `customised`, `made-to-order`): **replacement only**, and only for damaged / defective / wrong product. **Photos only: at least one photo on every request** (JPEG / PNG / WEBP / HEIC, 10 MB each, up to 6). Videos are an admin setting, **off** — a video upload is refused with `415 video_not_allowed`. Use `GET /orders/{ref}/returns/eligibility` to show exactly what is allowed per line.
 - **Every request waits for India staff** (approve / reject). Refunds are recorded as decisions — **store credit** by default, bank only as a staff exception with **5% deducted** — and staff issue them in Shopify / Cashfree. Request statuses: `requested → approved | rejected → pickup_booked → picked_up → closed`, or `cancelled` (withdrawn by the customer while requested / approved).
-- **Uploads:** photos JPEG / PNG / WEBP / HEIC up to **10 MB**, videos MP4 / MOV up to **300 MB** (admin settings; `GET /returns/policy` → `uploads`), up to 6 files a request; checked by the file's actual bytes. Upload first, then send the ids in `media_ids`. A file can be attached once. Files are written to the server's disk as they arrive (never held in memory, never in the database).
+- **Uploads:** photos JPEG / PNG / WEBP / HEIC up to **10 MB** each, up to 6 files a request. Videos (MP4 / MOV, up to 300 MB) only if the owner switches them on; India has them **off**. `GET /returns/policy` → `video_allowed`, `photo_required`, `min_photos`, `uploads.types`; checked by the file's actual bytes. Upload first, then send the ids in `media_ids`. A file can be attached once. Files are written to the server's disk as they arrive (never held in memory, never in the database).
 - **Reviews:** delivered orders only, one per order, delivery rating 1–5, optional product rating, text and up to 5 photos; shown (`GET /reviews`) only after staff approve, with the customer's first name only.
 
 ## 4. Endpoints
@@ -60,10 +62,10 @@ All four are automated tests (they pass). Without the `COD` tag a COD order mark
 | GET | `/orders/{ref}/returns/eligibility?phone=` | What can be requested, per line |
 | POST | `/orders/{ref}/returns` | Request a return / replacement / exchange |
 | GET | `/returns?phone=` or `?order=` | Requests |
-| GET / PATCH | `/returns/{id}` | One request / add note, photos, video while `requested` |
+| GET / PATCH | `/returns/{id}` | One request / add a note or photos while `requested` |
 | POST | `/returns/{id}/cancel` | Customer withdraws it |
 | GET | `/returns/policy` | Rules, reasons, upload limits |
-| POST | `/uploads` | One photo / video in one request (raw bytes) → id |
+| POST | `/uploads` | One photo in one request (raw bytes) → id |
 | POST | `/uploads/sessions` | Start a **resumable** upload `{size, content_type}` → id, `chunk_size` (8 MB) |
 | PUT | `/uploads/sessions/{id}` | Send the next chunk (raw bytes, `Content-Range: bytes start-end/total`); the last one returns the media |
 | GET | `/uploads/sessions/{id}` | How many bytes have arrived (to carry on after a dropped connection) |
@@ -80,17 +82,11 @@ All four are automated tests (they pass). Without the `COD` tag a COD order mark
 | GET | `/webhooks/events` | Event names |
 | POST | `/sandbox/orders`, `/sandbox/orders/{ref}/advance` | **Test copy only**: make a made-up order (through the real Shopify intake code) and move it to packed / ready_to_ship / shipped / out_for_delivery / delivered / rto / cod_paid |
 
-**Upload in one request** (photos; small videos on Wi-Fi): `POST /api/integration/v1/uploads` with `Content-Type: video/mp4` and the file as the body → `201 {"data":{"id":"6b11…","kind":"video","type":"video/mp4","size":73400332}}`. Wrong bytes → `415 unsupported_type`; too big → `413 too_large`. Allowed up to the 300 MB limit, but a single request has to start again from zero if the connection drops.
+**Upload a photo:** `POST /api/integration/v1/uploads` with `Content-Type: image/jpeg` (or png / webp / heic) and the file as the body → `201 {"data":{"id":"6b11…","kind":"image","type":"image/jpeg","size":2311042}}`. Then send the id in `media_ids`. Wrong bytes → `415 unsupported_type`; a video → `415 video_not_allowed`; over 10 MB → `413 too_large`. Tip: resizing photos on the phone to about 2000 px on the long side (1–2 MB) makes uploads fast on mobile data and is plenty for staff to judge damage.
 
-**Resumable upload — recommended for videos** (anything over ~20 MB, or on mobile data):
+**Resumable upload** (optional for photos; useful on weak connections): `POST /uploads/sessions` `{"size": 9437188, "content_type": "image/jpeg"}` → `201` with `id` and `chunk_size` (8 MB). Then `PUT /uploads/sessions/{id}` with `Content-Range: bytes start-end/total` for each piece; the last piece answers `201` with `media` (its `id` goes in `media_ids`). After a dropped connection, `GET /uploads/sessions/{id}` → `received` says where to carry on; a piece from the wrong place → `409 wrong_offset`. Unfinished uploads expire after 24 h (`410`).
 
-1. `POST /uploads/sessions` `{"size": 157286400, "content_type": "video/mp4"}` → `201 {"data":{"id":"6b11…","state":"uploading","size":157286400,"received":0,"chunk_size":8388608,"expires_at":"…"}}`. Over the limit → `413` before anything is sent.
-2. For each 8 MB piece: `PUT /uploads/sessions/{id}` with `Content-Type: application/octet-stream`, `Content-Range: bytes 0-8388607/157286400` and the bytes. Answer `200 {"data":{…,"received":8388608}}`.
-3. The last piece answers `201 {"data":{…,"state":"complete","media":{"id":"6b11…","kind":"video","type":"video/mp4","size":157286400}}}`. Use `media.id` (the same as the session id) in `media_ids`.
-4. **Connection dropped?** `GET /uploads/sessions/{id}` → `received`; carry on from that byte. A piece sent from the wrong place → `409 wrong_offset` (the message says where to carry on). A piece cut off half-way is discarded, so just send it again. Unfinished uploads expire after **24 h** (`410 upload_expired`).
-5. The first piece is checked for the file type straight away (`415` if it isn't a photo / video).
-
-Pieces may be smaller than 8 MB but not bigger. Send them one after another (not in parallel). A ready-made client: any "tus"-style or chunked-upload code works; the only header that matters is `Content-Range`.
+**A request needs at least one photo:** `POST /orders/{ref}/returns` without a photo in `media_ids` → `400 photo_required`.
 
 ## 5. Example requests and responses (real answers from the test copy)
 
@@ -117,7 +113,7 @@ Response:
 {
   "key": {
     "name": "Self-test (temporary)",
-    "prefix": "oxk_test_4GHCQh",
+    "prefix": "oxk_test_EbgKvp",
     "scopes": [
       "read",
       "write"
@@ -387,15 +383,15 @@ Response:
     "cod_amount": 12198,
     "cod_status": "with_courier",
     "currency": "INR",
-    "order_id": "6b119a49667deddff6b6cb5d",
-    "shopify_order_name": "#900227",
+    "order_id": "6b125d5573243d16488d9bd4",
+    "shopify_order_name": "#900259",
     "gateways": [
       "manual"
     ],
     "refunds": [
       {
         "source": "return",
-        "return_id": "6b119a49667deddff6b6cba6",
+        "return_id": "6b125d5573243d16488d9c1c",
         "amount": 8999,
         "method": "store_credit",
         "deduction_pct": 0,
@@ -446,7 +442,7 @@ Response:
 Request body:
 ```json
 {
-  "phone": "9128114565",
+  "phone": "9121497731",
   "shipping_address": {
     "zip": "12"
   }
@@ -473,7 +469,7 @@ Response:
 Request body:
 ```json
 {
-  "phone": "9128114565",
+  "phone": "9121497731",
   "shipping_address": {
     "address1": "5 New Road",
     "city": "New Delhi",
@@ -485,14 +481,14 @@ Response:
 ```json
 {
   "data": {
-    "id": "6b119a0a667deddff6b6ca13",
-    "shopify_order_id": "5550000900223",
-    "shopify_order_gid": "gid://shopify/Order/5550000900223",
-    "name": "#900223",
-    "number": 900223,
-    "created_at": "2026-12-03T16:29:18.458Z",
-    "updated_at": "2026-12-03T16:34:18.580Z",
-    "phone": "+919128114565",
+    "id": "6b125d1773243d16488d9a84",
+    "shopify_order_id": "5550000900255",
+    "shopify_order_gid": "gid://shopify/Order/5550000900255",
+    "name": "#900255",
+    "number": 900255,
+    "created_at": "2026-12-04T06:21:31.502Z",
+    "updated_at": "2026-12-04T06:26:31.623Z",
+    "phone": "+919121497731",
     "status": "new",
     "status_label": "Order placed",
     "tracking_status": null,
@@ -513,12 +509,12 @@ Response:
       "mobile-app"
     ],
     "customer": {
-      "name": "Run 02ca34c5",
+      "name": "Run 6a4e0163",
       "email": "",
-      "phone": "9128114565"
+      "phone": "9121497731"
     },
     "shipping_address": {
-      "name": "Run 02ca34c5",
+      "name": "Run 6a4e0163",
       "company": "",
       "address1": "5 New Road",
       "address2": "",
@@ -526,10 +522,10 @@ Response:
       "province": "Uttar Pradesh",
       "zip": "110001",
       "country": "India",
-      "phone": "9128114565"
+      "phone": "9121497731"
     },
     "billing_address": {
-      "name": "Run 02ca34c5",
+      "name": "Run 6a4e0163",
       "company": "",
       "address1": "12 Test Lane",
       "address2": "",
@@ -537,7 +533,7 @@ Response:
       "province": "Uttar Pradesh",
       "zip": "247001",
       "country": "India",
-      "phone": "9128114565"
+      "phone": "9121497731"
     },
     "totals": {
       "subtotal": 8999,
@@ -574,7 +570,7 @@ Response:
 Request body (with `Idempotency-Key`):
 ```json
 {
-  "phone": "9128114565",
+  "phone": "9121497731",
   "reason": "changed mind"
 }
 ```
@@ -583,20 +579,20 @@ Response:
 {
   "data": {
     "order": {
-      "id": "6b119a0a667deddff6b6ca13",
-      "shopify_order_id": "5550000900223",
-      "shopify_order_gid": "gid://shopify/Order/5550000900223",
-      "name": "#900223",
-      "number": 900223,
-      "created_at": "2026-12-03T16:29:18.458Z",
-      "updated_at": "2026-12-03T16:34:18.685Z",
-      "phone": "+919128114565",
+      "id": "6b125d1773243d16488d9a84",
+      "shopify_order_id": "5550000900255",
+      "shopify_order_gid": "gid://shopify/Order/5550000900255",
+      "name": "#900255",
+      "number": 900255,
+      "created_at": "2026-12-04T06:21:31.502Z",
+      "updated_at": "2026-12-04T06:26:31.684Z",
+      "phone": "+919121497731",
       "status": "cancelled",
       "status_label": "Cancelled",
       "tracking_status": null,
       "tracking_label": null,
       "delivered_at": null,
-      "cancelled_at": "2026-12-03T16:34:18.684Z",
+      "cancelled_at": "2026-12-04T06:26:31.683Z",
       "payment": {
         "mode": "cod",
         "financial_status": "PENDING",
@@ -611,12 +607,12 @@ Response:
         "mobile-app"
       ],
       "customer": {
-        "name": "Run 02ca34c5",
+        "name": "Run 6a4e0163",
         "email": "",
-        "phone": "9128114565"
+        "phone": "9121497731"
       },
       "shipping_address": {
-        "name": "Run 02ca34c5",
+        "name": "Run 6a4e0163",
         "company": "",
         "address1": "5 New Road",
         "address2": "",
@@ -624,10 +620,10 @@ Response:
         "province": "Uttar Pradesh",
         "zip": "110001",
         "country": "India",
-        "phone": "9128114565"
+        "phone": "9121497731"
       },
       "billing_address": {
-        "name": "Run 02ca34c5",
+        "name": "Run 6a4e0163",
         "company": "",
         "address1": "12 Test Lane",
         "address2": "",
@@ -635,7 +631,7 @@ Response:
         "province": "Uttar Pradesh",
         "zip": "247001",
         "country": "India",
-        "phone": "9128114565"
+        "phone": "9121497731"
       },
       "totals": {
         "subtotal": 8999,
@@ -648,7 +644,7 @@ Response:
 Request body (with `Idempotency-Key`):
 ```json
 {
-  "phone": "9128114565",
+  "phone": "9121497731",
   "reason": "other"
 }
 ```
@@ -667,7 +663,7 @@ Response:
 Request body:
 ```json
 {
-  "phone": "9128114565"
+  "phone": "9121497731"
 }
 ```
 Response:
@@ -703,7 +699,7 @@ Response:
 Request body:
 ```json
 {
-  "phone": "9128114568"
+  "phone": "9121497734"
 }
 ```
 Response:
@@ -881,20 +877,20 @@ Response:
 Request body:
 ```json
 {
-  "size": 20971532,
-  "content_type": "video/mp4"
+  "size": 9437188,
+  "content_type": "image/jpeg"
 }
 ```
 Response:
 ```json
 {
   "data": {
-    "id": "6b119a0b667deddff6b6cb18",
+    "id": "6b125d1873243d16488d9b91",
     "state": "uploading",
-    "size": 20971532,
+    "size": 9437188,
     "received": 0,
     "chunk_size": 8388608,
-    "expires_at": "2026-12-04T16:34:19.907Z"
+    "expires_at": "2026-12-05T06:26:32.299Z"
   }
 }
 ```
@@ -905,12 +901,12 @@ Response:
 ```json
 {
   "data": {
-    "id": "6b119a0b667deddff6b6cb18",
+    "id": "6b125d1873243d16488d9b91",
     "state": "uploading",
-    "size": 20971532,
+    "size": 9437188,
     "received": 8388608,
     "chunk_size": 8388608,
-    "expires_at": "2026-12-04T16:34:19.907Z"
+    "expires_at": "2026-12-05T06:26:32.299Z"
   }
 }
 ```
@@ -920,8 +916,8 @@ Response:
 Request body:
 ```json
 {
-  "size": 315621376,
-  "content_type": "video/mp4"
+  "size": 11534336,
+  "content_type": "image/jpeg"
 }
 ```
 Response:
@@ -929,7 +925,26 @@ Response:
 {
   "error": {
     "code": "too_large",
-    "message": "Videos can be up to 300 MB"
+    "message": "Photos can be up to 10 MB"
+  }
+}
+```
+
+**POST /api/integration/v1/uploads/sessions** → `415`
+
+Request body:
+```json
+{
+  "size": 5000,
+  "content_type": "video/mp4"
+}
+```
+Response:
+```json
+{
+  "error": {
+    "code": "video_not_allowed",
+    "message": "Videos aren't accepted — send photos (JPEG, PNG, WEBP or HEIC)"
   }
 }
 ```
@@ -958,8 +973,11 @@ Response:
       "damaged_in_transit",
       "defective"
     ],
-    "video_required": true,
+    "video_required": false,
+    "video_allowed": false,
     "photos_allowed": true,
+    "photo_required": true,
+    "min_photos": 1,
     "refund_default": "store_credit",
     "bank_refund_deduction_pct": 5,
     "uploads": {
@@ -982,7 +1000,7 @@ Response:
 }
 ```
 
-**GET /api/integration/v1/orders/{id}/returns/eligibility?phone=9128114569** → `200`
+**GET /api/integration/v1/orders/{id}/returns/eligibility?phone=9121497735** → `200`
 
 Response:
 ```json
@@ -990,10 +1008,10 @@ Response:
   "data": {
     "eligible": true,
     "reason": "",
-    "deadline": "2026-12-09T16:35:21.139Z",
+    "deadline": "2026-12-10T06:27:33.609Z",
     "lines": [
       {
-        "line_id": "gid://shopify/LineItem/9002271",
+        "line_id": "gid://shopify/LineItem/9002591",
         "sku": "TEST-CHAIR-01",
         "title": "TEST-CHAIR-01",
         "quantity": 1,
@@ -1011,7 +1029,7 @@ Response:
         "note": ""
       },
       {
-        "line_id": "gid://shopify/LineItem/9002272",
+        "line_id": "gid://shopify/LineItem/9002592",
         "sku": "TEST-SALE-05",
         "title": "TEST-SALE-05",
         "quantity": 1,
@@ -1038,8 +1056,11 @@ Response:
         "label": "Defective"
       }
     ],
-    "video_required": true,
-    "photos_allowed": true
+    "video_required": false,
+    "video_allowed": false,
+    "photos_allowed": true,
+    "photo_required": true,
+    "min_photos": 1
   }
 }
 ```
@@ -1076,8 +1097,11 @@ Response:
         "label": "Defective"
       }
     ],
-    "video_required": true,
-    "photos_allowed": true
+    "video_required": false,
+    "video_allowed": false,
+    "photos_allowed": true,
+    "photo_required": true,
+    "min_photos": 1
   }
 }
 ```
@@ -1087,26 +1111,24 @@ Response:
 Request body:
 ```json
 {
-  "phone": "9128114569",
+  "phone": "9121497735",
   "type": "return",
   "reason": "other",
   "items": [
     {
-      "line_id": "gid://shopify/LineItem/9002271",
+      "line_id": "gid://shopify/LineItem/9002591",
       "quantity": 1
     }
   ],
-  "media_ids": [
-    "6b119a0b667deddff6b6caf6"
-  ]
+  "media_ids": []
 }
 ```
 Response:
 ```json
 {
   "error": {
-    "code": "video_required",
-    "message": "An unedited unboxing video is required"
+    "code": "photo_required",
+    "message": "Add at least one photo"
   }
 }
 ```
@@ -1116,17 +1138,17 @@ Response:
 Request body:
 ```json
 {
-  "phone": "9128114569",
+  "phone": "9121497735",
   "type": "return",
   "reason": "other",
   "items": [
     {
-      "line_id": "gid://shopify/LineItem/9002272",
+      "line_id": "gid://shopify/LineItem/9002592",
       "quantity": 1
     }
   ],
   "media_ids": [
-    "6b119a0b667deddff6b6cafc"
+    "6b125d1873243d16488d9b6d"
   ]
 }
 ```
@@ -1145,19 +1167,19 @@ Response:
 Request body (with `Idempotency-Key`):
 ```json
 {
-  "phone": "9128114569",
+  "phone": "9121497735",
   "type": "return",
   "reason": "other",
   "items": [
     {
-      "line_id": "gid://shopify/LineItem/9002271",
+      "line_id": "gid://shopify/LineItem/9002591",
       "quantity": 1
     }
   ],
   "note": "doesn't fit",
   "media_ids": [
-    "6b119a0b667deddff6b6cafc",
-    "6b119a0b667deddff6b6caf6"
+    "6b125d1873243d16488d9b6d",
+    "6b125d1873243d16488d9b67"
   ]
 }
 ```
@@ -1165,17 +1187,17 @@ Response:
 ```json
 {
   "data": {
-    "id": "6b119a49667deddff6b6cba6",
-    "number": "RR-00043",
-    "order_id": "6b119a49667deddff6b6cb5d",
-    "shopify_order_id": "5550000900227",
-    "shopify_order_name": "#900227",
-    "phone": "+919128114569",
+    "id": "6b125d5573243d16488d9c1c",
+    "number": "RR-00059",
+    "order_id": "6b125d5573243d16488d9bd4",
+    "shopify_order_id": "5550000900259",
+    "shopify_order_name": "#900259",
+    "phone": "+919121497735",
     "type": "return",
     "reason": "other",
     "items": [
       {
-        "line_id": "gid://shopify/LineItem/9002271",
+        "line_id": "gid://shopify/LineItem/9002591",
         "sku": "TEST-CHAIR-01",
         "title": "TEST-CHAIR-01",
         "quantity": 1
@@ -1185,20 +1207,20 @@ Response:
     "exchange_for": "",
     "media": [
       {
-        "id": "6b119a0b667deddff6b6cafc",
-        "kind": "video",
-        "type": "video/mp4",
-        "size": 5012,
+        "id": "6b125d1873243d16488d9b6d",
+        "kind": "image",
+        "type": "image/jpeg",
+        "size": 2014,
         "url": "https://test.ordexago.com/api/integration/v1/files/<signed-token>",
-        "expires_at": "2026-12-03T17:35:21.000Z"
+        "expires_at": "2026-12-04T07:27:33.000Z"
       },
       {
-        "id": "6b119a0b667deddff6b6caf6",
+        "id": "6b125d1873243d16488d9b67",
         "kind": "image",
         "type": "image/jpeg",
         "size": 2004,
         "url": "https://test.ordexago.com/api/integration/v1/files/<signed-token>",
-        "expires_at": "2026-12-03T17:35:21.000Z"
+        "expires_at": "2026-12-04T07:27:33.000Z"
       }
     ],
     "status": "requested",
@@ -1207,34 +1229,34 @@ Response:
     "history": [
       {
         "status": "requested",
-        "at": "2026-12-03T16:35:21.260Z",
+        "at": "2026-12-04T06:27:33.746Z",
         "note": ""
       }
     ],
-    "created_at": "2026-12-03T16:35:21.262Z",
-    "updated_at": "2026-12-03T16:35:21.262Z"
+    "created_at": "2026-12-04T06:27:33.748Z",
+    "updated_at": "2026-12-04T06:27:33.748Z"
   }
 }
 ```
 
-**GET /api/integration/v1/returns?phone=9128114569** → `200`
+**GET /api/integration/v1/returns?phone=9121497735** → `200`
 
 Response:
 ```json
 {
   "data": [
     {
-      "id": "6b119a49667deddff6b6cbc2",
-      "number": "RR-00044",
-      "order_id": "6b119a49667deddff6b6cb5d",
-      "shopify_order_id": "5550000900227",
-      "shopify_order_name": "#900227",
-      "phone": "+919128114569",
+      "id": "6b125d5573243d16488d9c38",
+      "number": "RR-00060",
+      "order_id": "6b125d5573243d16488d9bd4",
+      "shopify_order_id": "5550000900259",
+      "shopify_order_name": "#900259",
+      "phone": "+919121497735",
       "type": "replacement",
       "reason": "damaged_in_transit",
       "items": [
         {
-          "line_id": "gid://shopify/LineItem/9002272",
+          "line_id": "gid://shopify/LineItem/9002592",
           "sku": "TEST-SALE-05",
           "title": "TEST-SALE-05",
           "quantity": 1
@@ -1244,12 +1266,12 @@ Response:
       "exchange_for": "",
       "media": [
         {
-          "id": "6b119a0b667deddff6b6cb18",
-          "kind": "video",
-          "type": "video/mp4",
-          "size": 20971532,
+          "id": "6b125d1873243d16488d9b91",
+          "kind": "image",
+          "type": "image/jpeg",
+          "size": 9437188,
           "url": "https://test.ordexago.com/api/integration/v1/files/<signed-token>",
-          "expires_at": "2026-12-03T17:35:21.000Z"
+          "expires_at": "2026-12-04T07:27:33.000Z"
         }
       ],
       "status": "requested",
@@ -1258,25 +1280,25 @@ Response:
       "history": [
         {
           "status": "requested",
-          "at": "2026-12-03T16:35:21.310Z",
+          "at": "2026-12-04T06:27:33.800Z",
           "note": ""
         }
       ],
-      "created_at": "2026-12-03T16:35:21.312Z",
-      "updated_at": "2026-12-03T16:35:21.312Z"
+      "created_at": "2026-12-04T06:27:33.802Z",
+      "updated_at": "2026-12-04T06:27:33.802Z"
     },
     {
-      "id": "6b119a49667deddff6b6cba6",
-      "number": "RR-00043",
-      "order_id": "6b119a49667deddff6b6cb5d",
-      "shopify_order_id": "5550000900227",
-      "shopify_order_name": "#900227",
-      "phone": "+919128114569",
+      "id": "6b125d5573243d16488d9c1c",
+      "number": "RR-00059",
+      "order_id": "6b125d5573243d16488d9bd4",
+      "shopify_order_id": "5550000900259",
+      "shopify_order_name": "#900259",
+      "phone": "+919121497735",
       "type": "return",
       "reason": "other",
       "items": [
         {
-          "line_id": "gid://shopify/LineItem/9002271",
+          "line_id": "gid://shopify/LineItem/9002591",
           "sku": "TEST-CHAIR-01",
           "title": "TEST-CHAIR-01",
           "quantity": 1
@@ -1290,17 +1312,17 @@ Response:
 ```json
 {
   "data": {
-    "id": "6b119a49667deddff6b6cba6",
-    "number": "RR-00043",
-    "order_id": "6b119a49667deddff6b6cb5d",
-    "shopify_order_id": "5550000900227",
-    "shopify_order_name": "#900227",
-    "phone": "+919128114569",
+    "id": "6b125d5573243d16488d9c1c",
+    "number": "RR-00059",
+    "order_id": "6b125d5573243d16488d9bd4",
+    "shopify_order_id": "5550000900259",
+    "shopify_order_name": "#900259",
+    "phone": "+919121497735",
     "type": "return",
     "reason": "other",
     "items": [
       {
-        "line_id": "gid://shopify/LineItem/9002271",
+        "line_id": "gid://shopify/LineItem/9002591",
         "sku": "TEST-CHAIR-01",
         "title": "TEST-CHAIR-01",
         "quantity": 1
@@ -1310,20 +1332,20 @@ Response:
     "exchange_for": "",
     "media": [
       {
-        "id": "6b119a0b667deddff6b6cafc",
-        "kind": "video",
-        "type": "video/mp4",
-        "size": 5012,
+        "id": "6b125d1873243d16488d9b6d",
+        "kind": "image",
+        "type": "image/jpeg",
+        "size": 2014,
         "url": "https://test.ordexago.com/api/integration/v1/files/<signed-token>",
-        "expires_at": "2026-12-03T17:35:21.000Z"
+        "expires_at": "2026-12-04T07:27:33.000Z"
       },
       {
-        "id": "6b119a0b667deddff6b6caf6",
+        "id": "6b125d1873243d16488d9b67",
         "kind": "image",
         "type": "image/jpeg",
         "size": 2004,
         "url": "https://test.ordexago.com/api/integration/v1/files/<signed-token>",
-        "expires_at": "2026-12-03T17:35:21.000Z"
+        "expires_at": "2026-12-04T07:27:33.000Z"
       }
     ],
     "status": "requested",
@@ -1332,12 +1354,12 @@ Response:
     "history": [
       {
         "status": "requested",
-        "at": "2026-12-03T16:35:21.260Z",
+        "at": "2026-12-04T06:27:33.746Z",
         "note": ""
       }
     ],
-    "created_at": "2026-12-03T16:35:21.262Z",
-    "updated_at": "2026-12-03T16:35:21.262Z"
+    "created_at": "2026-12-04T06:27:33.748Z",
+    "updated_at": "2026-12-04T06:27:33.748Z"
   }
 }
 ```
@@ -1347,7 +1369,7 @@ Response:
 Request body:
 ```json
 {
-  "phone": "9128114569",
+  "phone": "9121497735",
   "note": "too big for the room"
 }
 ```
@@ -1355,17 +1377,17 @@ Response:
 ```json
 {
   "data": {
-    "id": "6b119a49667deddff6b6cba6",
-    "number": "RR-00043",
-    "order_id": "6b119a49667deddff6b6cb5d",
-    "shopify_order_id": "5550000900227",
-    "shopify_order_name": "#900227",
-    "phone": "+919128114569",
+    "id": "6b125d5573243d16488d9c1c",
+    "number": "RR-00059",
+    "order_id": "6b125d5573243d16488d9bd4",
+    "shopify_order_id": "5550000900259",
+    "shopify_order_name": "#900259",
+    "phone": "+919121497735",
     "type": "return",
     "reason": "other",
     "items": [
       {
-        "line_id": "gid://shopify/LineItem/9002271",
+        "line_id": "gid://shopify/LineItem/9002591",
         "sku": "TEST-CHAIR-01",
         "title": "TEST-CHAIR-01",
         "quantity": 1
@@ -1375,20 +1397,20 @@ Response:
     "exchange_for": "",
     "media": [
       {
-        "id": "6b119a0b667deddff6b6cafc",
-        "kind": "video",
-        "type": "video/mp4",
-        "size": 5012,
+        "id": "6b125d1873243d16488d9b6d",
+        "kind": "image",
+        "type": "image/jpeg",
+        "size": 2014,
         "url": "https://test.ordexago.com/api/integration/v1/files/<signed-token>",
-        "expires_at": "2026-12-03T17:35:21.000Z"
+        "expires_at": "2026-12-04T07:27:33.000Z"
       },
       {
-        "id": "6b119a0b667deddff6b6caf6",
+        "id": "6b125d1873243d16488d9b67",
         "kind": "image",
         "type": "image/jpeg",
         "size": 2004,
         "url": "https://test.ordexago.com/api/integration/v1/files/<signed-token>",
-        "expires_at": "2026-12-03T17:35:21.000Z"
+        "expires_at": "2026-12-04T07:27:33.000Z"
       }
     ],
     "status": "requested",
@@ -1397,17 +1419,17 @@ Response:
     "history": [
       {
         "status": "requested",
-        "at": "2026-12-03T16:35:21.260Z",
+        "at": "2026-12-04T06:27:33.746Z",
         "note": ""
       },
       {
         "status": "requested",
-        "at": "2026-12-03T16:35:21.386Z",
+        "at": "2026-12-04T06:27:33.888Z",
         "note": "updated by the customer"
       }
     ],
-    "created_at": "2026-12-03T16:35:21.262Z",
-    "updated_at": "2026-12-03T16:35:21.387Z"
+    "created_at": "2026-12-04T06:27:33.748Z",
+    "updated_at": "2026-12-04T06:27:33.889Z"
   }
 }
 ```
@@ -1417,24 +1439,24 @@ Response:
 Request body:
 ```json
 {
-  "phone": "9128114569"
+  "phone": "9121497735"
 }
 ```
 Response:
 ```json
 {
   "data": {
-    "id": "6b119a49667deddff6b6cbc2",
-    "number": "RR-00044",
-    "order_id": "6b119a49667deddff6b6cb5d",
-    "shopify_order_id": "5550000900227",
-    "shopify_order_name": "#900227",
-    "phone": "+919128114569",
+    "id": "6b125d5573243d16488d9c38",
+    "number": "RR-00060",
+    "order_id": "6b125d5573243d16488d9bd4",
+    "shopify_order_id": "5550000900259",
+    "shopify_order_name": "#900259",
+    "phone": "+919121497735",
     "type": "replacement",
     "reason": "damaged_in_transit",
     "items": [
       {
-        "line_id": "gid://shopify/LineItem/9002272",
+        "line_id": "gid://shopify/LineItem/9002592",
         "sku": "TEST-SALE-05",
         "title": "TEST-SALE-05",
         "quantity": 1
@@ -1444,12 +1466,12 @@ Response:
     "exchange_for": "",
     "media": [
       {
-        "id": "6b119a0b667deddff6b6cb18",
-        "kind": "video",
-        "type": "video/mp4",
-        "size": 20971532,
+        "id": "6b125d1873243d16488d9b91",
+        "kind": "image",
+        "type": "image/jpeg",
+        "size": 9437188,
         "url": "https://test.ordexago.com/api/integration/v1/files/<signed-token>",
-        "expires_at": "2026-12-03T17:35:21.000Z"
+        "expires_at": "2026-12-04T07:27:33.000Z"
       }
     ],
     "status": "cancelled",
@@ -1458,17 +1480,17 @@ Response:
     "history": [
       {
         "status": "requested",
-        "at": "2026-12-03T16:35:21.310Z",
+        "at": "2026-12-04T06:27:33.800Z",
         "note": ""
       },
       {
         "status": "cancelled",
-        "at": "2026-12-03T16:35:21.423Z",
+        "at": "2026-12-04T06:27:33.901Z",
         "note": ""
       }
     ],
-    "created_at": "2026-12-03T16:35:21.312Z",
-    "updated_at": "2026-12-03T16:35:21.424Z"
+    "created_at": "2026-12-04T06:27:33.802Z",
+    "updated_at": "2026-12-04T06:27:33.902Z"
   }
 }
 ```
@@ -1517,12 +1539,12 @@ Response:
 Request body:
 ```json
 {
-  "phone": "9128114569",
+  "phone": "9121497735",
   "delivery_rating": 4,
   "product_rating": 5,
   "text": "Lovely chair",
   "media_ids": [
-    "6b119a49667deddff6b6cc00"
+    "6b125d5573243d16488d9c75"
   ]
 }
 ```
@@ -1530,13 +1552,13 @@ Response:
 ```json
 {
   "data": {
-    "id": "6b119a49667deddff6b6cc0a",
-    "order_id": "6b119a49667deddff6b6cb5d",
-    "shopify_order_id": "5550000900227",
-    "shopify_order_name": "#900227",
-    "phone": "+919128114569",
+    "id": "6b125d5573243d16488d9c80",
+    "order_id": "6b125d5573243d16488d9bd4",
+    "shopify_order_id": "5550000900259",
+    "shopify_order_name": "#900259",
+    "phone": "+919121497735",
     "status": "pending",
-    "customer_name": "Run 02ca34c5",
+    "customer_name": "Run 6a4e0163",
     "skus": [
       "TEST-CHAIR-01",
       "TEST-SALE-05"
@@ -1546,15 +1568,15 @@ Response:
     "text": "Lovely chair",
     "media": [
       {
-        "id": "6b119a49667deddff6b6cc00",
+        "id": "6b125d5573243d16488d9c75",
         "kind": "image",
         "type": "image/jpeg",
         "size": 2004,
         "url": "https://test.ordexago.com/api/integration/v1/files/<signed-token>",
-        "expires_at": "2026-12-03T17:35:21.000Z"
+        "expires_at": "2026-12-04T07:27:33.000Z"
       }
     ],
-    "created_at": "2026-12-03T16:35:21.481Z"
+    "created_at": "2026-12-04T06:27:33.957Z"
   }
 }
 ```
@@ -1564,7 +1586,7 @@ Response:
 Request body:
 ```json
 {
-  "phone": "9128114569",
+  "phone": "9121497735",
   "delivery_rating": 3
 }
 ```
@@ -1610,13 +1632,13 @@ Response:
 {
   "data": [
     {
-      "id": "6b119a49667deddff6b6cc0a",
-      "order_id": "6b119a49667deddff6b6cb5d",
-      "shopify_order_id": "5550000900227",
-      "shopify_order_name": "#900227",
-      "phone": "+919128114569",
+      "id": "6b125d5573243d16488d9c80",
+      "order_id": "6b125d5573243d16488d9bd4",
+      "shopify_order_id": "5550000900259",
+      "shopify_order_name": "#900259",
+      "phone": "+919121497735",
       "status": "pending",
-      "customer_name": "Run 02ca34c5",
+      "customer_name": "Run 6a4e0163",
       "skus": [
         "TEST-CHAIR-01",
         "TEST-SALE-05"
@@ -1626,15 +1648,15 @@ Response:
       "text": "Lovely chair",
       "media": [
         {
-          "id": "6b119a49667deddff6b6cc00",
+          "id": "6b125d5573243d16488d9c75",
           "kind": "image",
           "type": "image/jpeg",
           "size": 2004,
           "url": "https://test.ordexago.com/api/integration/v1/files/<signed-token>",
-          "expires_at": "2026-12-03T17:35:21.000Z"
+          "expires_at": "2026-12-04T07:27:34.000Z"
         }
       ],
-      "created_at": "2026-12-03T16:35:21.481Z"
+      "created_at": "2026-12-04T06:27:33.957Z"
     }
   ]
 }
@@ -1647,7 +1669,7 @@ Response:
 {
   "data": [
     {
-      "id": "6b11992ccfaba8df5be1fa5e",
+      "id": "6b1253620c5b4930fec27e4e",
       "customer_name": "UI",
       "skus": [
         "TEST-CHAIR-01",
@@ -1655,21 +1677,21 @@ Response:
       ],
       "delivery_rating": 5,
       "product_rating": 4,
-      "text": "UI check review 9edac2",
+      "text": "UI check review 88e62d",
       "media": [
         {
-          "id": "6b11992ccfaba8df5be1fa55",
+          "id": "6b1253620c5b4930fec27e45",
           "kind": "image",
           "type": "image/jpeg",
           "size": 9516,
           "url": "https://test.ordexago.com/api/integration/v1/files/<signed-token>",
-          "expires_at": "2026-12-03T17:35:21.000Z"
+          "expires_at": "2026-12-04T07:27:34.000Z"
         }
       ],
-      "created_at": "2026-12-03T16:30:36.629Z"
+      "created_at": "2026-12-04T05:45:06.917Z"
     },
     {
-      "id": "6b1198c9cfaba8df5be1f825",
+      "id": "6b1253080c5b4930fec27c16",
       "customer_name": "Run",
       "skus": [
         "TEST-CHAIR-01",
@@ -1680,15 +1702,15 @@ Response:
       "text": "Lovely chair",
       "media": [
         {
-          "id": "6b1198c9cfaba8df5be1f81a",
+          "id": "6b1253080c5b4930fec27c0b",
           "kind": "image",
           "type": "image/jpeg",
           "size": 2004,
           "url": "https://test.ordexago.com/api/integration/v1/files/<signed-token>",
-          "expires_at": "2026-12-03T17:35:21.000Z"
+          "expires_at": "2026-12-04T07:27:34.000Z"
         }
       ],
-      "created_at": "2026-12-03T16:28:57.665Z"
+      "created_at": "2026-12-04T05:43:36.104Z"
     }
   ]
 }
@@ -1732,7 +1754,7 @@ Response:
 ```json
 {
   "data": {
-    "id": "6b119a0a667deddff6b6c9df",
+    "id": "6b125d1773243d16488d9a50",
     "url": "https://test.ordexago.com/api/integration/v1/sandbox/webhook-echo",
     "events": [
       "*"
@@ -1741,7 +1763,7 @@ Response:
     "failures": 0,
     "last_ok_at": null,
     "last_error": null,
-    "created_at": "2026-12-03T16:34:18.110Z",
+    "created_at": "2026-12-04T06:26:31.152Z",
     "secret": "whsec_…(shown once — not in this file)",
     "secret_note": "Shown once. Use it to verify X-OrdexaGo-Signature."
   }
@@ -1755,7 +1777,7 @@ Response:
 {
   "data": [
     {
-      "id": "6b119a0a667deddff6b6c9df",
+      "id": "6b125d1773243d16488d9a50",
       "url": "https://test.ordexago.com/api/integration/v1/sandbox/webhook-echo",
       "events": [
         "*"
@@ -1764,19 +1786,19 @@ Response:
       "failures": 0,
       "last_ok_at": null,
       "last_error": null,
-      "created_at": "2026-12-03T16:34:18.110Z"
+      "created_at": "2026-12-04T06:26:31.152Z"
     },
     {
-      "id": "6b11988acfaba8df5be1f5fa",
+      "id": "6b1252c80c5b4930fec279eb",
       "url": "https://test.ordexago.com/api/integration/v1/sandbox/webhook-echo",
       "events": [
         "*"
       ],
       "active": false,
       "failures": 0,
-      "last_ok_at": "2026-12-03T16:29:12.337Z",
+      "last_ok_at": "2026-12-04T05:43:50.458Z",
       "last_error": null,
-      "created_at": "2026-12-03T16:27:54.185Z"
+      "created_at": "2026-12-04T05:42:32.342Z"
     }
   ]
 }
@@ -1788,7 +1810,7 @@ Response:
 ```json
 {
   "data": {
-    "delivery_id": "6b119a0a667deddff6b6c9e7",
+    "delivery_id": "6b125d1773243d16488d9a58",
     "state": "ok",
     "http_status": 200,
     "error": null
@@ -1803,25 +1825,25 @@ Response:
 {
   "data": [
     {
-      "id": "6b119a49667deddff6b6ccc4",
-      "event_id": "evt_d2b4fbf0de9fcac4db1b0096",
+      "id": "6b125d5673243d16488d9d3a",
+      "event_id": "evt_b4385cd875c0f63b9c2368b1",
       "event": "order.delivered",
       "state": "ok",
       "attempts": 1,
       "http_status": 200,
       "error": null,
-      "at": "2026-12-03T16:35:21.996Z",
+      "at": "2026-12-04T06:27:34.398Z",
       "next_attempt_at": null
     },
     {
-      "id": "6b119a49667deddff6b6ccbb",
-      "event_id": "evt_64234a12be7884d87815bf05",
+      "id": "6b125d5673243d16488d9d31",
+      "event_id": "evt_fbdb46bf982b405566d09eb6",
       "event": "order.updated",
       "state": "ok",
       "attempts": 1,
       "http_status": 200,
       "error": null,
-      "at": "2026-12-03T16:35:21.982Z",
+      "at": "2026-12-04T06:27:34.379Z",
       "next_attempt_at": null
     }
   ]
@@ -1834,16 +1856,16 @@ Response:
 ```json
 {
   "data": {
-    "id": "6b119a0a667deddff6b6c9df",
+    "id": "6b125d1773243d16488d9a50",
     "url": "https://test.ordexago.com/api/integration/v1/sandbox/webhook-echo",
     "events": [
       "*"
     ],
     "active": false,
     "failures": 0,
-    "last_ok_at": "2026-12-03T16:35:36.275Z",
+    "last_ok_at": "2026-12-04T06:27:49.273Z",
     "last_error": null,
-    "created_at": "2026-12-03T16:34:18.110Z"
+    "created_at": "2026-12-04T06:26:31.152Z"
   }
 }
 ```
@@ -1855,8 +1877,8 @@ Response:
 Request body:
 ```json
 {
-  "phone": "9128114565",
-  "name": "Run 02ca34c5",
+  "phone": "9121497731",
+  "name": "Run 6a4e0163",
   "payment": "cod_tagged",
   "lines": [
     {
@@ -1872,14 +1894,14 @@ Response:
 ```json
 {
   "data": {
-    "id": "6b119a0a667deddff6b6ca13",
-    "shopify_order_id": "5550000900223",
-    "shopify_order_gid": "gid://shopify/Order/5550000900223",
-    "name": "#900223",
-    "number": 900223,
-    "created_at": "2026-12-03T16:29:18.458Z",
-    "updated_at": "2026-12-03T16:34:18.471Z",
-    "phone": "+919128114565",
+    "id": "6b125d1773243d16488d9a84",
+    "shopify_order_id": "5550000900255",
+    "shopify_order_gid": "gid://shopify/Order/5550000900255",
+    "name": "#900255",
+    "number": 900255,
+    "created_at": "2026-12-04T06:21:31.502Z",
+    "updated_at": "2026-12-04T06:26:31.513Z",
+    "phone": "+919121497731",
     "status": "new",
     "status_label": "Order placed",
     "tracking_status": null,
@@ -1900,12 +1922,12 @@ Response:
       "mobile-app"
     ],
     "customer": {
-      "name": "Run 02ca34c5",
+      "name": "Run 6a4e0163",
       "email": "",
-      "phone": "9128114565"
+      "phone": "9121497731"
     },
     "shipping_address": {
-      "name": "Run 02ca34c5",
+      "name": "Run 6a4e0163",
       "company": "",
       "address1": "12 Test Lane",
       "address2": "",
@@ -1913,10 +1935,10 @@ Response:
       "province": "Uttar Pradesh",
       "zip": "247001",
       "country": "India",
-      "phone": "9128114565"
+      "phone": "9121497731"
     },
     "billing_address": {
-      "name": "Run 02ca34c5",
+      "name": "Run 6a4e0163",
       "company": "",
       "address1": "12 Test Lane",
       "address2": "",
@@ -1924,7 +1946,7 @@ Response:
       "province": "Uttar Pradesh",
       "zip": "247001",
       "country": "India",
-      "phone": "9128114565"
+      "phone": "9121497731"
     },
     "totals": {
       "subtotal": 8999,
@@ -1946,14 +1968,14 @@ Response:
 ```json
 {
   "data": {
-    "id": "6b119a49667deddff6b6cb5d",
-    "shopify_order_id": "5550000900227",
-    "shopify_order_gid": "gid://shopify/Order/5550000900227",
-    "name": "#900227",
-    "number": 900227,
-    "created_at": "2026-11-30T16:35:21.088Z",
-    "updated_at": "2026-12-03T16:35:21.117Z",
-    "phone": "+919128114569",
+    "id": "6b125d5573243d16488d9bd4",
+    "shopify_order_id": "5550000900259",
+    "shopify_order_gid": "gid://shopify/Order/5550000900259",
+    "name": "#900259",
+    "number": 900259,
+    "created_at": "2026-12-01T06:27:33.550Z",
+    "updated_at": "2026-12-04T06:27:33.582Z",
+    "phone": "+919121497735",
     "status": "shipped",
     "status_label": "Shipped",
     "tracking_status": "in_transit",
@@ -1974,12 +1996,12 @@ Response:
       "mobile-app"
     ],
     "customer": {
-      "name": "Run 02ca34c5",
+      "name": "Run 6a4e0163",
       "email": "",
-      "phone": "9128114569"
+      "phone": "9121497735"
     },
     "shipping_address": {
-      "name": "Run 02ca34c5",
+      "name": "Run 6a4e0163",
       "company": "",
       "address1": "12 Test Lane",
       "address2": "",
@@ -1987,10 +2009,10 @@ Response:
       "province": "Uttar Pradesh",
       "zip": "247001",
       "country": "India",
-      "phone": "9128114569"
+      "phone": "9121497735"
     },
     "billing_address": {
-      "name": "Run 02ca34c5",
+      "name": "Run 6a4e0163",
       "company": "",
       "address1": "12 Test Lane",
       "address2": "",
@@ -1998,7 +2020,7 @@ Response:
       "province": "Uttar Pradesh",
       "zip": "247001",
       "country": "India",
-      "phone": "9128114569"
+      "phone": "9121497735"
     },
     "totals": {
       "subtotal": 12198,
@@ -2051,26 +2073,26 @@ def verify(raw_body: bytes, header: str, secret: str, tolerance=300) -> bool:
 **order.created**
 ```json
 {
-  "id": "evt_9c09b741325f8da1355a0932",
+  "id": "evt_4a1b1f056f43be3e8158ad68",
   "event": "order.created",
-  "created_at": "2026-12-03T16:35:21.895Z",
+  "created_at": "2026-12-04T06:27:34.261Z",
   "data": {
-    "order_id": "6b119a49667deddff6b6cc7a",
-    "shopify_order_id": "5550000900228",
-    "shopify_order_name": "#900228",
-    "phone": "+919128114570",
+    "order_id": "6b125d5673243d16488d9cf2",
+    "shopify_order_id": "5550000900260",
+    "shopify_order_name": "#900260",
+    "phone": "+919121497736",
     "status": "new",
-    "status_at": "2026-12-03T16:35:21.881Z",
+    "status_at": "2026-12-04T06:27:34.250Z",
     "previous_status": null,
     "order": {
-      "id": "6b119a49667deddff6b6cc7a",
-      "shopify_order_id": "5550000900228",
-      "shopify_order_gid": "gid://shopify/Order/5550000900228",
-      "name": "#900228",
-      "number": 900228,
-      "created_at": "2026-12-03T16:34:21.878Z",
-      "updated_at": "2026-12-03T16:35:21.884Z",
-      "phone": "+919128114570",
+      "id": "6b125d5673243d16488d9cf2",
+      "shopify_order_id": "5550000900260",
+      "shopify_order_gid": "gid://shopify/Order/5550000900260",
+      "name": "#900260",
+      "number": 900260,
+      "created_at": "2026-12-04T06:26:34.246Z",
+      "updated_at": "2026-12-04T06:27:34.252Z",
+      "phone": "+919121497736",
       "status": "new",
       "status_label": "Order placed",
       "tracking_status": null,
@@ -2098,31 +2120,31 @@ def verify(raw_body: bytes, header: str, secret: str, tolerance=300) -> bool:
 **order.updated**
 ```json
 {
-  "id": "evt_64234a12be7884d87815bf05",
+  "id": "evt_fbdb46bf982b405566d09eb6",
   "event": "order.updated",
-  "created_at": "2026-12-03T16:35:21.981Z",
+  "created_at": "2026-12-04T06:27:34.379Z",
   "data": {
-    "order_id": "6b119a49667deddff6b6cc7a",
-    "shopify_order_id": "5550000900228",
-    "shopify_order_name": "#900228",
-    "phone": "+919128114570",
+    "order_id": "6b125d5673243d16488d9cf2",
+    "shopify_order_id": "5550000900260",
+    "shopify_order_name": "#900260",
+    "phone": "+919121497736",
     "status": "delivered",
-    "status_at": "2026-12-03T16:35:21.967Z",
+    "status_at": "2026-12-04T06:27:34.333Z",
     "previous_status": "shipped",
     "order": {
-      "id": "6b119a49667deddff6b6cc7a",
-      "shopify_order_id": "5550000900228",
-      "shopify_order_gid": "gid://shopify/Order/5550000900228",
-      "name": "#900228",
-      "number": 900228,
-      "created_at": "2026-12-03T16:34:21.878Z",
-      "updated_at": "2026-12-03T16:35:21.969Z",
-      "phone": "+919128114570",
+      "id": "6b125d5673243d16488d9cf2",
+      "shopify_order_id": "5550000900260",
+      "shopify_order_gid": "gid://shopify/Order/5550000900260",
+      "name": "#900260",
+      "number": 900260,
+      "created_at": "2026-12-04T06:26:34.246Z",
+      "updated_at": "2026-12-04T06:27:34.335Z",
+      "phone": "+919121497736",
       "status": "delivered",
       "status_label": "Delivered",
       "tracking_status": "delivered",
       "tracking_label": "Delivered",
-      "delivered_at": "2026-12-03T16:35:21.967Z",
+      "delivered_at": "2026-12-04T06:27:34.333Z",
       "cancelled_at": null,
       "payment": {
         "mode": "cod",
@@ -2145,26 +2167,26 @@ def verify(raw_body: bytes, header: str, secret: str, tolerance=300) -> bool:
 **order.shipped**
 ```json
 {
-  "id": "evt_a523d5d05487835782b6e8af",
+  "id": "evt_d111b30b0da9d214ce6ce081",
   "event": "order.shipped",
-  "created_at": "2026-12-03T16:35:21.947Z",
+  "created_at": "2026-12-04T06:27:34.325Z",
   "data": {
-    "order_id": "6b119a49667deddff6b6cc7a",
-    "shopify_order_id": "5550000900228",
-    "shopify_order_name": "#900228",
-    "phone": "+919128114570",
+    "order_id": "6b125d5673243d16488d9cf2",
+    "shopify_order_id": "5550000900260",
+    "shopify_order_name": "#900260",
+    "phone": "+919121497736",
     "status": "shipped",
-    "status_at": "2026-12-03T16:35:21.929Z",
+    "status_at": "2026-12-04T06:27:34.292Z",
     "previous_status": "ready_to_ship",
     "order": {
-      "id": "6b119a49667deddff6b6cc7a",
-      "shopify_order_id": "5550000900228",
-      "shopify_order_gid": "gid://shopify/Order/5550000900228",
-      "name": "#900228",
-      "number": 900228,
-      "created_at": "2026-12-03T16:34:21.878Z",
-      "updated_at": "2026-12-03T16:35:21.930Z",
-      "phone": "+919128114570",
+      "id": "6b125d5673243d16488d9cf2",
+      "shopify_order_id": "5550000900260",
+      "shopify_order_gid": "gid://shopify/Order/5550000900260",
+      "name": "#900260",
+      "number": 900260,
+      "created_at": "2026-12-04T06:26:34.246Z",
+      "updated_at": "2026-12-04T06:27:34.294Z",
+      "phone": "+919121497736",
       "status": "shipped",
       "status_label": "Shipped",
       "tracking_status": "in_transit",
@@ -2192,26 +2214,26 @@ def verify(raw_body: bytes, header: str, secret: str, tolerance=300) -> bool:
 **order.out_for_delivery**
 ```json
 {
-  "id": "evt_2a18411c928183753be45ce0",
+  "id": "evt_0ee37e80d8f96a49941ce567",
   "event": "order.out_for_delivery",
-  "created_at": "2026-12-03T16:35:21.960Z",
+  "created_at": "2026-12-04T06:27:34.327Z",
   "data": {
-    "order_id": "6b119a49667deddff6b6cc7a",
-    "shopify_order_id": "5550000900228",
-    "shopify_order_name": "#900228",
-    "phone": "+919128114570",
+    "order_id": "6b125d5673243d16488d9cf2",
+    "shopify_order_id": "5550000900260",
+    "shopify_order_name": "#900260",
+    "phone": "+919121497736",
     "status": "out_for_delivery",
-    "status_at": "2026-12-03T16:35:21.956Z",
+    "status_at": "2026-12-04T06:27:34.321Z",
     "previous_status": "in_transit",
     "order": {
-      "id": "6b119a49667deddff6b6cc7a",
-      "shopify_order_id": "5550000900228",
-      "shopify_order_gid": "gid://shopify/Order/5550000900228",
-      "name": "#900228",
-      "number": 900228,
-      "created_at": "2026-12-03T16:34:21.878Z",
-      "updated_at": "2026-12-03T16:35:21.951Z",
-      "phone": "+919128114570",
+      "id": "6b125d5673243d16488d9cf2",
+      "shopify_order_id": "5550000900260",
+      "shopify_order_gid": "gid://shopify/Order/5550000900260",
+      "name": "#900260",
+      "number": 900260,
+      "created_at": "2026-12-04T06:26:34.246Z",
+      "updated_at": "2026-12-04T06:27:34.314Z",
+      "phone": "+919121497736",
       "status": "shipped",
       "status_label": "Shipped",
       "tracking_status": "out_for_delivery",
@@ -2239,31 +2261,31 @@ def verify(raw_body: bytes, header: str, secret: str, tolerance=300) -> bool:
 **order.delivered**
 ```json
 {
-  "id": "evt_d2b4fbf0de9fcac4db1b0096",
+  "id": "evt_b4385cd875c0f63b9c2368b1",
   "event": "order.delivered",
-  "created_at": "2026-12-03T16:35:21.996Z",
+  "created_at": "2026-12-04T06:27:34.397Z",
   "data": {
-    "order_id": "6b119a49667deddff6b6cc7a",
-    "shopify_order_id": "5550000900228",
-    "shopify_order_name": "#900228",
-    "phone": "+919128114570",
+    "order_id": "6b125d5673243d16488d9cf2",
+    "shopify_order_id": "5550000900260",
+    "shopify_order_name": "#900260",
+    "phone": "+919121497736",
     "status": "delivered",
-    "status_at": "2026-12-03T16:35:21.967Z",
+    "status_at": "2026-12-04T06:27:34.333Z",
     "previous_status": "shipped",
     "order": {
-      "id": "6b119a49667deddff6b6cc7a",
-      "shopify_order_id": "5550000900228",
-      "shopify_order_gid": "gid://shopify/Order/5550000900228",
-      "name": "#900228",
-      "number": 900228,
-      "created_at": "2026-12-03T16:34:21.878Z",
-      "updated_at": "2026-12-03T16:35:21.969Z",
-      "phone": "+919128114570",
+      "id": "6b125d5673243d16488d9cf2",
+      "shopify_order_id": "5550000900260",
+      "shopify_order_gid": "gid://shopify/Order/5550000900260",
+      "name": "#900260",
+      "number": 900260,
+      "created_at": "2026-12-04T06:26:34.246Z",
+      "updated_at": "2026-12-04T06:27:34.335Z",
+      "phone": "+919121497736",
       "status": "delivered",
       "status_label": "Delivered",
       "tracking_status": "delivered",
       "tracking_label": "Delivered",
-      "delivered_at": "2026-12-03T16:35:21.967Z",
+      "delivered_at": "2026-12-04T06:27:34.333Z",
       "cancelled_at": null,
       "payment": {
         "mode": "cod",
@@ -2286,32 +2308,32 @@ def verify(raw_body: bytes, header: str, secret: str, tolerance=300) -> bool:
 **order.cancelled**
 ```json
 {
-  "id": "evt_d88c7acdf787754521fc14a0",
+  "id": "evt_269edb5e9be3dfbdc5863299",
   "event": "order.cancelled",
-  "created_at": "2026-12-03T16:34:18.791Z",
+  "created_at": "2026-12-04T06:26:31.821Z",
   "data": {
-    "order_id": "6b119a0a667deddff6b6ca5b",
-    "shopify_order_id": "5550000900224",
-    "shopify_order_name": "#900224",
-    "phone": "+919128114566",
+    "order_id": "6b125d1773243d16488d9acc",
+    "shopify_order_id": "5550000900256",
+    "shopify_order_name": "#900256",
+    "phone": "+919121497732",
     "status": "cancelled",
-    "status_at": "2026-12-03T16:34:18.772Z",
+    "status_at": "2026-12-04T06:26:31.803Z",
     "previous_status": "new",
     "order": {
-      "id": "6b119a0a667deddff6b6ca5b",
-      "shopify_order_id": "5550000900224",
-      "shopify_order_gid": "gid://shopify/Order/5550000900224",
-      "name": "#900224",
-      "number": 900224,
-      "created_at": "2026-12-03T16:24:18.743Z",
-      "updated_at": "2026-12-03T16:34:18.773Z",
-      "phone": "+919128114566",
+      "id": "6b125d1773243d16488d9acc",
+      "shopify_order_id": "5550000900256",
+      "shopify_order_gid": "gid://shopify/Order/5550000900256",
+      "name": "#900256",
+      "number": 900256,
+      "created_at": "2026-12-04T06:16:31.775Z",
+      "updated_at": "2026-12-04T06:26:31.804Z",
+      "phone": "+919121497732",
       "status": "cancelled",
       "status_label": "Cancelled",
       "tracking_status": null,
       "tracking_label": null,
       "delivered_at": null,
-      "cancelled_at": "2026-12-03T16:34:18.772Z",
+      "cancelled_at": "2026-12-04T06:26:31.803Z",
       "payment": {
         "mode": "prepaid",
         "financial_status": "PAID",
@@ -2332,18 +2354,18 @@ def verify(raw_body: bytes, header: str, secret: str, tolerance=300) -> bool:
 **return.requested**
 ```json
 {
-  "id": "evt_0e0291b78c79d1275930892a",
+  "id": "evt_ebe8169cee9eb3366b3a04ee",
   "event": "return.requested",
-  "created_at": "2026-12-03T16:35:21.327Z",
+  "created_at": "2026-12-04T06:27:33.809Z",
   "data": {
-    "return_id": "6b119a49667deddff6b6cbc2",
-    "return_number": "RR-00044",
-    "order_id": "6b119a49667deddff6b6cb5d",
-    "shopify_order_id": "5550000900227",
-    "shopify_order_name": "#900227",
-    "phone": "+919128114569",
+    "return_id": "6b125d5573243d16488d9c38",
+    "return_number": "RR-00060",
+    "order_id": "6b125d5573243d16488d9bd4",
+    "shopify_order_id": "5550000900259",
+    "shopify_order_name": "#900259",
+    "phone": "+919121497735",
     "status": "requested",
-    "status_at": "2026-12-03T16:35:21.310Z",
+    "status_at": "2026-12-04T06:27:33.800Z",
     "type": "replacement",
     "note": "",
     "refund": null
@@ -2353,18 +2375,18 @@ def verify(raw_body: bytes, header: str, secret: str, tolerance=300) -> bool:
 **return.approved**
 ```json
 {
-  "id": "evt_d4cbd3028a7aceab337a134d",
+  "id": "evt_0aa9062a44e0958c1f12f6c6",
   "event": "return.approved",
-  "created_at": "2026-12-03T16:35:21.640Z",
+  "created_at": "2026-12-04T06:27:34.101Z",
   "data": {
-    "return_id": "6b119a49667deddff6b6cba6",
-    "return_number": "RR-00043",
-    "order_id": "6b119a49667deddff6b6cb5d",
-    "shopify_order_id": "5550000900227",
-    "shopify_order_name": "#900227",
-    "phone": "+919128114569",
+    "return_id": "6b125d5573243d16488d9c1c",
+    "return_number": "RR-00059",
+    "order_id": "6b125d5573243d16488d9bd4",
+    "shopify_order_id": "5550000900259",
+    "shopify_order_name": "#900259",
+    "phone": "+919121497735",
     "status": "approved",
-    "status_at": "2026-12-03T16:35:21.634Z",
+    "status_at": "2026-12-04T06:27:34.095Z",
     "type": "return",
     "note": "Approved — pickup soon",
     "refund": {
@@ -2379,18 +2401,18 @@ def verify(raw_body: bytes, header: str, secret: str, tolerance=300) -> bool:
 **return.pickup_booked**
 ```json
 {
-  "id": "evt_4ad4ac928c642f79564f88a1",
+  "id": "evt_85614bfbb2a9ddc70d37029f",
   "event": "return.pickup_booked",
-  "created_at": "2026-12-03T16:35:21.745Z",
+  "created_at": "2026-12-04T06:27:34.129Z",
   "data": {
-    "return_id": "6b119a49667deddff6b6cba6",
-    "return_number": "RR-00043",
-    "order_id": "6b119a49667deddff6b6cb5d",
-    "shopify_order_id": "5550000900227",
-    "shopify_order_name": "#900227",
-    "phone": "+919128114569",
+    "return_id": "6b125d5573243d16488d9c1c",
+    "return_number": "RR-00059",
+    "order_id": "6b125d5573243d16488d9bd4",
+    "shopify_order_id": "5550000900259",
+    "shopify_order_name": "#900259",
+    "phone": "+919121497735",
     "status": "pickup_booked",
-    "status_at": "2026-12-03T16:35:21.737Z",
+    "status_at": "2026-12-04T06:27:34.124Z",
     "type": "return",
     "note": "",
     "refund": {
@@ -2405,18 +2427,18 @@ def verify(raw_body: bytes, header: str, secret: str, tolerance=300) -> bool:
 **return.picked_up**
 ```json
 {
-  "id": "evt_59448f88a814187524dfc1ab",
+  "id": "evt_635f40b9d3969373cdfddb61",
   "event": "return.picked_up",
-  "created_at": "2026-12-03T16:35:21.766Z",
+  "created_at": "2026-12-04T06:27:34.152Z",
   "data": {
-    "return_id": "6b119a49667deddff6b6cba6",
-    "return_number": "RR-00043",
-    "order_id": "6b119a49667deddff6b6cb5d",
-    "shopify_order_id": "5550000900227",
-    "shopify_order_name": "#900227",
-    "phone": "+919128114569",
+    "return_id": "6b125d5573243d16488d9c1c",
+    "return_number": "RR-00059",
+    "order_id": "6b125d5573243d16488d9bd4",
+    "shopify_order_id": "5550000900259",
+    "shopify_order_name": "#900259",
+    "phone": "+919121497735",
     "status": "picked_up",
-    "status_at": "2026-12-03T16:35:21.759Z",
+    "status_at": "2026-12-04T06:27:34.147Z",
     "type": "return",
     "note": "",
     "refund": {
@@ -2431,18 +2453,18 @@ def verify(raw_body: bytes, header: str, secret: str, tolerance=300) -> bool:
 **return.closed**
 ```json
 {
-  "id": "evt_52d2f97af8c64502766875e8",
+  "id": "evt_6e194d905e1875dc5c17429a",
   "event": "return.closed",
-  "created_at": "2026-12-03T16:35:21.790Z",
+  "created_at": "2026-12-04T06:27:34.184Z",
   "data": {
-    "return_id": "6b119a49667deddff6b6cba6",
-    "return_number": "RR-00043",
-    "order_id": "6b119a49667deddff6b6cb5d",
-    "shopify_order_id": "5550000900227",
-    "shopify_order_name": "#900227",
-    "phone": "+919128114569",
+    "return_id": "6b125d5573243d16488d9c1c",
+    "return_number": "RR-00059",
+    "order_id": "6b125d5573243d16488d9bd4",
+    "shopify_order_id": "5550000900259",
+    "shopify_order_name": "#900259",
+    "phone": "+919121497735",
     "status": "closed",
-    "status_at": "2026-12-03T16:35:21.784Z",
+    "status_at": "2026-12-04T06:27:34.177Z",
     "type": "return",
     "note": "Received in good condition",
     "refund": {
@@ -2457,18 +2479,18 @@ def verify(raw_body: bytes, header: str, secret: str, tolerance=300) -> bool:
 **return.cancelled**
 ```json
 {
-  "id": "evt_292e992e5680f402fba39929",
+  "id": "evt_f3b547cf5290377ff4b07695",
   "event": "return.cancelled",
-  "created_at": "2026-12-03T16:35:21.428Z",
+  "created_at": "2026-12-04T06:27:33.905Z",
   "data": {
-    "return_id": "6b119a49667deddff6b6cbc2",
-    "return_number": "RR-00044",
-    "order_id": "6b119a49667deddff6b6cb5d",
-    "shopify_order_id": "5550000900227",
-    "shopify_order_name": "#900227",
-    "phone": "+919128114569",
+    "return_id": "6b125d5573243d16488d9c38",
+    "return_number": "RR-00060",
+    "order_id": "6b125d5573243d16488d9bd4",
+    "shopify_order_id": "5550000900259",
+    "shopify_order_name": "#900259",
+    "phone": "+919121497735",
     "status": "cancelled",
-    "status_at": "2026-12-03T16:35:21.423Z",
+    "status_at": "2026-12-04T06:27:33.901Z",
     "type": "replacement",
     "note": "",
     "refund": null
@@ -2478,17 +2500,17 @@ def verify(raw_body: bytes, header: str, secret: str, tolerance=300) -> bool:
 **review.created**
 ```json
 {
-  "id": "evt_f226d4a51af3b871fdb5d925",
+  "id": "evt_d524097716be8c8b53ac72cc",
   "event": "review.created",
-  "created_at": "2026-12-03T16:35:21.488Z",
+  "created_at": "2026-12-04T06:27:33.975Z",
   "data": {
-    "review_id": "6b119a49667deddff6b6cc0a",
-    "order_id": "6b119a49667deddff6b6cb5d",
-    "shopify_order_id": "5550000900227",
-    "shopify_order_name": "#900227",
-    "phone": "+919128114569",
+    "review_id": "6b125d5573243d16488d9c80",
+    "order_id": "6b125d5573243d16488d9bd4",
+    "shopify_order_id": "5550000900259",
+    "shopify_order_name": "#900259",
+    "phone": "+919121497735",
     "status": "pending",
-    "status_at": "2026-12-03T16:35:21.481Z",
+    "status_at": "2026-12-04T06:27:33.957Z",
     "note": ""
   }
 }
@@ -2496,17 +2518,17 @@ def verify(raw_body: bytes, header: str, secret: str, tolerance=300) -> bool:
 **review.approved**
 ```json
 {
-  "id": "evt_cf5434cd1e8186e160fdf465",
+  "id": "evt_462b2581b18da4b475f5406d",
   "event": "review.approved",
-  "created_at": "2026-12-03T16:35:21.844Z",
+  "created_at": "2026-12-04T06:27:34.213Z",
   "data": {
-    "review_id": "6b119a49667deddff6b6cc0a",
-    "order_id": "6b119a49667deddff6b6cb5d",
-    "shopify_order_id": "5550000900227",
-    "shopify_order_name": "#900227",
-    "phone": "+919128114569",
+    "review_id": "6b125d5573243d16488d9c80",
+    "order_id": "6b125d5573243d16488d9bd4",
+    "shopify_order_id": "5550000900259",
+    "shopify_order_name": "#900259",
+    "phone": "+919121497735",
     "status": "approved",
-    "status_at": "2026-12-03T16:35:21.841Z",
+    "status_at": "2026-12-04T06:27:34.209Z",
     "note": ""
   }
 }
@@ -2514,9 +2536,9 @@ def verify(raw_body: bytes, header: str, secret: str, tolerance=300) -> bool:
 **ping**
 ```json
 {
-  "id": "evt_a2b651c175c969471f8a576f",
+  "id": "evt_c1b7c582fdddf8a20b7f4b46",
   "event": "ping",
-  "created_at": "2026-12-03T16:34:18.135Z",
+  "created_at": "2026-12-04T06:26:31.179Z",
   "data": {
     "message": "Test delivery from OrdexaGo"
   }
@@ -2559,16 +2581,23 @@ Make more with `POST /sandbox/orders` and move them with `POST /sandbox/orders/{
 - **Expected delivery date** per shipment isn't available (couriers' tracking gives events and the delivered date).
 - **Order status history** starts from when this feature is switched on; older live orders will show their current status (and courier events) only.
 - **Webhooks:** at most 10 active per company; retries for 24 h.
-- **Video storage on live** isn't set up yet — see §12, item 2. The test copy keeps files on its own disk folder.
+- **Photos on live** go to the server's disk (about 1.5 GB a month in the usual case, §12 item 2); uploads pause at 5 GB free. The test copy keeps files in its own folder.
 - **Test copy:** nothing leaves the server except webhooks; "Shopify" steps (cancel, address change) are recorded as `"shopify": {"done": false, "note": "sandbox: …"}`. The test copy runs on the same server as live but is capped (1 CPU core at low priority, 1 GB memory; its own MongoDB ≤ 1.5 GB) and has its own database, database user and secrets.
 
 ## 9. Switching a key off (owner)
 
 OrdexaGo → Store → **Customer App → API keys** → **Switch off** on the key. It stops working on the next request (401 `key_disabled`). To rotate without downtime: **Replace** creates a new key (shown once) and switches the old one off at the same moment — give the new one to the app side first if you need overlap, by creating a second key, then switch the old one off. Webhooks can be switched off in the **Webhooks** tab.
 
-## 10. What changed in the API (version 2)
+## 10. What changed in the API
 
-- **Videos up to 300 MB** (was 50 MB). `GET /returns/policy` → `uploads.video_max_mb: 300`; the owner can lower it in Rules (1–300).
+**Version 3 (4 Dec 2026): photos only**
+- At least one photo is required on every return / replacement / exchange request: `400 photo_required` otherwise.
+- Videos are an admin setting, **off**: video uploads are refused (`415 video_not_allowed`, also when video bytes are sent as a photo), and a video can't be attached (`400 video_not_allowed`).
+- `GET /returns/policy` and `GET /orders/{ref}/returns/eligibility` **add** `video_allowed` (false), `photo_required` (true) and `min_photos` (1); `video_required` is now **false**; `uploads.types` lists only photo types while videos are off. Nothing removed or renamed (`uploads.video_max_mb` stays, for when videos are switched on).
+
+**Version 2 (3 Dec 2026)**
+
+- **Videos up to 300 MB** (was 50 MB; switched off again in version 3). `GET /returns/policy` → `uploads.video_max_mb: 300`; the owner can lower it in Rules (1–300).
 - **Uploads stream to disk.** `POST /uploads` no longer reads the whole file into memory; the 60 MB request cap is gone (limits are the policy's).
 - **New: resumable uploads** — `POST /uploads/sessions`, `PUT /uploads/sessions/{id}`, `GET /uploads/sessions/{id}` (§4).
 - **New errors:** `410 upload_expired`, `409 wrong_offset` / `chunk_in_progress`, `400 content_range_required` / `bad_range` / `upload_interrupted`, `507 storage_full`.
@@ -2576,14 +2605,14 @@ OrdexaGo → Store → **Customer App → API keys** → **Switch off** on the k
 - **`GET /me`** also reports `limits.upload_chunks_per_minute: 600`.
 - openapi.json is updated. Nothing else changed: existing calls, fields and webhooks are the same.
 
-## 11. Test results (3 Dec 2026, on test.ordexago.com)
+## 11. Test results (4 Dec 2026, on test.ordexago.com)
 
-- **API self-test: 107 passed, 0 failed.** It covers everything in version 1 (98 checks) plus: a 70 MB video in one request; a 20 MB video in three 8 MB pieces with a repeated piece (`409`), a resume check and completion; over-the-limit (`413`) and not-a-video (`415`) resumable uploads; video seeking (`206`); the policy's 300 MB limit.
-- **Screens clicked through in a real browser: 42 passed, 0 failed.** A headless Chrome on the test server, signed in as a temporary admin, went through: return requests (open, video player and photo, approve → pickup booked → picked up → closed → refund marked issued; reject needs a reason; every status filter), cancellations (mark refunded with a reference), reviews (approve), rules (change, save, put back), API keys (create → shown once → works → switch off → refused at once) and webhooks, plus the same screens at phone width. No browser errors, no failed API calls.
+- **API self-test: 110 passed, 0 failed.** Everything from versions 1–2, now with photos: photo uploads (one request and resumable in 8 MB pieces, repeated piece `409`, resume), video upload refused (`415 video_not_allowed`, also video bytes sent as a photo), resumable video refused, too-large photo `413`, request without a photo `400 photo_required`, policy and eligibility show `video_allowed: false`, `photo_required: true`, `min_photos: 1`.
+- **Screens clicked through in a real browser: 43 passed, 0 failed.** Return requests with the customer's photos (no video player), approve → pickup booked → picked up → closed → refund issued, reject with a reason, cancellations, reviews, rules (photos required on, videos off), API keys (create → shown once → works → switch off → refused), webhooks, and the same at phone width.
 - **Fixed on the way** (found by the screen check): staff video player now streams instead of downloading the whole video first; on a phone, a request opens from its number (the Open button was off-screen), and wide tables now scroll inside their box instead of widening the whole page — which also made dialogs run off the right edge (the same fix helps the Stock Room, Attendance and Security screens on phones); switched-off keys and webhooks are hidden until asked, so the owner's real key isn't buried among test ones.
 - **Live untouched:** the live service stayed up through every test deploy; the test copy uses about 100 MB of memory. Nothing has been pushed to `main`.
 
-## 12. Your items 1–6
+## 12. Your items
 
 ### 1. Domain `ordexago.com` (DNS) — fixed
 
@@ -2598,33 +2627,33 @@ OrdexaGo → Store → **Customer App → API keys** → **Switch off** on the k
 - `https://ordexago.com`, `https://www.ordexago.com` and `https://test.ordexago.com` answer `200` with valid certificates; the `ordexago.com` certificate renews automatically before 1 Feb 2027.
 - `9.9.9.9` (Quad9) gave no answer to any question from the server, before and after the move, so the server's network can't reach Quad9 at all. Please re-check Quad9 from your side.
 
-### 2. Videos up to 300 MB
+### 2. Photos only (your reply 2, item 1.1)
 
-Done on test (§10). Storage for **live**, for the owner's decision before live:
+Done on test (§10). The 300 MB video work stays in the code but is **switched off**, so no extra storage volume or Object Storage is needed.
 
-- **How much:** the India store had about **450 orders with returns from 3,579 orders between 1 Sep and 3 Dec** — about **150 a month**. A phone unboxing video is roughly 100–130 MB a minute at 1080p (much more at 4K). At an average of 150 MB a request that is **about 22 GB a month (~260 GB a year)**; if most are near 300 MB, about 45 GB a month.
-- **What the server has:** a 45 GB disk with **38 GB free** (the live app, test copy and test database use about 1.5 GB). **That isn't enough on its own** — it would fill in 1–2 months. The live database (Oracle Autonomous Database) is not used for files at all, so it isn't affected.
-- **Safety already built in:** uploads stop (`507`) while the disk has less than 5 GB free, so videos can never fill the disk and stop live. Memory isn't a concern: files stream to disk (the test copy stayed at about 100 MB of memory while taking a 70 MB video).
-- **Options for live:**
-  - **A. Recommended to start: add a separate storage volume to the server for the videos.** Oracle's free allowance includes 200 GB of block storage in total; the server's own disk uses about 47 GB, so about 150 GB more is free — 6–7 months of videos. After that it's paid (roughly ₹2 per GB a month — check Oracle's price list), or old videos move to cheaper storage.
-  - **B. Later, if volume grows: Oracle Object Storage with direct upload** — the app sends the video straight to storage through a one-time upload link, without passing through the server; old videos can go to the Archive tier, which is much cheaper. More work; not needed on day one.
-  - **Keeping videos:** the owner decides how long videos are kept after a request is closed (e.g. 6 or 12 months, then moved to archive). Nothing is deleted automatically today.
-- **On the app side:** use the resumable upload for videos; recording at 1080p rather than 4K keeps a 1–2 minute unboxing well under 300 MB. Compressing the file before upload doesn't edit what it shows, but it's the owner's call whether that still counts as "unedited".
-- **Proxy:** on test, the web server accepts 310 MB with longer timeouts. Live still has 100 MB; resumable pieces (8 MB) already fit, and the larger single-request limit would be part of the live change.
+**How long the live disk lasts with photos only:** about 150 return requests a month. A phone photo is 2–5 MB, about 1–2 MB if the app resizes it.
+- **Usual case:** 3 photos at ~3 MB each, about **1.5 GB a month**.
+- **Worst case:** 6 photos at 10 MB on every request, about **9 GB a month**.
+- **Review photos** add a little more.
+- The server has **36 GB free**; uploads stop at 5 GB free (`507`), so the disk can never fill and stop live.
+- That leaves about **1½–2 years** in the usual case and **3–4 months** in the worst case. If the app resizes photos to ~2000 px, several years.
+
+**Owner:** woodentwist.com's refund policy page still says an unboxing video is mandatory. Please change it to photos (it's on the live website, so the owner edits it in Shopify → Online Store → Policies).
 
 ### 3. Return window
 
-Still **7 days after delivery** (the default); it's an admin setting (Rules → *Request within (days after delivery)*). Waiting for the owner to confirm the number.
+**Confirmed: 7 days after delivery** (admin setting: Rules → *Request within (days after delivery)*).
 
-### 4. Your questions
+### 4. Other answers (reply 2, 1.3 and 1.4)
 
-1. **Opswarex and other writers.** In the store's order history, Opswarex last marked an order fulfilled on **19 Nov 2026** (#201670); it did nothing in the 100 most recent shipped orders (28 Nov – 3 Dec), which were fulfilled by OrdexaGo and India staff. Opswarex stock changes don't show in order history, so **the owner must confirm** whether the Opswarex app is still installed with stock sync on, and the date it will be switched off. Other apps that changed India orders in the last two weeks: **Cashfree-OCC** (creates checkout orders), **Kwik COD & Checkout / GoKwik** (edits order details), **"AWB Delivery & Return Updater"** (marks COD orders paid after delivery — OrdexaGo still reads them as COD thanks to the `COD` tag), **Shopify Flow** (puts some new orders on hold until staff release them) and Velocity Insights. Also note: **Shopify's own self-serve returns are switched on** — a customer requested returns through Shopify's return page on 30 Nov and 3 Dec (staff declined them). That is a second way to ask for a return besides the app; the owner should decide whether to switch it off when the app goes live.
-2. **WhatsApp for login codes:** OrdexaGo doesn't hold that account (its own WhatsApp order messages stay off, as decided). **Owner to answer:** which WhatsApp Business number / provider sends the codes, and whether its authentication template is approved.
-3. **Store credit:** OrdexaGo never issues or changes store credit. The Shopify access available to me can't read store-credit accounts, so I can't see whether anything else issues it; in Shopify it can be issued by staff, by Shopify Flow, by apps given store-credit permission, or as a refund to store credit on a return. **Owner to confirm** whether any Opswarex or Flow rule issues credit. Reading balances from Shopify on the app side is right.
+- **Opswarex stock sync:** India confirms it is already off. Opswarex last fulfilled an order on 19 Nov 2026.
+- **Shopify self-serve returns:** kept on, as decided. Showing them in the same staff list with duplicate blocking and the same rules is part of the returns build (`GAP_ANALYSIS.md`, item 2.9b).
+- **WhatsApp login codes — owner to confirm:** the app's codes go through the WhatsApp number connected for India in **Opswarex**. OrdexaGo has its own WhatsApp connection (Marketing → Integrations) but doesn't touch Opswarex's. Nothing in this build moves or disconnects that number. Before any marketing switch-over (M10 in the gap analysis), the owner confirms which number it is and that its authentication template is approved, and we test a replacement first so app sign-in never breaks.
+- **Store credit — owner to check:** OrdexaGo issues no store credit, and the Shopify access available to me can't read store-credit accounts or Shopify Flow. The owner checks Opswarex India's store-credit rules, Shopify Flow (Shopify admin → Apps → Flow) and other apps for anything that issues credit automatically, and decides what should happen to it. If OrdexaGo should take it over, it becomes the store credit rules module (M5), built **off** until approved.
 
 ### 5. Testing the screens
 
-Done — see §11 (40 / 40, with three fixes). The owner's test login is set up (the `TEST_ADMIN_PASSWORD` secret) and works.
+Done — see §11 (43 / 43). The owner's test login is set up (the `TEST_ADMIN_PASSWORD` secret) and works.
 
 ### 6. Test API key
 
