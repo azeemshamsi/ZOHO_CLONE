@@ -2,6 +2,8 @@
 
 For the app side. **No keys in this file.** Everything below was run against the test copy with made-up data (last run 4 Dec 2026).
 
+**Version 5 (4 Dec 2026, night)** — returns phase **R2** on test: staff screens, staff-made returns and free replacement orders. Two API additions only: `replacement_order` on a return and `replacement_for` on an order (§10). Report: `REPORT_R2.md`.
+
 **Version 4 (4 Dec 2026, evening)** — returns phase **R1** on test: the return object gains `stage`, `source` and `money`; eligibility shows each reason's own window; the policy lists per-reason settings and product rules. Additions only (§10). Report: `REPORT_R1.md`.
 
 **Version 3 (4 Dec 2026)** — answers your second reply: **photos only** (§3, §10), DNS fixed and re-checked (§12.1), answers to 1.3 / 1.4 (§12.4). The returns and marketing build is in a separate file, `GAP_ANALYSIS.md`, waiting for approval.
@@ -2449,6 +2451,13 @@ OrdexaGo → Store → **Customer App → API keys** → **Switch off** on the k
 
 ## 10. What changed in the API
 
+**Version 5 (4 Dec 2026): returns R2 — additions only**
+- Return object adds `replacement_order` {name, label}: the free replacement order staff made for it (`label` like `#201563-R1`; `name` is Shopify's own order number). `null` otherwise.
+- Order object adds `replacement_for` {order_name, return_number, label}: this order is a free replacement (100 % discount, never COD, nothing to collect). `null` for every other order. **Please don't show a payment or COD amount for these orders, and don't offer a refund on them.**
+- A delivered replacement order can be reported damaged / defective / wrong, but only for **another replacement** (eligibility shows `allowed_types: ["replacement"]`), because nothing was paid.
+- Returns staff make in OrdexaGo arrive with `source: "staff"`, already `approved` (stage `accepted`), and fire `return.approved`. They can have `type: "refund_only"`.
+- Staff can now cancel a return with a reason (`return.cancelled`, the reason in the history note) and reopen one (`return.requested` again, or `return.approved` for a reopened completed one). Handle these the same way as before.
+
 **Version 4 (4 Dec 2026): returns R1 — additions only**
 - Return object adds:
   - `stage` and `stage_label`: the detailed stage — requested, accepted, rejected, pickup_scheduled, picked_up, in_transit, rto_in_transit, received, qc_completed, refund_pending, refunded, completed, cancelled. `status` is unchanged and follows the stage (table in openapi.json).
@@ -2481,7 +2490,8 @@ OrdexaGo → Store → **Customer App → API keys** → **Switch off** on the k
 
 ## 11. Test results (4 Dec 2026, on test.ordexago.com)
 
-- **Latest run (R1): API self-test 131 passed, 0 failed; screens 43 passed, 0 failed.**
+- **Latest run (R2): see REPORT_R2.md.** The R2 checks cover the staff list and search, staff-made returns (and the exception note after the window), editing with the refund worked out again, cancel / reopen, the slip, and the replacement order (total 0, not COD, not invoiced, `replacement_order` / `replacement_for` in the API, a zero-value challan).
+- **Run R1: API self-test 131 passed, 0 failed; screens 43 passed, 0 failed.**
   - The 21 new checks cover stages, blocking re-requests, per-reason windows (`window_passed`), the refund calculation (fee, charges, store-credit bonus), product rules, Store → Returns in the same list, and the Opswarex import.
 - **Version 3 run — API self-test: 110 passed, 0 failed.** Everything from versions 1–2, now with photos: photo uploads (one request and resumable in 8 MB pieces, repeated piece `409`, resume), video upload refused (`415 video_not_allowed`, also video bytes sent as a photo), resumable video refused, too-large photo `413`, request without a photo `400 photo_required`, policy and eligibility show `video_allowed: false`, `photo_required: true`, `min_photos: 1`.
 - **Screens clicked through in a real browser: 43 passed, 0 failed.** Return requests with the customer's photos (no video player), approve → pickup booked → picked up → closed → refund issued, reject with a reason, cancellations, reviews, rules (photos required on, videos off), API keys (create → shown once → works → switch off → refused), webhooks, and the same at phone width.

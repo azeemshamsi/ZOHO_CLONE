@@ -452,7 +452,7 @@ function Requests() {
             Search
           </button>
         </form>
-        <select value={type} onChange={(e) => setType(e.target.value)} aria-label="Type">
+        <select value={type} onChange={(e) => setType(e.target.value)} aria-label="Type" style={{ width: "auto" }}>
           <option value="">All types</option>
           {TYPES.map(([k, l]) => (
             <option key={k} value={k}>
@@ -645,7 +645,8 @@ function Requests() {
                       ? `bank (−${open.decision.deductionPct}%)`
                       : "none"}
                 </strong>{" "}
-                {money(open.decision.refundAmount)} ·{" "}
+                {money(open.decision.refundAmount)}
+                {open.decision.refundMethod !== "none" ? " · " : ""}
                 {open.decision.refundIssued ? (
                   <>
                     issued{open.decision.refundRef ? ` (${open.decision.refundRef})` : ""}{" "}
