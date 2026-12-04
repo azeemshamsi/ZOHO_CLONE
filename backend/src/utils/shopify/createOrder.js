@@ -269,19 +269,33 @@ async function createOrder(store, body, { user } = {}) {
 // Note an advance on a Shopify order: "Advance received" / "Advance reference" in its additional details
 // (read by sync as paid, so the COD to collect is the rest) and a line in the order note.
 async function setAdvance(store, orderId, { amount, reference = "", by = "" }) {
-  const { ADVANCE_KEY } = require("./sync");
-  const cur = (await gql(store, `query($id: ID!) { order(id: $id) { note customAttributes { key value } currentTotalPriceSet { shopMoney { amount } } } }`, { id: orderId })).order;
+  const { ADVANCE_KEY, payment } = require("./sync");
+  const cur = (
+    await gql(
+      store,
+      `query($id: ID!) { order(id: $id) { note tags displayFinancialStatus paymentGatewayNames customAttributes { key value } currentTotalPriceSet { shopMoney { amount } }
+        transactions(first: 50) { kind status gateway amountSet { shopMoney { amount } } } } }`,
+      { id: orderId },
+    )
+  ).order;
   if (!cur) throw new Error("Order not found in Shopify");
   const total = Number(cur.currentTotalPriceSet?.shopMoney?.amount) || 0;
-  const amt = Math.round(Math.min(Number(amount) || 0, total) * 100) / 100;
   const keep = (cur.customAttributes || []).filter((a) => a.key !== ADVANCE_KEY && a.key !== "Advance reference");
+  // Already paid online at checkout (e.g. Cashfree partial COD): the advance only covers the rest, and the amount to
+  // collect is total − paid online − advance (was total − advance, which ignored the online part).
+  const r2 = (n) => Math.round(n * 100) / 100;
+  const online = r2(Math.min(total, payment({ ...cur, customAttributes: keep }, total).prepaidAmount || 0));
+  const amt = r2(Math.min(Number(amount) || 0, Math.max(0, total - online)));
   const attrs = [...keep, ...(amt > 0 ? [{ key: ADVANCE_KEY, value: String(amt) }] : []), ...(amt > 0 && reference ? [{ key: "Advance reference", value: String(reference).slice(0, 100) }] : [])];
   const when = new Date().toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short" });
-  const line = amt > 0 ? `Advance ₹${amt} received${reference ? ` (ref ${reference})` : ""}${by ? ` — ${by}` : ""}, ${when}. Collect ₹${Math.round((total - amt) * 100) / 100} on delivery.` : `Advance removed${by ? ` — ${by}` : ""}, ${when}.`;
+  let collect = r2(Math.max(0, total - online - amt));
+  if (collect <= 0.5) collect = 0; // same rounding allowance as the sync
+  const paidNote = online > 0 ? ` (₹${online} already paid online)` : "";
+  const line = amt > 0 ? `Advance ₹${amt} received${reference ? ` (ref ${reference})` : ""}${by ? ` — ${by}` : ""}, ${when}.${paidNote} ${collect > 0 ? `Collect ₹${collect} on delivery.` : "Nothing to collect on delivery."}` : `Advance removed${by ? ` — ${by}` : ""}, ${when}.`;
   const r = await gql(store, `mutation($input: OrderInput!) { orderUpdate(input: $input) { order { id } userErrors { field message } } }`, { input: { id: orderId, customAttributes: attrs, note: [cur.note, line].filter(Boolean).join("\n") } });
   const e = userErr(r.orderUpdate?.userErrors);
   if (e) throw new Error(e);
-  return { amount: amt, collect: Math.round((total - amt) * 100) / 100 };
+  return { amount: amt, collect };
 }
 
 // Bring one Shopify order into Store → Orders straight away (items made, list refreshed).
