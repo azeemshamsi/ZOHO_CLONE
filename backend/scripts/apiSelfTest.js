@@ -405,6 +405,19 @@ async function main() {
     } finally {
       await api2("PUT", "/shopify/store/sales-ledgers", { choices: { "18|unreg|inter": null } });
     }
+    /* ---- Close Returns: a marketplace return that isn't an order in OrdexaGo is recorded ---- */
+    {
+      const awb = `PF${runId.toUpperCase()}RT`;
+      const post = (body) => fetch(`http://127.0.0.1:${process.env.PORT || 8090}/api/shopify/returns/scan`, { method: "POST", headers: { authorization: `Bearer ${tok}`, "content-type": "application/json", "x-org": String(org._id) }, body: JSON.stringify(body) }).then(async (r) => ({ status: r.status, body: await r.json().catch(() => ({})) }));
+      const n1 = await post({ codes: [awb] });
+      check("return scan: unknown AWB without a marketplace → 404 asking for one", n1.status === 404 && /marketplace/i.test(n1.body.message || ""), `HTTP ${n1.status}`);
+      const n2 = await post({ codes: [awb], channel: "pepperfry" });
+      check("return scan: unknown AWB with Pepperfry → recorded", n2.status === 200 && n2.body.recorded && /Pepperfry/.test(n2.body.message), `HTTP ${n2.status} ${n2.body.message || ""}`);
+      const n3 = await post({ codes: [awb], channel: "pepperfry" });
+      check("return scan: the same AWB again → already recorded", n3.status === 200 && n3.body.already, `HTTP ${n3.status}`);
+      const h = await fetch(`http://127.0.0.1:${process.env.PORT || 8090}/api/shopify/returns/scans?q=${awb}`, { headers: { authorization: `Bearer ${tok}`, "x-org": String(org._id) } }).then((r) => r.json());
+      check("return scan history finds it with its marketplace", Array.isArray(h) && h[0]?.code === awb && h[0].channel === "pepperfry" && h[0].matched === false, JSON.stringify(h).slice(0, 200));
+    }
   } else check("staff side (approve / reject)", false, "no test admin yet — add the TEST_ADMIN_EMAIL / TEST_ADMIN_PASSWORD secrets");
 
   /* order webhooks end to end */
