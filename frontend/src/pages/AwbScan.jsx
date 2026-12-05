@@ -163,8 +163,9 @@ export function MarketplaceSelect({ value, onChange, empty = "— ask me —" })
   );
 }
 
-// Every handover scan, for checking later: search an AWB or order number, or look at a date range.
-function ScanHistory({ version }) {
+// Every handover scan (or, with url / title, every return scan), for checking later: search an AWB or order number,
+// or look at a date range.
+export function ScanHistory({ version, url = "/shopify/orders/awb-scans", title = "Scan history", file = "awb-scans" }) {
   const today = new Date(Date.now() + 5.5 * 3600000).toISOString().slice(0, 10);
   const [q, setQ] = useState("");
   const [from, setFrom] = useState(today);
@@ -172,7 +173,7 @@ function ScanHistory({ version }) {
   const [rows, setRows] = useState(null);
   const load = () =>
     api
-      .get("/shopify/orders/awb-scans", { params: q.trim() ? { q: q.trim() } : { from, to } })
+      .get(url, { params: q.trim() ? { q: q.trim() } : { from, to } })
       .then((r) => setRows(r.data))
       .catch((e) => setRows({ error: errMsg(e) }));
   useEffect(() => {
@@ -183,14 +184,14 @@ function ScanHistory({ version }) {
     const lines = [["Scanned at", "AWB", "Order", "Marketplace / channel", "Courier", "Scanned by"], ...(rows || []).map((r) => [new Date(r.at).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }), r.code, r.orderName || "", r.channel || "", r.courier || "", r.byName || ""])];
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([lines.map((l) => l.map((c) => (/[",\n]/.test(String(c)) ? `"${String(c).replace(/"/g, '""')}"` : c)).join(",")).join("\n")], { type: "text/csv" }));
-    a.download = `awb-scans-${from}-${to}.csv`;
+    a.download = `${file}-${from}-${to}.csv`;
     a.click();
   };
   const NAME = { shopify: "Shopify", amazon: "Amazon", flipkart: "Flipkart", pepperfry: "Pepperfry", other: "Other" };
   return (
     <div className="card" style={{ marginTop: 18 }}>
       <div className="label-sm" style={{ marginBottom: 8 }}>
-        Scan history
+        {title}
       </div>
       <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "end", marginBottom: 10 }}>
         <input placeholder="Find an AWB or order no." value={q} onChange={(e) => setQ(e.target.value)} style={{ maxWidth: 240 }} />

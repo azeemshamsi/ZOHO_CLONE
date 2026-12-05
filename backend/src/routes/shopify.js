@@ -1132,7 +1132,10 @@ router.get(
   "/orders/awb-scan-channels",
   ah(async (req, res) => {
     const AwbScan = require("../models/AwbScan");
-    const list = await AwbScan.find({ organization: req.storeOrg, matched: false }, { channel: 1 }).sort({ at: -1 }).limit(20000).lean();
+    const list = [
+      ...(await AwbScan.find({ organization: req.storeOrg, matched: false }, { channel: 1 }).sort({ at: -1 }).limit(20000).lean()),
+      ...(await require("../models/ReturnScan").find({ organization: req.storeOrg, matched: false }, { channel: 1 }).sort({ at: -1 }).limit(5000).lean()),
+    ];
     const n = {};
     for (const x of list) {
       const c = String(x.channel || "").trim();
@@ -2109,16 +2112,29 @@ router.post(
       Joi.object({
         code: Joi.string().trim().allow(""),
         codes: Joi.array().items(Joi.string().trim().max(80)).max(10),
+        // For a parcel that isn't an order in OrdexaGo: which marketplace it came back from.
+        channel: Joi.string().trim().allow("").max(40).default(""),
       }).or("code", "codes"),
       req.body,
     );
     const codes = d.codes?.length ? d.codes : [d.code];
+    if (["amazon", "flipkart", "pepperfry", "other"].includes(d.channel.toLowerCase())) d.channel = d.channel.toLowerCase();
+    const ReturnScan = require("../models/ReturnScan");
     const o = await R.findByCode(req.storeOrg, codes);
-    if (!o)
-      throw new HttpError(
-        404,
-        `No order with AWB or order number "${codes.join('" / "')}"`,
-      );
+    if (!o) {
+      // Not an order here (Pepperfry / Amazon / Flipkart / Urban Ladder… sold outside OrdexaGo): recorded once,
+      // with the marketplace, so it can be found later. Nothing else changes.
+      const code = String(codes[0] || "").trim().toUpperCase();
+      if (!/^[A-Z0-9-]{6,40}$/.test(code)) throw new HttpError(400, `"${codes[0]}" doesn't look like an AWB`);
+      const fmtAt = (t) => new Date(t).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+      const prev = (await ReturnScan.find({ organization: req.storeOrg, code }).sort({ at: 1 }).limit(1).lean())[0];
+      if (prev) return res.send({ already: true, unmatched: true, scannedAt: prev.at, message: `${code} return already recorded on ${fmtAt(prev.at)}${prev.channel ? ` (${prev.channel})` : ""}` });
+      if (!d.channel) throw new HttpError(404, `No order with AWB or order number "${codes.join('" / "')}" — if it's a Pepperfry / Amazon / Flipkart / other marketplace return, pick the marketplace above and scan again`);
+      const now = new Date();
+      await ReturnScan.create({ organization: req.storeOrg, code, at: now, by: req.user._id, byName: req.user.name || "", channel: d.channel, matched: false });
+      const label = d.channel[0].toUpperCase() + d.channel.slice(1);
+      return res.send({ recorded: true, unmatched: true, scannedAt: now, message: `${code} return recorded · ${label} (not an order in OrdexaGo)` });
+    }
     const summary = {
       _id: o._id,
       name: o.name,
@@ -2145,6 +2161,7 @@ router.post(
       const r = await R.markReturnClosed(ctxOf(req), o, store, {
         background: true,
       });
+      await ReturnScan.create({ organization: req.storeOrg, code: String(o.shipment?.awb || codes[0] || "").toUpperCase(), at: new Date(), by: req.user._id, byName: req.user.name || "", order: o._id, orderName: o.name, channel: o.channel || "shopify", courier: o.shipment?.courierName || "", matched: true }).catch(() => {});
       res.send({
         order: summary,
         closed: true,
@@ -2155,6 +2172,25 @@ router.post(
     } catch (e) {
       throw new HttpError(400, `${o.name}: ${e.message}`);
     }
+  }),
+);
+
+// Returned parcels scanned: search an AWB / order number, or a date range (marketplace returns included).
+router.get(
+  "/returns/scans",
+  ah(async (req, res) => {
+    const ReturnScan = require("../models/ReturnScan");
+    const q = String(req.query.q || "").trim().toUpperCase().replace(/^#/, "");
+    const filter = { organization: req.storeOrg };
+    if (!q) {
+      const from = /^\d{4}-\d{2}-\d{2}$/.test(req.query.from || "") ? new Date(`${req.query.from}T00:00:00+05:30`) : new Date(Date.now() - 7 * 86400000);
+      const to = /^\d{4}-\d{2}-\d{2}$/.test(req.query.to || "") ? new Date(`${req.query.to}T23:59:59.999+05:30`) : new Date();
+      filter.at = { $gte: from, $lte: to };
+    }
+    if (req.query.only === "marketplace") filter.matched = false;
+    let list = await ReturnScan.find(filter).sort({ at: -1 }).limit(q ? 20000 : 5000).lean();
+    if (q) list = list.filter((x) => x.code.includes(q) || String(x.orderName || "").replace(/^#/, "").toUpperCase() === q).slice(0, 200);
+    res.send(list.map((x) => ({ _id: x._id, code: x.code, at: x.at, byName: x.byName, orderName: x.orderName, order: x.order, channel: x.channel, courier: x.courier, matched: x.matched })));
   }),
 );
 
@@ -3436,7 +3472,7 @@ router.moduleOf = function (req) {
   if (/^\/courier-charges(\/|$)/.test(p)) return "store_shipping";
   if (/^\/manifests/.test(p)) return ["store_shipping", "store_shipping.manifest"];
   if (p === "/orders/awb-scan" || p === "/orders/awb-scans") return ["store_shipping", "store_shipping.awb_scan"];
-  if (p === "/orders/awb-scan-channels") return ["store_shipping", "store_shipping.awb_scan", "store_shipping.manifest"];
+  if (p === "/orders/awb-scan-channels") return ["store_shipping", "store_shipping.awb_scan", "store_shipping.manifest", "store_returns"];
   // Creating invoices from orders: full store orders, or the invoice-only permission (Invoicing Desk).
   if (/^\/orders\/[^/]+\/reship$/.test(p)) return ["store_orders", "store_shipping"];
   if (p === "/orders/invoice") return ["store_orders", "store_orders.invoice"];
