@@ -50,6 +50,8 @@ const shopifyStoreSchema = new mongoose.Schema(
       branch: { type: mongoose.Schema.Types.ObjectId, ref: "Branch" },
       warehouse: { type: mongoose.Schema.Types.ObjectId, ref: "Warehouse" },
       shippingSac: { type: String, default: "996812" },
+      // GST on the shipping line: 18 % whatever the items' rate (as charged); -1 = the highest item rate (old way).
+      shippingTaxRate: { type: Number, default: 18 },
       trackInventory: { type: Boolean, default: true }, // new items track stock
     },
     // Shipping

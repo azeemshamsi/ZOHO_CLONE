@@ -325,6 +325,7 @@ function Invoicing({ store, onSaved }) {
     recordPayment: !!inv.recordPayment,
     paymentAccount: inv.paymentAccount || "",
     shippingSac: inv.shippingSac || "996812",
+    shippingTaxRate: inv.shippingTaxRate ?? 18,
     trackInventory: !!inv.trackInventory,
   });
   const [ful, setFul] = useState({
@@ -380,6 +381,14 @@ function Invoicing({ store, onSaved }) {
           </Field>
           <Field label="SAC for shipping charges">
             <input value={f.shippingSac} onChange={set("shippingSac")} />
+          </Field>
+          <Field label="GST on shipping charges">
+            <select value={f.shippingTaxRate} onChange={(e) => setF({ ...f, shippingTaxRate: Number(e.target.value) })}>
+              <option value={18}>18% (whatever the items' rate)</option>
+              <option value={12}>12%</option>
+              <option value={5}>5%</option>
+              <option value={-1}>Same as the highest item rate</option>
+            </select>
           </Field>
         </div>
         <label className="check">
@@ -454,7 +463,6 @@ function SalesLedgers() {
   const [d, setD] = useState(null);
   const [pick, setPick] = useState({});
   const [all, setAll] = useState(false);
-  const [check, setCheck] = useState(null);
   const [busy, setBusy] = useState(false);
   const load = () =>
     api
@@ -476,20 +484,7 @@ function SalesLedgers() {
       const choices = Object.fromEntries(Object.entries(pick).map(([k, v]) => [k, v === "__auto" ? null : v]));
       await api.put("/shopify/store/sales-ledgers", { choices });
       toast("Saved — new Store invoices use these ledgers");
-      setCheck(null);
       load();
-    } catch (e) {
-      toast(errMsg(e), "error");
-    }
-    setBusy(false);
-  };
-  const repost = async (commit) => {
-    if (commit && !window.confirm(`Move ${check.lines} lines on ${check.change} Store invoices from Sales to the ledgers shown? Invoice totals and GST don't change. Take a backup first.`)) return;
-    setBusy(true);
-    try {
-      const r = await api.post("/shopify/store/sales-ledgers/repost", { commit });
-      setCheck(r.data);
-      if (commit) toast(`${r.data.change} invoices moved to their sales ledgers`);
     } catch (e) {
       toast(errMsg(e), "error");
     }
@@ -501,7 +496,8 @@ function SalesLedgers() {
       <p className="muted small">
         Each invoice line posts to the ledger for its GST rate, whether the buyer is registered (has a GSTIN), and whether the place of supply is
         this company's state. Shipping follows its own GST rate. "Found by name" uses ledgers named like “Invoice Sale @ 18% Ex UP (Un Reg.)”. A
-        combination with no ledger posts to Sales. For the other company, switch company at the top.
+        combination with no ledger posts to Sales. Only new invoices use this — invoices already made stay as they are. For the other company,
+        switch company at the top.
       </p>
       {d.ambiguous.length > 0 && (
         <div className="alert alert-warn small">
@@ -552,43 +548,6 @@ function SalesLedgers() {
           <input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} /> Show other GST rates
         </label>
       </div>
-      <h4 style={{ marginTop: 16 }}>Store invoices already made</h4>
-      <p className="muted small">
-        Invoices made before this posted to Sales. Check what would move; nothing changes until you press Move. Only lines without a ledger of their own
-        move; totals, GST and the invoices themselves stay the same.
-      </p>
-      <div style={{ display: "flex", gap: 8 }}>
-        <button className="btn" disabled={busy} onClick={() => repost(false)}>
-          Check
-        </button>
-        {check && !check.committed && check.change > 0 && (
-          <button className="btn btn-danger" disabled={busy} onClick={() => repost(true)}>
-            Move {check.change} invoices
-          </button>
-        )}
-      </div>
-      {check && (
-        <div className="small" style={{ marginTop: 8 }}>
-          {check.committed ? "Moved" : "Would move"}: {check.change} of {check.invoices} invoices, {check.lines} lines
-          {check.unmatched ? ` · ${check.unmatched} lines have no ledger (stay in Sales)` : ""}
-          {check.alreadySet ? ` · ${check.alreadySet} lines already have a ledger (not touched)` : ""}
-          {check.byLedger.length > 0 && (
-            <div className="table-wrap" style={{ marginTop: 6 }}>
-              <table className="table compact">
-                <tbody>
-                  {check.byLedger.map((b) => (
-                    <tr key={b.ledger}>
-                      <td>{b.ledger}</td>
-                      <td className="num">{b.lines} lines</td>
-                      <td className="num">₹{b.amount.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      )}
     </div>
   );
 }

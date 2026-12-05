@@ -94,6 +94,13 @@ async function customerFor(orgId, order, org) {
 // "replacement-of-…"), so an order synced before it was marked is caught too.
 const isReplacement = (o) => !!o?.replacement || ((o?.tags || []).some((t) => /^replacement$/i.test(t)) && (o?.tags || []).some((t) => /^replacement-of-/i.test(t)));
 
+// GST rate of the shipping line: the store's setting (18 % by default, whatever the items' rate); -1 = the highest
+// item rate.
+function shippingRate(store, lineItems) {
+  const set = store?.invoice?.shippingTaxRate;
+  return set == null ? 18 : set < 0 ? Math.max(0, ...lineItems.map((l) => l.taxRate || 0)) : set;
+}
+
 async function invoiceOrder(ctx, order, store, { po } = {}) {
   if (order.invoice) return { skipped: true, invoiceNumber: order.invoiceNumber };
   if (order.status === "cancelled") throw new Error("Order is cancelled");
@@ -119,7 +126,8 @@ async function invoiceOrder(ctx, order, store, { po } = {}) {
   }
   const ship = r2(order.shippingTotal || 0);
   if (ship > 0) {
-    const tr = Math.max(...lineItems.map((l) => l.taxRate));
+    // Shipping is charged at 18 % GST whatever the items' rate (store setting; -1 = the highest item rate).
+    const tr = shippingRate(store, lineItems);
     lineItems.push({ item: null, name: "Shipping charges", hsnSac: store.invoice?.shippingSac || "996812", unit: "", quantity: 1, rate: r4(ship / (1 + tr / 100)), discount: 0, taxRate: tr });
   }
   const pos = order.shippingAddress?.state || order.billingAddress?.state || org.state;
@@ -186,5 +194,5 @@ async function ensureItems(orgId, order, store, cache) {
   return n;
 }
 
-module.exports = { isReplacement, invoiceOrder, customerFor, ensureItems, gstinOk };
+module.exports = { shippingRate, isReplacement, invoiceOrder, customerFor, ensureItems, gstinOk };
 void Invoice;

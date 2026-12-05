@@ -397,8 +397,6 @@ async function main() {
       const want = (l) => row(`${l.taxRate}|unreg|${inter ? "inter" : "intra"}`)?.account || "";
       const lines = (inv?.lineItems || []).filter((l) => [5, 18].includes(l.taxRate));
       check("a new Store invoice posts each line to its sales ledger", !!inv && lines.length > 0 && lines.every((l) => l.account && l.account === want(l)), inv ? JSON.stringify(inv.lineItems.map((l) => [l.name, l.taxRate, l.account])) : JSON.stringify(res0));
-      const ch = await api2("POST", "/shopify/store/sales-ledgers/repost", { commit: false });
-      check("existing Store invoices: dry run says what would move, changes nothing", ch.status === 200 && ch.body.committed === false && ch.body.invoices >= 1 && ch.body.alreadySet >= lines.length, `HTTP ${ch.status} ${JSON.stringify(ch.body).slice(0, 200)}`);
       const sv = await api2("PUT", "/shopify/store/sales-ledgers", { choices: { "18|unreg|inter": "" } });
       const g2 = await api2("GET", "/shopify/store/sales-ledgers");
       check("a saved choice beats the name (here: Sales)", sv.status === 200 && g2.body.rows.find((x) => x.key === "18|unreg|inter")?.account === "", `HTTP ${sv.status}`);

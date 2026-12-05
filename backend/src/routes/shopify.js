@@ -186,61 +186,6 @@ router.put(
     res.send({ ok: true });
   }),
 );
-// Store invoices already made in this company that post to Sales and would move to a sales ledger: what would
-// change (dry run), or make the change (commit: true) — only lines with no ledger of their own are touched.
-router.post(
-  "/store/sales-ledgers/repost",
-  ah(async (req, res) => {
-    const d = validate(Joi.object({ commit: Joi.boolean().default(false), from: Joi.date().allow(null, ""), to: Joi.date().allow(null, "") }), req.body);
-    const Invoice = require("../models/Invoice");
-    const Customer = require("../models/Customer");
-    const Organization = require("../models/Organization");
-    const org = await Organization.findById(req.org, { state: 1 }).lean();
-    const { map } = await SLG.ledgerMap(req.org);
-    const ids = (await ShopifyOrder.find({ invoiceOrg: req.org, invoice: { $ne: null } }, { invoice: 1 }).lean()).map((x) => x.invoice);
-    const q = { _id: { $in: ids }, organization: req.org, status: { $ne: "void" } };
-    if (d.from || d.to) q.date = { ...(d.from ? { $gte: new Date(d.from) } : {}), ...(d.to ? { $lte: new Date(d.to) } : {}) };
-    const invs = await Invoice.find(q).sort({ date: 1 });
-    const gst = new Map((await Customer.find({ _id: { $in: [...new Set(invs.map((i) => String(i.customer)))] } }, { gstin: 1 }).lean()).map((c) => [String(c._id), String(c.gstin || "").trim()]));
-    const per = new Map();
-    const out = { invoices: invs.length, change: 0, lines: 0, unmatched: 0, alreadySet: 0, byLedger: [], examples: [] };
-    for (const inv of invs) {
-      const registered = !!gst.get(String(inv.customer));
-      const inter = !!inv.placeOfSupply && !!org.state && inv.placeOfSupply !== org.state;
-      let touched = false;
-      for (const l of inv.lineItems) {
-        if (l.account) {
-          out.alreadySet++;
-          continue;
-        }
-        const hit = map.get(SLG.key(l.taxRate, registered, inter));
-        if (!hit) {
-          out.unmatched++;
-          continue;
-        }
-        const p = per.get(hit.name) || { ledger: hit.name, lines: 0, amount: 0 };
-        p.lines++;
-        p.amount = Math.round((p.amount + (l.amount || 0)) * 100) / 100;
-        per.set(hit.name, p);
-        out.lines++;
-        touched = true;
-        if (d.commit) l.account = hit.account;
-      }
-      if (touched) {
-        out.change++;
-        if (out.examples.length < 15) out.examples.push({ invoice: inv.invoiceNumber, date: inv.date, total: inv.total, registered, inter });
-        if (d.commit) {
-          inv.markModified("lineItems");
-          await inv.save();
-        }
-      }
-    }
-    out.byLedger = [...per.values()];
-    if (d.commit) await audit.log(req, "store_sales_ledgers_repost", { meta: { invoices: out.change, lines: out.lines, from: d.from || "", to: d.to || "" } });
-    res.send({ ...out, committed: d.commit });
-  }),
-);
-
 router.put(
   "/store",
   ah(async (req, res) => {
@@ -261,6 +206,7 @@ router.put(
           branch: Joi.string().allow(null, ""),
           warehouse: Joi.string().allow(null, ""),
           shippingSac: Joi.string().allow(""),
+          shippingTaxRate: Joi.number().valid(-1, 0, 5, 12, 18, 28, 40),
           trackInventory: Joi.boolean(),
         }),
         pkg: Joi.object({
