@@ -2016,8 +2016,8 @@ router.post(
     const o = await R.findByCode(req.storeOrg, codes);
     if (!o) {
       // Not an order here (Amazon / Flipkart / Pepperfry shipped outside OrdexaGo…): still recorded, once.
-      const code = String(codes[0] || "").trim().toUpperCase();
-      if (!/^[A-Z0-9-]{6,40}$/.test(code)) throw new HttpError(400, `"${codes[0]}" doesn't look like an AWB`);
+      const code = R.awbOf(codes);
+      if (!code) throw new HttpError(400, `"${codes.join('" / "')}" doesn't look like an AWB`);
       const prev = (await AwbScan.find({ organization: req.storeOrg, code }).sort({ at: 1 }).limit(1).lean())[0];
       if (prev)
         return res.send({ already: true, unmatched: true, scannedAt: prev.at, message: `${code} already scanned on ${fmtAt(prev.at)}${prev.channel ? ` (${prev.channel})` : ""}` });
@@ -2124,8 +2124,8 @@ router.post(
     if (!o) {
       // Not an order here (Pepperfry / Amazon / Flipkart / Urban Ladder… sold outside OrdexaGo): recorded once,
       // with the marketplace, so it can be found later. Nothing else changes.
-      const code = String(codes[0] || "").trim().toUpperCase();
-      if (!/^[A-Z0-9-]{6,40}$/.test(code)) throw new HttpError(400, `"${codes[0]}" doesn't look like an AWB`);
+      const code = R.awbOf(codes);
+      if (!code) throw new HttpError(400, `"${codes.join('" / "')}" doesn't look like an AWB`);
       const fmtAt = (t) => new Date(t).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
       const prev = (await ReturnScan.find({ organization: req.storeOrg, code }).sort({ at: 1 }).limit(1).lean())[0];
       if (prev) return res.send({ already: true, unmatched: true, scannedAt: prev.at, message: `${code} return already recorded on ${fmtAt(prev.at)}${prev.channel ? ` (${prev.channel})` : ""}` });
