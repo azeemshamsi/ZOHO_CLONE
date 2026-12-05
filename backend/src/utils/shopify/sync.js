@@ -485,7 +485,7 @@ async function autoSyncAll() {
 
 module.exports = {
   ADVANCE_KEY,
-  advanceOf, reconcileReturns, syncStore, autoSyncAll, normalise, upsert, ORDERS_QUERY, undoCancelledFulfilment, refreshDeliveries, refreshAllDeliveries, deliveryOf, applyDelivery };
+  advanceOf, payment, reconcileReturns, syncStore, autoSyncAll, normalise, upsert, ORDERS_QUERY, undoCancelledFulfilment, refreshDeliveries, refreshAllDeliveries, deliveryOf, applyDelivery };
 
 // Real-time: Shopify calls OrdexaGo when orders are created or updated (Dev Dashboard apps; signed with the client secret).
 async function registerWebhooks(store, baseUrl) {

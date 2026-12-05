@@ -51,6 +51,9 @@ const organizationSchema = new mongoose.Schema(
     defaultPaymentTerms: { type: Number, default: 15 },
     defaultNotes: { type: String, default: "Thanks for your business." },
     defaultTerms: { type: String, default: "" },
+    // Store (Shopify) invoices: sales ledger chosen per "rate|reg|inter" (e.g. "18|unreg|inter" → account id); a
+    // combination not saved is found by ledger name (utils/storeLedgers.js). "" = post to Sales.
+    storeSalesLedgers: { type: mongoose.Schema.Types.Mixed, default: undefined },
     // Outgoing email (e.g. Gmail with an app password). Falls back to the server's SMTP settings.
     smtp: {
       provider: { type: String, enum: ["smtp", "brevo", "resend"], default: "smtp" },

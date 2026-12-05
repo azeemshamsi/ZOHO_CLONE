@@ -141,6 +141,51 @@ const ruleJoi = Joi.object({
   keywords: Joi.array().items(Joi.string().trim()),
 });
 
+/* ---------- Sales ledgers for Store invoices (per company: the one selected at the top) ---------- */
+const SLG = require("../utils/storeLedgers");
+const SL_RATES = [5, 18, 40, 12, 28, 3, 0.25, 0];
+// The combinations, with the ledger in use for each (saved, or found by name) and the company's sales ledgers.
+router.get(
+  "/store/sales-ledgers",
+  ah(async (req, res) => {
+    const { map, ambiguous, accounts } = await SLG.ledgerMap(req.org);
+    const Organization = require("../models/Organization");
+    const o = await Organization.findById(req.org, { name: 1, state: 1, storeSalesLedgers: 1 }).lean();
+    const rows = [];
+    for (const rate of SL_RATES)
+      for (const inter of [false, true])
+        for (const reg of [true, false]) {
+          const k = SLG.key(rate, reg, inter);
+          const hit = map.get(k);
+          rows.push({ key: k, rate, registered: reg, inter, account: hit?.account || "", name: hit?.name || "", how: hit?.how || "", saved: Object.prototype.hasOwnProperty.call(o?.storeSalesLedgers || {}, k) });
+        }
+    res.send({ company: o?.name, state: o?.state, rows, ambiguous, ledgers: accounts.map((a) => ({ id: String(a._id), name: a.name })).sort((a, b) => a.name.localeCompare(b.name)) });
+  }),
+);
+// Save the choice for some combinations: { choices: { "18|unreg|inter": "<account id>" | "" (Sales) | null (by name) } }
+router.put(
+  "/store/sales-ledgers",
+  ah(async (req, res) => {
+    const d = validate(Joi.object({ choices: Joi.object().pattern(/^[\d.]+\|(reg|unreg)\|(inter|intra)$/, Joi.string().allow("", null)).required() }), req.body);
+    const Account = require("../models/Account");
+    const Organization = require("../models/Organization");
+    const o = await Organization.findById(req.org);
+    const cur = { ...(o.storeSalesLedgers || {}) };
+    for (const [k, v] of Object.entries(d.choices)) {
+      if (v === null) delete cur[k];
+      else if (v === "") cur[k] = "";
+      else {
+        if (!(await Account.exists({ _id: v, organization: req.org, group: { $in: ["Income", "Other Income"] } }))) throw new HttpError(400, "Pick one of this company's income ledgers");
+        cur[k] = v;
+      }
+    }
+    o.storeSalesLedgers = cur;
+    o.markModified("storeSalesLedgers");
+    await o.save();
+    await audit.log(req, "store_sales_ledgers", { target: o.name, meta: { choices: d.choices } });
+    res.send({ ok: true });
+  }),
+);
 router.put(
   "/store",
   ah(async (req, res) => {
@@ -161,6 +206,7 @@ router.put(
           branch: Joi.string().allow(null, ""),
           warehouse: Joi.string().allow(null, ""),
           shippingSac: Joi.string().allow(""),
+          shippingTaxRate: Joi.number().valid(-1, 0, 5, 12, 18, 28, 40),
           trackInventory: Joi.boolean(),
         }),
         pkg: Joi.object({

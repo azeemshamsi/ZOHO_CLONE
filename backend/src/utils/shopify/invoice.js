@@ -90,6 +90,13 @@ async function customerFor(orgId, order, org) {
   });
 }
 
+// GST rate of the shipping line: the store's setting (18 % by default, whatever the items' rate); -1 = the highest
+// item rate.
+function shippingRate(store, lineItems) {
+  const set = store?.invoice?.shippingTaxRate;
+  return set == null ? 18 : set < 0 ? Math.max(0, ...lineItems.map((l) => l.taxRate || 0)) : set;
+}
+
 async function invoiceOrder(ctx, order, store, { po } = {}) {
   if (order.invoice) return { skipped: true, invoiceNumber: order.invoiceNumber };
   if (order.status === "cancelled") throw new Error("Order is cancelled");
@@ -113,11 +120,16 @@ async function invoiceOrder(ctx, order, store, { po } = {}) {
   }
   const ship = r2(order.shippingTotal || 0);
   if (ship > 0) {
-    const tr = Math.max(...lineItems.map((l) => l.taxRate));
+    // Shipping is charged at 18 % GST whatever the items' rate (store setting; -1 = the highest item rate).
+    const tr = shippingRate(store, lineItems);
     lineItems.push({ item: null, name: "Shipping charges", hsnSac: store.invoice?.shippingSac || "996812", unit: "", quantity: 1, rate: r4(ship / (1 + tr / 100)), discount: 0, taxRate: tr });
   }
   const pos = order.shippingAddress?.state || order.billingAddress?.state || org.state;
   const customer = await customerFor(ctx.org, order, org);
+  // Sales ledger per line, as in Tally: by GST rate, registered or not, within the state or outside it.
+  const SL = require("../storeLedgers");
+  const { map: ledgers } = await SL.ledgerMap(ctx.org);
+  const noLedger = ledgers.size ? SL.applyLedgers(ledgers, lineItems, { registered: !!String(customer.gstin || "").trim(), inter: !!pos && !!org.state && pos !== org.state }) : [];
   // Make OrdexaGo's total equal Shopify's: rounding paise (and anything Shopify adds that isn't itemised) go to Adjustment.
   const t = computeTotals({ lineItems, orgState: org.state, placeOfSupply: pos });
   const target = order.total || t.total;
@@ -160,7 +172,7 @@ async function invoiceOrder(ctx, order, store, { po } = {}) {
   order.invoiceError = "";
   order.markModified("lines");
   await order.save();
-  return { invoiceNumber: inv.invoiceNumber, invoiceId: inv._id, total: inv.total, adjustment, paid, itemsCreated: created };
+  return { invoiceNumber: inv.invoiceNumber, invoiceId: inv._id, total: inv.total, adjustment, paid, itemsCreated: created, ...(noLedger.length ? { ledgerWarning: `No sales ledger for ${noLedger.join(", ")} — posted to Sales` } : {}) };
 }
 
 // Make sure every line has an OrdexaGo item (used when orders are synced, so items appear straight away).
@@ -176,5 +188,5 @@ async function ensureItems(orgId, order, store, cache) {
   return n;
 }
 
-module.exports = { invoiceOrder, customerFor, ensureItems, gstinOk };
+module.exports = { shippingRate, invoiceOrder, customerFor, ensureItems, gstinOk };
 void Invoice;

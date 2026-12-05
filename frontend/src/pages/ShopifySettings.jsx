@@ -325,6 +325,7 @@ function Invoicing({ store, onSaved }) {
     recordPayment: !!inv.recordPayment,
     paymentAccount: inv.paymentAccount || "",
     shippingSac: inv.shippingSac || "996812",
+    shippingTaxRate: inv.shippingTaxRate ?? 18,
     trackInventory: !!inv.trackInventory,
   });
   const [ful, setFul] = useState({
@@ -380,6 +381,14 @@ function Invoicing({ store, onSaved }) {
           </Field>
           <Field label="SAC for shipping charges">
             <input value={f.shippingSac} onChange={set("shippingSac")} />
+          </Field>
+          <Field label="GST on shipping charges">
+            <select value={f.shippingTaxRate} onChange={(e) => setF({ ...f, shippingTaxRate: Number(e.target.value) })}>
+              <option value={18}>18% (whatever the items' rate)</option>
+              <option value={12}>12%</option>
+              <option value={5}>5%</option>
+              <option value={-1}>Same as the highest item rate</option>
+            </select>
           </Field>
         </div>
         <label className="check">
@@ -445,6 +454,101 @@ function Invoicing({ store, onSaved }) {
         <button className="btn btn-primary">Save</button>
       </div>
     </form>
+  );
+}
+
+// Sales ledger for Store invoices, per company (the one selected at the top): by GST rate, registered or not,
+// within the company's state or outside it — as in Tally.
+function SalesLedgers() {
+  const [d, setD] = useState(null);
+  const [pick, setPick] = useState({});
+  const [all, setAll] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const load = () =>
+    api
+      .get("/shopify/store/sales-ledgers")
+      .then((r) => {
+        setD(r.data);
+        setPick({});
+      })
+      .catch((e) => toast(errMsg(e), "error"));
+  useEffect(() => {
+    load();
+  }, []);
+  if (!d) return <Spinner />;
+  const rows = d.rows.filter((r) => all || [5, 18].includes(r.rate) || r.account);
+  const valueOf = (r) => (r.key in pick ? pick[r.key] : r.saved ? r.account || "" : "__auto");
+  const save = async () => {
+    setBusy(true);
+    try {
+      const choices = Object.fromEntries(Object.entries(pick).map(([k, v]) => [k, v === "__auto" ? null : v]));
+      await api.put("/shopify/store/sales-ledgers", { choices });
+      toast("Saved — new Store invoices use these ledgers");
+      load();
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+    setBusy(false);
+  };
+  return (
+    <div className="card" style={{ marginTop: 16 }}>
+      <h3>Sales ledgers for Store invoices — {d.company}</h3>
+      <p className="muted small">
+        Each invoice line posts to the ledger for its GST rate, whether the buyer is registered (has a GSTIN), and whether the place of supply is
+        this company's state. Shipping follows its own GST rate. "Found by name" uses ledgers named like “Invoice Sale @ 18% Ex UP (Un Reg.)”. A
+        combination with no ledger posts to Sales. Only new invoices use this — invoices already made stay as they are. For the other company,
+        switch company at the top.
+      </p>
+      {d.ambiguous.length > 0 && (
+        <div className="alert alert-warn small">
+          Two ledgers fit the same combination — pick one: {d.ambiguous.map((a) => a.ledgers.join(" / ")).join("; ")}
+        </div>
+      )}
+      <div className="table-wrap">
+        <table className="table compact">
+          <thead>
+            <tr>
+              <th>GST</th>
+              <th>Place of supply</th>
+              <th>Buyer</th>
+              <th>Sales ledger</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.key}>
+                <td>{r.rate}%</td>
+                <td>{r.inter ? "Outside the state" : "Within the state"}</td>
+                <td>{r.registered ? "Registered" : "Unregistered"}</td>
+                <td>
+                  <select
+                    aria-label={`Ledger for ${r.rate}% ${r.inter ? "outside" : "within"} ${r.registered ? "registered" : "unregistered"}`}
+                    value={valueOf(r)}
+                    onChange={(e) => setPick({ ...pick, [r.key]: e.target.value })}
+                  >
+                    <option value="__auto">{r.how === "name" ? `Found by name: ${r.name}` : r.how === "saved" ? "Find by name" : "Find by name (none found → Sales)"}</option>
+                    <option value="">Sales (default)</option>
+                    {d.ledgers.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.name}
+                      </option>
+                    ))}
+                  </select>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+        <button className="btn btn-primary" disabled={busy || !Object.keys(pick).length} onClick={save}>
+          Save
+        </button>
+        <label className="check small">
+          <input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} /> Show other GST rates
+        </label>
+      </div>
+    </div>
   );
 }
 
@@ -2324,6 +2428,7 @@ export function ShopifySettings() {
         <Share store={store} onSaved={saved} />
       )}
       <Invoicing store={store} onSaved={saved} />
+      <SalesLedgers />
       <InventorySync store={store} onSaved={saved} />
       <Rules
         key={JSON.stringify(store.rules).length}

@@ -7,7 +7,7 @@ client.gql = async (store, q, v) => {
   if (q.includes("draftOrderCreate")) return { draftOrderCreate: { draftOrder: { id: "gid://shopify/DraftOrder/1", name: "#D1", invoiceUrl: "https://x/pay", totalPriceSet: { shopMoney: { amount: "1099.00" } } }, userErrors: [] } };
   if (q.includes("draftOrderComplete")) return { draftOrderComplete: { draftOrder: { id: v.id, order: { id: "gid://shopify/Order/77", name: "#201" } }, userErrors: [] } };
   if (q.includes("orderUpdate")) return { orderUpdate: { order: { id: v.input.id }, userErrors: [] } };
-  if (q.includes("note customAttributes { key value } currentTotalPriceSet")) return { order: { note: "Created in OrdexaGo", customAttributes: [{ key: "x", value: "1" }], currentTotalPriceSet: { shopMoney: { amount: "1099.00" } } } };
+  if (q.includes("customAttributes { key value } currentTotalPriceSet")) return { order: { note: "Created in OrdexaGo", tags: ["Advance paid"], displayFinancialStatus: "PENDING", transactions: [], customAttributes: [{ key: "x", value: "1" }], currentTotalPriceSet: { shopMoney: { amount: "1099.00" } } } };
   if (q.includes("order(id")) return { order: null };
   throw new Error("unexpected");
 };
