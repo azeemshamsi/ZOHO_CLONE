@@ -169,14 +169,20 @@ export function ReturnScan() {
       return "";
     }
   });
+  // The camera keeps calling the submit it started with, so read the latest choice from a ref.
+  const channelRef = useRef(channel);
+  channelRef.current = channel;
   const pickChannel = (v) => {
     setChannel(v);
+    channelRef.current = v;
     try {
       localStorage.setItem("returnScanChannel", v);
     } catch {}
   };
   const [busy, setBusy] = useState(false);
   const [camera, setCamera] = useState(false);
+  const cameraRef = useRef(false);
+  cameraRef.current = camera;
   const [log, setLog] = useState([]);
   const input = useRef();
   const focus = () => setTimeout(() => input.current?.focus(), 50);
@@ -207,7 +213,7 @@ export function ReturnScan() {
     const at = new Date();
     const shown = codes[0];
     try {
-      const { data } = await api.post("/shopify/returns/scan", { codes, channel });
+      const { data } = await api.post("/shopify/returns/scan", { codes, channel: channelRef.current });
       const kind = data.already ? "warn" : "ok";
       beep(!data.already);
       setLog((l) => [{ code: data.order?.awb && codes.includes(data.order.awb) ? data.order.awb : shown, kind, ...data, at }, ...l].slice(0, 50));
@@ -218,7 +224,7 @@ export function ReturnScan() {
     }
     busyRef.current = false;
     setBusy(false);
-    if (!camera) focus();
+    if (!cameraRef.current) focus();
   };
 
   const closed = log.filter((x) => x.kind === "ok" && !x.unmatched).length;

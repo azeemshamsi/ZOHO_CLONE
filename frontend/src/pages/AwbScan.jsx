@@ -10,6 +10,8 @@ export function AwbScan() {
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [camera, setCamera] = useState(false);
+  const cameraRef = useRef(false);
+  cameraRef.current = camera;
   const [log, setLog] = useState([]);
   // AWBs that aren't orders in OrdexaGo (Amazon / Flipkart / Pepperfry shipped outside it) are recorded under this.
   const [channel, setChannel] = useState(() => {
@@ -19,8 +21,12 @@ export function AwbScan() {
       return "";
     }
   });
+  // The camera keeps calling the submit it started with, so read the latest choice from a ref.
+  const channelRef = useRef(channel);
+  channelRef.current = channel;
   const pickChannel = (v) => {
     setChannel(v);
+    channelRef.current = v;
     try {
       localStorage.setItem("awbScanChannel", v);
     } catch {}
@@ -40,7 +46,7 @@ export function AwbScan() {
     setCode("");
     const at = new Date();
     try {
-      const { data } = await api.post("/shopify/orders/awb-scan", { codes, channel });
+      const { data } = await api.post("/shopify/orders/awb-scan", { codes, channel: channelRef.current });
       beep(!data.already);
       setLog((l) => [{ code: codes[0], kind: data.already ? "warn" : "ok", ...data, at }, ...l].slice(0, 200));
     } catch (e) {
@@ -49,7 +55,7 @@ export function AwbScan() {
     }
     busyRef.current = false;
     setBusy(false);
-    if (!camera) focus();
+    if (!cameraRef.current) focus();
   };
 
   const ok = log.filter((x) => x.kind === "ok").length;

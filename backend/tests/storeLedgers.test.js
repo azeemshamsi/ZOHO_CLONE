@@ -42,3 +42,11 @@ test("shipping included in product prices: shared by value, each share at the pr
   assert.ok(Math.abs(two[1].rate * 2 * 1.18 - 5100) < 0.01);
   assert.ok(Math.abs(incl(two) - 15300) < 0.02);
 });
+
+test("scan: the AWB is picked out of the codes on a label (Amazon's 2-D code isn't one)", () => {
+  const { awbOf } = require("../src/utils/shopify/returns");
+  assert.strictEqual(awbOf(["SE8XhHOV1z_001_v", "515334742538"]), "515334742538");
+  assert.strictEqual(awbOf(["SE8XhHOV1z_001_v"]), "");
+  assert.strictEqual(awbOf(["FMPC1234567890"]), "FMPC1234567890");
+  assert.strictEqual(awbOf(["ABCDEFGH", "12345678901"]), "12345678901");
+});

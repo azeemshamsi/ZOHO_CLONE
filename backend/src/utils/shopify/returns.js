@@ -190,6 +190,13 @@ async function markReturnClosed(ctx, order, store, { background = false, shopify
 }
 
 // Find an order from scanned AWB / order numbers, in one query (a label can hold several barcodes).
+// The AWB among the codes the camera read from one label (a label also carries 2-D codes such as Amazon's
+// "SE8XhHOV1z_001_v", which aren't AWBs): the first that looks like an AWB, numbers-only ones first. "" if none.
+function awbOf(codes) {
+  const ok = (Array.isArray(codes) ? codes : [codes]).map((c) => String(c || "").trim().toUpperCase().replace(/^#/, "")).filter((c) => /^[A-Z0-9-]{6,40}$/.test(c));
+  return ok.find((c) => /^\d{8,20}$/.test(c)) || ok.find((c) => /\d/.test(c)) || ok[0] || "";
+}
+
 async function findByCode(org, codes) {
   const list = (Array.isArray(codes) ? codes : [codes]).map((c) => String(c || "").trim()).filter(Boolean).slice(0, 10);
   if (!list.length) return null;
@@ -217,4 +224,4 @@ async function findByCode(org, codes) {
 }
 
 module.exports = {
-  returnTrackingToShopify, markReturnCreated, markReturnClosed, findByCode };
+  returnTrackingToShopify, markReturnCreated, markReturnClosed, findByCode, awbOf };
