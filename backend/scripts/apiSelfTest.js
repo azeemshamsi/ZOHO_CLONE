@@ -376,6 +376,37 @@ async function main() {
     } finally {
       await restorePolicy();
     }
+    /* ---- Sales ledgers for Store invoices: by GST rate × registered × within / outside the state ---- */
+    const api2 = async (method, path, body) => {
+      const r = await fetch(`http://127.0.0.1:${process.env.PORT || 8090}/api${path}`, { method, headers: { authorization: `Bearer ${tok}`, "content-type": "application/json", "x-org": String(org._id) }, body: body ? JSON.stringify(body) : undefined });
+      return { status: r.status, body: await r.json().catch(() => ({})) };
+    };
+    const Account = require("../src/models/Account");
+    for (const name of ["Invoice Sale @ 18% UP (Un Reg.) (TEST)", "Invoice Sale @ 18% Ex UP (Un Reg.) (TEST)", "Invoice Sale @ 5% U.P. (UnReg.) (TEST)", "Invoice Sale @ 5% Ex Up (Un Reg.) (TEST)", "Invoice Sale @ 18% UP Reg. (TEST)"])
+      if (!(await Account.exists({ organization: org._id, name }))) await Account.create({ organization: org._id, name, group: "Income", ledgerKind: "sales" });
+    try {
+      const g = await api2("GET", "/shopify/store/sales-ledgers");
+      const row = (k) => g.body.rows?.find((x) => x.key === k);
+      check("ledgers: found by name (18% outside the state, unregistered)", g.status === 200 && row("18|unreg|inter")?.name === "Invoice Sale @ 18% Ex UP (Un Reg.) (TEST)" && row("5|unreg|intra")?.name === "Invoice Sale @ 5% U.P. (UnReg.) (TEST)" && row("18|reg|intra")?.name === "Invoice Sale @ 18% UP Reg. (TEST)", `HTTP ${g.status} ${JSON.stringify(row("18|unreg|inter"))}`);
+      const lo = await mk(PH(11), "prepaid_cashfree", [{ sku: "TEST-CHAIR-01", price: 8999 }, { sku: "TEST-SHELF-03", price: 1999 }], 60);
+      const iv = await api2("POST", "/shopify/orders/invoice", { ids: [lo.id] });
+      const res0 = iv.body.results?.[0] || {};
+      const Invoice = require("../src/models/Invoice");
+      const inv = res0.invoiceId ? await Invoice.findById(res0.invoiceId).lean() : null;
+      const inter = !!inv && inv.placeOfSupply !== (await require("../src/models/Organization").findById(org._id).lean()).state;
+      const want = (l) => row(`${l.taxRate}|unreg|${inter ? "inter" : "intra"}`)?.account || "";
+      const lines = (inv?.lineItems || []).filter((l) => [5, 18].includes(l.taxRate));
+      check("a new Store invoice posts each line to its sales ledger", !!inv && lines.length > 0 && lines.every((l) => l.account && l.account === want(l)), inv ? JSON.stringify(inv.lineItems.map((l) => [l.name, l.taxRate, l.account])) : JSON.stringify(res0));
+      const ch = await api2("POST", "/shopify/store/sales-ledgers/repost", { commit: false });
+      check("existing Store invoices: dry run says what would move, changes nothing", ch.status === 200 && ch.body.committed === false && ch.body.invoices >= 1 && ch.body.alreadySet >= lines.length, `HTTP ${ch.status} ${JSON.stringify(ch.body).slice(0, 200)}`);
+      const sv = await api2("PUT", "/shopify/store/sales-ledgers", { choices: { "18|unreg|inter": "" } });
+      const g2 = await api2("GET", "/shopify/store/sales-ledgers");
+      check("a saved choice beats the name (here: Sales)", sv.status === 200 && g2.body.rows.find((x) => x.key === "18|unreg|inter")?.account === "", `HTTP ${sv.status}`);
+      const bad = await api2("PUT", "/shopify/store/sales-ledgers", { choices: { "18|unreg|inter": String(org._id) } });
+      check("only this company's income ledgers can be chosen", bad.status === 400, `HTTP ${bad.status}`);
+    } finally {
+      await api2("PUT", "/shopify/store/sales-ledgers", { choices: { "18|unreg|inter": null } });
+    }
   } else check("staff side (approve / reject)", false, "no test admin yet — add the TEST_ADMIN_EMAIL / TEST_ADMIN_PASSWORD secrets");
 
   /* order webhooks end to end */

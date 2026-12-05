@@ -124,6 +124,10 @@ async function invoiceOrder(ctx, order, store, { po } = {}) {
   }
   const pos = order.shippingAddress?.state || order.billingAddress?.state || org.state;
   const customer = await customerFor(ctx.org, order, org);
+  // Sales ledger per line, as in Tally: by GST rate, registered or not, within the state or outside it.
+  const SL = require("../storeLedgers");
+  const { map: ledgers } = await SL.ledgerMap(ctx.org);
+  const noLedger = ledgers.size ? SL.applyLedgers(ledgers, lineItems, { registered: !!String(customer.gstin || "").trim(), inter: !!pos && !!org.state && pos !== org.state }) : [];
   // Make OrdexaGo's total equal Shopify's: rounding paise (and anything Shopify adds that isn't itemised) go to Adjustment.
   const t = computeTotals({ lineItems, orgState: org.state, placeOfSupply: pos });
   const target = order.total || t.total;
@@ -166,7 +170,7 @@ async function invoiceOrder(ctx, order, store, { po } = {}) {
   order.invoiceError = "";
   order.markModified("lines");
   await order.save();
-  return { invoiceNumber: inv.invoiceNumber, invoiceId: inv._id, total: inv.total, adjustment, paid, itemsCreated: created };
+  return { invoiceNumber: inv.invoiceNumber, invoiceId: inv._id, total: inv.total, adjustment, paid, itemsCreated: created, ...(noLedger.length ? { ledgerWarning: `No sales ledger for ${noLedger.join(", ")} — posted to Sales` } : {}) };
 }
 
 // Make sure every line has an OrdexaGo item (used when orders are synced, so items appear straight away).

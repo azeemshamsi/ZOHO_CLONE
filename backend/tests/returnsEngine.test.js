@@ -117,3 +117,18 @@ test("advance on an order part-paid online: collect = total − paid online − 
     delete require.cache[require.resolve("../src/utils/shopify/createOrder")];
   }
 });
+
+test("store sales ledgers: names read as Tally writes them; each line goes by its own rate", () => {
+  const SL = require("../src/utils/storeLedgers");
+  assert.deepStrictEqual(SL.parseName("Invoice Sale @ 18% Ex UP (Un Reg.)"), { rate: 18, registered: false, inter: true });
+  assert.deepStrictEqual(SL.parseName("Invoice Sale @ 18% Ex Up Reg."), { rate: 18, registered: true, inter: true });
+  assert.deepStrictEqual(SL.parseName("Invoice Sale @ 18% UP (Un Reg.)"), { rate: 18, registered: false, inter: false });
+  assert.deepStrictEqual(SL.parseName("Invoice Sale @ 18% UP Reg."), { rate: 18, registered: true, inter: false });
+  assert.deepStrictEqual(SL.parseName("Invoice Sale @ 5% U.P. (UnReg.)"), { rate: 5, registered: false, inter: false });
+  assert.strictEqual(SL.parseName("Sales"), null);
+  const map = new Map([[SL.key(18, false, true), { account: "A18" }], [SL.key(5, false, true), { account: "A5" }]]);
+  const lines = [{ taxRate: 18 }, { taxRate: 5 }, { taxRate: 12 }];
+  const missing = SL.applyLedgers(map, lines, { registered: false, inter: true });
+  assert.deepStrictEqual(lines.map((l) => l.account || ""), ["A18", "A5", ""]);
+  assert.deepStrictEqual(missing, ["12% unregistered outside the state"]);
+});

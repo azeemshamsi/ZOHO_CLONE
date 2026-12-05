@@ -448,6 +448,151 @@ function Invoicing({ store, onSaved }) {
   );
 }
 
+// Sales ledger for Store invoices, per company (the one selected at the top): by GST rate, registered or not,
+// within the company's state or outside it — as in Tally.
+function SalesLedgers() {
+  const [d, setD] = useState(null);
+  const [pick, setPick] = useState({});
+  const [all, setAll] = useState(false);
+  const [check, setCheck] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const load = () =>
+    api
+      .get("/shopify/store/sales-ledgers")
+      .then((r) => {
+        setD(r.data);
+        setPick({});
+      })
+      .catch((e) => toast(errMsg(e), "error"));
+  useEffect(() => {
+    load();
+  }, []);
+  if (!d) return <Spinner />;
+  const rows = d.rows.filter((r) => all || [5, 18].includes(r.rate) || r.account);
+  const valueOf = (r) => (r.key in pick ? pick[r.key] : r.saved ? r.account || "" : "__auto");
+  const save = async () => {
+    setBusy(true);
+    try {
+      const choices = Object.fromEntries(Object.entries(pick).map(([k, v]) => [k, v === "__auto" ? null : v]));
+      await api.put("/shopify/store/sales-ledgers", { choices });
+      toast("Saved — new Store invoices use these ledgers");
+      setCheck(null);
+      load();
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+    setBusy(false);
+  };
+  const repost = async (commit) => {
+    if (commit && !window.confirm(`Move ${check.lines} lines on ${check.change} Store invoices from Sales to the ledgers shown? Invoice totals and GST don't change. Take a backup first.`)) return;
+    setBusy(true);
+    try {
+      const r = await api.post("/shopify/store/sales-ledgers/repost", { commit });
+      setCheck(r.data);
+      if (commit) toast(`${r.data.change} invoices moved to their sales ledgers`);
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+    setBusy(false);
+  };
+  return (
+    <div className="card" style={{ marginTop: 16 }}>
+      <h3>Sales ledgers for Store invoices — {d.company}</h3>
+      <p className="muted small">
+        Each invoice line posts to the ledger for its GST rate, whether the buyer is registered (has a GSTIN), and whether the place of supply is
+        this company's state. Shipping follows its own GST rate. "Found by name" uses ledgers named like “Invoice Sale @ 18% Ex UP (Un Reg.)”. A
+        combination with no ledger posts to Sales. For the other company, switch company at the top.
+      </p>
+      {d.ambiguous.length > 0 && (
+        <div className="alert alert-warn small">
+          Two ledgers fit the same combination — pick one: {d.ambiguous.map((a) => a.ledgers.join(" / ")).join("; ")}
+        </div>
+      )}
+      <div className="table-wrap">
+        <table className="table compact">
+          <thead>
+            <tr>
+              <th>GST</th>
+              <th>Place of supply</th>
+              <th>Buyer</th>
+              <th>Sales ledger</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.key}>
+                <td>{r.rate}%</td>
+                <td>{r.inter ? "Outside the state" : "Within the state"}</td>
+                <td>{r.registered ? "Registered" : "Unregistered"}</td>
+                <td>
+                  <select
+                    aria-label={`Ledger for ${r.rate}% ${r.inter ? "outside" : "within"} ${r.registered ? "registered" : "unregistered"}`}
+                    value={valueOf(r)}
+                    onChange={(e) => setPick({ ...pick, [r.key]: e.target.value })}
+                  >
+                    <option value="__auto">{r.how === "name" ? `Found by name: ${r.name}` : r.how === "saved" ? "Find by name" : "Find by name (none found → Sales)"}</option>
+                    <option value="">Sales (default)</option>
+                    {d.ledgers.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.name}
+                      </option>
+                    ))}
+                  </select>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+        <button className="btn btn-primary" disabled={busy || !Object.keys(pick).length} onClick={save}>
+          Save
+        </button>
+        <label className="check small">
+          <input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} /> Show other GST rates
+        </label>
+      </div>
+      <h4 style={{ marginTop: 16 }}>Store invoices already made</h4>
+      <p className="muted small">
+        Invoices made before this posted to Sales. Check what would move; nothing changes until you press Move. Only lines without a ledger of their own
+        move; totals, GST and the invoices themselves stay the same.
+      </p>
+      <div style={{ display: "flex", gap: 8 }}>
+        <button className="btn" disabled={busy} onClick={() => repost(false)}>
+          Check
+        </button>
+        {check && !check.committed && check.change > 0 && (
+          <button className="btn btn-danger" disabled={busy} onClick={() => repost(true)}>
+            Move {check.change} invoices
+          </button>
+        )}
+      </div>
+      {check && (
+        <div className="small" style={{ marginTop: 8 }}>
+          {check.committed ? "Moved" : "Would move"}: {check.change} of {check.invoices} invoices, {check.lines} lines
+          {check.unmatched ? ` · ${check.unmatched} lines have no ledger (stay in Sales)` : ""}
+          {check.alreadySet ? ` · ${check.alreadySet} lines already have a ledger (not touched)` : ""}
+          {check.byLedger.length > 0 && (
+            <div className="table-wrap" style={{ marginTop: 6 }}>
+              <table className="table compact">
+                <tbody>
+                  {check.byLedger.map((b) => (
+                    <tr key={b.ledger}>
+                      <td>{b.ledger}</td>
+                      <td className="num">{b.lines} lines</td>
+                      <td className="num">₹{b.amount.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function InventorySync({ store, onSaved }) {
   const [f, setF] = useState({
     inventorySync: !!store.inventorySync,
@@ -2324,6 +2469,7 @@ export function ShopifySettings() {
         <Share store={store} onSaved={saved} />
       )}
       <Invoicing store={store} onSaved={saved} />
+      <SalesLedgers />
       <InventorySync store={store} onSaved={saved} />
       <Rules
         key={JSON.stringify(store.rules).length}

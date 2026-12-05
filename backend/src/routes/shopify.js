@@ -141,6 +141,106 @@ const ruleJoi = Joi.object({
   keywords: Joi.array().items(Joi.string().trim()),
 });
 
+/* ---------- Sales ledgers for Store invoices (per company: the one selected at the top) ---------- */
+const SLG = require("../utils/storeLedgers");
+const SL_RATES = [5, 18, 40, 12, 28, 3, 0.25, 0];
+// The combinations, with the ledger in use for each (saved, or found by name) and the company's sales ledgers.
+router.get(
+  "/store/sales-ledgers",
+  ah(async (req, res) => {
+    const { map, ambiguous, accounts } = await SLG.ledgerMap(req.org);
+    const Organization = require("../models/Organization");
+    const o = await Organization.findById(req.org, { name: 1, state: 1, storeSalesLedgers: 1 }).lean();
+    const rows = [];
+    for (const rate of SL_RATES)
+      for (const inter of [false, true])
+        for (const reg of [true, false]) {
+          const k = SLG.key(rate, reg, inter);
+          const hit = map.get(k);
+          rows.push({ key: k, rate, registered: reg, inter, account: hit?.account || "", name: hit?.name || "", how: hit?.how || "", saved: Object.prototype.hasOwnProperty.call(o?.storeSalesLedgers || {}, k) });
+        }
+    res.send({ company: o?.name, state: o?.state, rows, ambiguous, ledgers: accounts.map((a) => ({ id: String(a._id), name: a.name })).sort((a, b) => a.name.localeCompare(b.name)) });
+  }),
+);
+// Save the choice for some combinations: { choices: { "18|unreg|inter": "<account id>" | "" (Sales) | null (by name) } }
+router.put(
+  "/store/sales-ledgers",
+  ah(async (req, res) => {
+    const d = validate(Joi.object({ choices: Joi.object().pattern(/^[\d.]+\|(reg|unreg)\|(inter|intra)$/, Joi.string().allow("", null)).required() }), req.body);
+    const Account = require("../models/Account");
+    const Organization = require("../models/Organization");
+    const o = await Organization.findById(req.org);
+    const cur = { ...(o.storeSalesLedgers || {}) };
+    for (const [k, v] of Object.entries(d.choices)) {
+      if (v === null) delete cur[k];
+      else if (v === "") cur[k] = "";
+      else {
+        if (!(await Account.exists({ _id: v, organization: req.org, group: { $in: ["Income", "Other Income"] } }))) throw new HttpError(400, "Pick one of this company's income ledgers");
+        cur[k] = v;
+      }
+    }
+    o.storeSalesLedgers = cur;
+    o.markModified("storeSalesLedgers");
+    await o.save();
+    await audit.log(req, "store_sales_ledgers", { target: o.name, meta: { choices: d.choices } });
+    res.send({ ok: true });
+  }),
+);
+// Store invoices already made in this company that post to Sales and would move to a sales ledger: what would
+// change (dry run), or make the change (commit: true) — only lines with no ledger of their own are touched.
+router.post(
+  "/store/sales-ledgers/repost",
+  ah(async (req, res) => {
+    const d = validate(Joi.object({ commit: Joi.boolean().default(false), from: Joi.date().allow(null, ""), to: Joi.date().allow(null, "") }), req.body);
+    const Invoice = require("../models/Invoice");
+    const Customer = require("../models/Customer");
+    const Organization = require("../models/Organization");
+    const org = await Organization.findById(req.org, { state: 1 }).lean();
+    const { map } = await SLG.ledgerMap(req.org);
+    const ids = (await ShopifyOrder.find({ invoiceOrg: req.org, invoice: { $ne: null } }, { invoice: 1 }).lean()).map((x) => x.invoice);
+    const q = { _id: { $in: ids }, organization: req.org, status: { $ne: "void" } };
+    if (d.from || d.to) q.date = { ...(d.from ? { $gte: new Date(d.from) } : {}), ...(d.to ? { $lte: new Date(d.to) } : {}) };
+    const invs = await Invoice.find(q).sort({ date: 1 });
+    const gst = new Map((await Customer.find({ _id: { $in: [...new Set(invs.map((i) => String(i.customer)))] } }, { gstin: 1 }).lean()).map((c) => [String(c._id), String(c.gstin || "").trim()]));
+    const per = new Map();
+    const out = { invoices: invs.length, change: 0, lines: 0, unmatched: 0, alreadySet: 0, byLedger: [], examples: [] };
+    for (const inv of invs) {
+      const registered = !!gst.get(String(inv.customer));
+      const inter = !!inv.placeOfSupply && !!org.state && inv.placeOfSupply !== org.state;
+      let touched = false;
+      for (const l of inv.lineItems) {
+        if (l.account) {
+          out.alreadySet++;
+          continue;
+        }
+        const hit = map.get(SLG.key(l.taxRate, registered, inter));
+        if (!hit) {
+          out.unmatched++;
+          continue;
+        }
+        const p = per.get(hit.name) || { ledger: hit.name, lines: 0, amount: 0 };
+        p.lines++;
+        p.amount = Math.round((p.amount + (l.amount || 0)) * 100) / 100;
+        per.set(hit.name, p);
+        out.lines++;
+        touched = true;
+        if (d.commit) l.account = hit.account;
+      }
+      if (touched) {
+        out.change++;
+        if (out.examples.length < 15) out.examples.push({ invoice: inv.invoiceNumber, date: inv.date, total: inv.total, registered, inter });
+        if (d.commit) {
+          inv.markModified("lineItems");
+          await inv.save();
+        }
+      }
+    }
+    out.byLedger = [...per.values()];
+    if (d.commit) await audit.log(req, "store_sales_ledgers_repost", { meta: { invoices: out.change, lines: out.lines, from: d.from || "", to: d.to || "" } });
+    res.send({ ...out, committed: d.commit });
+  }),
+);
+
 router.put(
   "/store",
   ah(async (req, res) => {
