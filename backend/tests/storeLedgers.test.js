@@ -27,3 +27,18 @@ test("shipping is taxed at 18 % even when every item is 5 % (store setting; -1 =
   assert.strictEqual(shippingRate({ invoice: { shippingTaxRate: -1 } }, five), 5);
   assert.strictEqual(shippingRate({ invoice: { shippingTaxRate: 5 } }, [{ taxRate: 18 }]), 5);
 });
+
+test("shipping included in product prices: shared by value, each share at the product's own rate, total unchanged", () => {
+  const { includeShipping } = require("../src/utils/shopify/invoice");
+  const incl = (ls) => Math.round(ls.reduce((t, l) => t + l.rate * l.quantity * (1 + l.taxRate / 100), 0) * 100) / 100;
+  // the bench: ₹19,999 at 5 % + ₹99 shipping → one line of ₹20,098 at 5 %
+  const one = [{ rate: 19999 / 1.05, quantity: 1, taxRate: 5 }];
+  includeShipping(one, 99);
+  assert.ok(Math.abs(incl(one) - 20098) < 0.01, String(incl(one)));
+  // a 5 % chair (₹10,000) and an 18 % lamp (₹2 × ₹2,500): ₹300 shipping split 2:1, each at its own rate
+  const two = [{ rate: 10000 / 1.05, quantity: 1, taxRate: 5 }, { rate: 2500 / 1.18, quantity: 2, taxRate: 18 }];
+  includeShipping(two, 300);
+  assert.ok(Math.abs(two[0].rate * 1.05 - 10200) < 0.01);
+  assert.ok(Math.abs(two[1].rate * 2 * 1.18 - 5100) < 0.01);
+  assert.ok(Math.abs(incl(two) - 15300) < 0.02);
+});

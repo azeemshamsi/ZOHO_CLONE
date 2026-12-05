@@ -101,6 +101,22 @@ function shippingRate(store, lineItems) {
   return set == null ? 18 : set < 0 ? Math.max(0, ...lineItems.map((l) => l.taxRate || 0)) : set;
 }
 
+// Spread shipping (GST-inclusive amount) over the item lines in proportion to their GST-inclusive value; each
+// line's rate (net of GST) goes up by its share net of its own GST rate. The last line takes the paise left over.
+function includeShipping(lineItems, ship) {
+  const items = lineItems.filter((l) => l.quantity > 0);
+  if (!items.length || !(ship > 0)) return lineItems;
+  const val = items.map((l) => l.rate * l.quantity * (1 + l.taxRate / 100));
+  const sum = val.reduce((a, b) => a + b, 0);
+  let left = ship;
+  items.forEach((l, i) => {
+    const share = i === items.length - 1 ? r2(left) : r2(sum > 0 ? (ship * val[i]) / sum : ship / items.length);
+    left = r2(left - share);
+    l.rate = r4(l.rate + share / l.quantity / (1 + l.taxRate / 100));
+  });
+  return lineItems;
+}
+
 async function invoiceOrder(ctx, order, store, { po } = {}) {
   if (order.invoice) return { skipped: true, invoiceNumber: order.invoiceNumber };
   if (order.status === "cancelled") throw new Error("Order is cancelled");
@@ -125,7 +141,11 @@ async function invoiceOrder(ctx, order, store, { po } = {}) {
     lineItems.push({ item: String(item._id), name: item.name, description: l.variantTitle ? "" : "", hsnSac: item.hsnSac, unit: item.unit || "pcs", quantity: l.quantity, rate: r4(net / l.quantity / (1 + tr / 100)), discount: 0, taxRate: tr });
   }
   const ship = r2(order.shippingTotal || 0);
-  if (ship > 0) {
+  if (ship > 0 && store.invoice?.shippingTaxRate === -2) {
+    // Shipping included in the product prices (no shipping line): shared over the products by value, each share
+    // at that product's GST rate and in its sales ledger. The invoice total is unchanged.
+    includeShipping(lineItems, ship);
+  } else if (ship > 0) {
     // Shipping is charged at 18 % GST whatever the items' rate (store setting; -1 = the highest item rate).
     const tr = shippingRate(store, lineItems);
     lineItems.push({ item: null, name: "Shipping charges", hsnSac: store.invoice?.shippingSac || "996812", unit: "", quantity: 1, rate: r4(ship / (1 + tr / 100)), discount: 0, taxRate: tr });
@@ -194,5 +214,5 @@ async function ensureItems(orgId, order, store, cache) {
   return n;
 }
 
-module.exports = { shippingRate, isReplacement, invoiceOrder, customerFor, ensureItems, gstinOk };
+module.exports = { includeShipping, shippingRate, invoiceOrder, customerFor, ensureItems, gstinOk };
 void Invoice;

@@ -206,7 +206,7 @@ router.put(
           branch: Joi.string().allow(null, ""),
           warehouse: Joi.string().allow(null, ""),
           shippingSac: Joi.string().allow(""),
-          shippingTaxRate: Joi.number().valid(-1, 0, 5, 12, 18, 28, 40),
+          shippingTaxRate: Joi.number().valid(-2, -1, 0, 5, 12, 18, 28, 40),
           trackInventory: Joi.boolean(),
         }),
         pkg: Joi.object({

@@ -388,6 +388,7 @@ function Invoicing({ store, onSaved }) {
               <option value={12}>12%</option>
               <option value={5}>5%</option>
               <option value={-1}>Same as the highest item rate</option>
+              <option value={-2}>Include in product prices (no shipping line; at each product's rate)</option>
             </select>
           </Field>
         </div>
