@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import api, { errMsg } from "../lib/api";
 import { money } from "../lib/format";
 import { PageHeader } from "../components/ui";
+import { MarketplaceSelect, ScanHistory } from "./AwbScan";
 
 // Short beep: high for success, low for a problem.
 export function beep(ok) {
@@ -160,6 +161,20 @@ export function Camera({ onCodes, onClose, last, busy }) {
 
 export function ReturnScan() {
   const [code, setCode] = useState("");
+  // Returned parcels that aren't orders in OrdexaGo (Pepperfry, Amazon, Flipkart, Urban Ladder…) are recorded under this.
+  const [channel, setChannel] = useState(() => {
+    try {
+      return localStorage.getItem("returnScanChannel") || "";
+    } catch {
+      return "";
+    }
+  });
+  const pickChannel = (v) => {
+    setChannel(v);
+    try {
+      localStorage.setItem("returnScanChannel", v);
+    } catch {}
+  };
   const [busy, setBusy] = useState(false);
   const [camera, setCamera] = useState(false);
   const [log, setLog] = useState([]);
@@ -192,7 +207,7 @@ export function ReturnScan() {
     const at = new Date();
     const shown = codes[0];
     try {
-      const { data } = await api.post("/shopify/returns/scan", { codes });
+      const { data } = await api.post("/shopify/returns/scan", { codes, channel });
       const kind = data.already ? "warn" : "ok";
       beep(!data.already);
       setLog((l) => [{ code: data.order?.awb && codes.includes(data.order.awb) ? data.order.awb : shown, kind, ...data, at }, ...l].slice(0, 50));
@@ -206,7 +221,8 @@ export function ReturnScan() {
     if (!camera) focus();
   };
 
-  const closed = log.filter((x) => x.kind === "ok").length;
+  const closed = log.filter((x) => x.kind === "ok" && !x.unmatched).length;
+  const recorded = log.filter((x) => x.kind === "ok" && x.unmatched).length;
   return (
     <div className="scan-page">
       <PageHeader title="Close Returns" subtitle="Scan the AWB or order number on each returned parcel (RTO or customer return)." />
@@ -226,13 +242,18 @@ export function ReturnScan() {
             {camera ? "Stop camera" : "📷 Scan with camera"}
           </button>
         </div>
+        <label className="small" style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginTop: 8 }}>
+          Returns not in OrdexaGo came from
+          <MarketplaceSelect value={channel} onChange={pickChannel} empty="— ask me (show an error) —" />
+        </label>
         <p className="muted small">A barcode scanner works here too — it types the number and presses Enter.</p>
       </form>
       {camera && <Camera onCodes={(list) => submit(list)} onClose={() => setCamera(false)} last={log[0]} busy={busy} />}
       {log.length > 0 && (
         <div className="scan-log">
           <div className="label-sm">
-            This session: {closed} closed{log.length - closed ? `, ${log.length - closed} not closed` : ""}
+            This session: {closed} closed{recorded ? `, ${recorded} marketplace returns recorded` : ""}
+            {log.length - closed - recorded ? `, ${log.length - closed - recorded} not closed` : ""}
           </div>
           {log.map((x, i) => (
             <div key={i} className={`scan-result ${x.kind}`}>
@@ -257,6 +278,7 @@ export function ReturnScan() {
           ))}
         </div>
       )}
+      <ScanHistory version={log.length} url="/shopify/returns/scans" title="Returns scanned" file="return-scans" />
       <p className="muted small" style={{ marginTop: 16 }}>
         Closing a return marks the order Returned, closes it in Shopify, and for invoiced orders makes a credit note so the stock comes back. <Link to="/shopify-orders?tab=returned">Returned orders</Link>
       </p>
