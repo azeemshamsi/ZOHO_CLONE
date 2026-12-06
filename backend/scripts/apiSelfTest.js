@@ -465,7 +465,7 @@ async function main() {
       const cn = og?.returnCreditNote ? await require("../src/models/CreditNote").findById(og.returnCreditNote).lean() : null;
       const names = (cn?.lineItems || []).map((l) => l.name).join(" | ");
       check("guard: credit note made for the refunded item only (not the replaced one, not shipping)", sc.status === 200 && !!cn && cn.lineItems.length === 1 && /TEST-CHAIR-01|Chair/i.test(names), `scan ${sc.status} · ${og?.returnSync?.state} ${og?.returnSync?.message || ""} · lines: ${names}`);
-      check("guard: the warning names the replaced item and its amount", /Not credited.*1 × TEST-SHELF-03 \(₹1,999\.00\)/.test(og?.returnSync?.message || ""), og?.returnSync?.message || "");
+      check("guard: the warning names the replaced item and its amount", /Not credited.*1 × TEST-REPL-07 \(₹1,999\.00\)/.test(og?.returnSync?.message || ""), og?.returnSync?.message || "");
       check("stock: the replaced item isn't put back by the scan (it comes back through QC in R4)", (await avail()) === afterShip, `${afterShip} → ${await avail()}`);
       // cancelling a return after its replacement: refused once shipped; before shipping it puts the order on hold
       const oH = await mk(PH(12), "prepaid_cashfree", [{ sku: "TEST-SHELF-03", price: 1999, quantity: 2 }], 3 * 1440);

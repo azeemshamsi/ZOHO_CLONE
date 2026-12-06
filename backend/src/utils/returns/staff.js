@@ -289,6 +289,8 @@ async function cancel(r, { by, note }) {
     if (repl && repl.status !== "cancelled" && (SHIPPED.includes(repl.status) || repl.awbScannedAt))
       throw err(409, "replacement_shipped", `Replacement ${r.replacementOrder.label} has already ${repl.status === "delivered" ? "been delivered" : "shipped"} — this return can't simply be cancelled`);
   }
+  // a courier pickup still booked is cancelled with the courier first (refused if it's already picked up)
+  if (E.stageOf(r) === "pickup_scheduled" && r.pickup?.awb) await require("./pickup").cancel(r, { by });
   await S.move(r, "cancelled", { by, note });
   if (repl && repl.status !== "cancelled") {
     repl.replacement = { ...(repl.replacement || {}), hold: { at: new Date(), by, reason: `return ${r.number} cancelled: ${note}` } };

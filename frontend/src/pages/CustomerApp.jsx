@@ -328,6 +328,81 @@ function MoneyBox({ m }) {
   );
 }
 
+// R3: book the courier pickup for this return (its items only): a courier with a reverse-pickup API, or any
+// courier booked on its portal (enter the AWB).
+function PickupPanel({ ret, onDone, onBack }) {
+  const [couriers, setCouriers] = useState(null);
+  const [f, setF] = useState({ accountId: "", awb: "", weight: "", length: "", breadth: "", height: "" });
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    api
+      .get("/app-requests/pickup-couriers")
+      .then((r) => {
+        setCouriers(r.data);
+        if (r.data[0]) setF((x) => ({ ...x, accountId: String(r.data[0].id) }));
+      })
+      .catch((e) => toast(errMsg(e), "error"));
+  }, []);
+  if (!couriers) return <Spinner />;
+  if (!couriers.length) return <p className="small">No courier is set up. Add one in Store → Couriers.</p>;
+  const c = couriers.find((x) => String(x.id) === f.accountId) || {};
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+  const pkg = f.weight ? { weight: Number(f.weight), length: Number(f.length), breadth: Number(f.breadth), height: Number(f.height) } : {};
+  const book = async () => {
+    setBusy(true);
+    try {
+      const r = await api.post(`/app-requests/returns/${ret._id}/pickup`, { accountId: f.accountId, pkg, manual: f.awb.trim() ? { awb: f.awb.trim() } : {} });
+      toast(`Pickup booked: ${r.data.pickup.courier} ${r.data.pickup.awb}${r.data.warning ? ` — ${r.data.warning}` : ""}`);
+      onDone();
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+    setBusy(false);
+  };
+  return (
+    <div className="card" style={{ marginTop: 8 }}>
+      <p className="small">
+        Picks up {ret.items.map((i) => `${i.quantity} × ${i.sku}`).join(", ")} from the customer. The package is worked out from the products, or enter it below.
+      </p>
+      <div className="row-2">
+        <Field label="Courier">
+          <select value={f.accountId} onChange={set("accountId")}>
+            {couriers.map((x) => (
+              <option key={x.id} value={String(x.id)}>
+                {x.name}
+                {x.api ? "" : " (book on its portal)"}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label={c.api ? "AWB (only if booked on the portal)" : "AWB from the courier's portal"} required={!c.api}>
+          <input value={f.awb} onChange={set("awb")} />
+        </Field>
+      </div>
+      <div className="row-2">
+        <Field label="Weight (kg, optional)">
+          <input type="number" min="0" value={f.weight} onChange={set("weight")} />
+        </Field>
+        <Field label="L × B × H (cm)">
+          <div style={{ display: "flex", gap: 4 }}>
+            <input type="number" min="0" aria-label="Length" value={f.length} onChange={set("length")} />
+            <input type="number" min="0" aria-label="Breadth" value={f.breadth} onChange={set("breadth")} />
+            <input type="number" min="0" aria-label="Height" value={f.height} onChange={set("height")} />
+          </div>
+        </Field>
+      </div>
+      <div style={{ display: "flex", gap: 8 }}>
+        <button className="btn btn-primary" disabled={busy || (!c.api && !f.awb.trim())} onClick={book}>
+          Book pickup
+        </button>
+        <button className="btn" onClick={onBack}>
+          Back
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function Requests() {
   const [params, setParams] = useSearchParams();
   const [tab, setTab] = useState("requested");
@@ -415,6 +490,18 @@ function Requests() {
   const slip = async () => {
     try {
       const r = await api.get(`/app-requests/returns/${open._id}/slip`, { responseType: "blob" });
+      window.open(URL.createObjectURL(r.data), "_blank");
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+  };
+  const pickupSlip = async () => {
+    try {
+      const r = await api.get(`/app-requests/returns/${open._id}/pickup/slip`, { responseType: "blob" });
+      if (r.data.type === "application/json") {
+        const j = JSON.parse(await r.data.text());
+        if (j.url) return window.open(j.url, "_blank");
+      }
       window.open(URL.createObjectURL(r.data), "_blank");
     } catch (e) {
       toast(errMsg(e), "error");
@@ -626,8 +713,37 @@ function Requests() {
             <Media list={open.media} />
             {open.pickup?.awb && (
               <p className="small">
-                Pickup: {open.pickup.courier} {open.pickup.awb}
+                Pickup: <strong>{open.pickup.courier} {open.pickup.awb}</strong>
+                {open.pickup.trackStatus ? ` · ${String(open.pickup.trackStatus).replace(/_/g, " ")}` : ""}
+                {open.pickup.bookedAt ? ` · booked ${when(open.pickup.bookedAt)}` : ""}
+                {open.pickup.account && (
+                  <>
+                    {" · "}
+                    <button className="link-btn small" onClick={pickupSlip}>
+                      Pickup slip
+                    </button>
+                    {st === "pickup_scheduled" && (
+                      <>
+                        {" · "}
+                        <button className="link-btn small" onClick={() => run(() => api.post(`/app-requests/returns/${open._id}/pickup/cancel`, {}), "Pickup cancelled")}>
+                          Cancel pickup
+                        </button>
+                      </>
+                    )}
+                    {["pickup_scheduled", "picked_up", "in_transit"].includes(st) && (
+                      <>
+                        {" · "}
+                        <button className="link-btn small" onClick={() => run(() => api.post(`/app-requests/returns/${open._id}/pickup/track`, {}), "Tracking updated")}>
+                          Refresh tracking
+                        </button>
+                      </>
+                    )}
+                  </>
+                )}
               </p>
+            )}
+            {(open.pickups || []).length > 0 && (
+              <p className="small muted">Cancelled pickups: {open.pickups.map((x) => `${x.courier} ${x.awb}`).join(", ")}</p>
             )}
             {open.replacementOrder?.label && (
               <p className="small">
@@ -669,7 +785,9 @@ function Requests() {
                 </div>
               ))}
             </div>
-            {mode === "edit" ? null : mode ? (
+            {mode === "pickup" ? (
+              <PickupPanel ret={open} onBack={() => setMode(null)} onDone={() => (setMode(null), show(open._id), load())} />
+            ) : mode === "edit" ? null : mode ? (
               <div className="card" style={{ marginTop: 8 }}>
                 {mode === "replace" ? (
                   <p className="small">
@@ -720,9 +838,14 @@ function Requests() {
                     </button>
                   </>
                 )}
+                {st === "accepted" && open.type !== "refund_only" && (
+                  <button className="btn btn-primary" onClick={() => setMode("pickup")}>
+                    Book pickup…
+                  </button>
+                )}
                 {open.status === "approved" && (
                   <button className="btn" onClick={() => setAct({ action: "pickup_booked", courier: "", awb: "" })}>
-                    Pickup booked…
+                    Pickup booked elsewhere…
                   </button>
                 )}
                 {["approved", "pickup_booked"].includes(open.status) && (
@@ -1263,11 +1386,220 @@ function Webhooks() {
   );
 }
 
+// Per-reason settings (R1 engine, screens in R3): window, types, refund methods, shipping, restocking fee, bonus,
+// help text for the customer, internal note. Blank window = the general window. Auto-approve stays off.
+function ReasonPolicies({ admin, policy, onSaved }) {
+  const reasons = policy.returns.reasons || [];
+  const init = () => Object.fromEntries(reasons.map((r) => [r.code, { code: r.code, active: true, helpText: "", internalNote: "", windowDays: null, types: [], refundMethods: [], refundShipping: false, fee: { kind: "none", value: 0, tiers: [] }, storeCreditBonusPct: 0, ...((policy.returns.reasonPolicies || []).find((x) => x.code === r.code) || {}) }]));
+  const [rows, setRows] = useState(init);
+  const [busy, setBusy] = useState(false);
+  const upd = (code, patch) => setRows({ ...rows, [code]: { ...rows[code], ...patch } });
+  const tog = (code, k, v) => {
+    const cur = rows[code][k] || [];
+    upd(code, { [k]: cur.includes(v) ? cur.filter((x) => x !== v) : [...cur, v] });
+  };
+  const save = async () => {
+    setBusy(true);
+    try {
+      const list = Object.values(rows).map((r, i) => ({
+        code: r.code,
+        active: r.active !== false,
+        helpText: r.helpText || "",
+        internalNote: r.internalNote || "",
+        windowDays: r.windowDays === "" || r.windowDays == null ? null : Number(r.windowDays),
+        ...(r.types?.length ? { types: r.types } : {}), // none ticked = all allowed
+        ...(r.refundMethods?.length ? { refundMethods: r.refundMethods } : {}),
+        refundShipping: !!r.refundShipping,
+        fee: { kind: r.fee?.kind || "none", value: Number(r.fee?.value) || 0, tiers: r.fee?.tiers || [] },
+        storeCreditBonusPct: Number(r.storeCreditBonusPct) || 0,
+        autoApprove: false,
+        sort: i,
+      }));
+      await api.put("/app-requests/policy", { returns: { reasonPolicies: list } });
+      toast("Reason settings saved");
+      onSaved();
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+    setBusy(false);
+  };
+  return (
+    <div className="card" style={{ marginTop: 12 }}>
+      <h4 className="section-title" style={{ marginTop: 0 }}>
+        Settings per reason
+      </h4>
+      <p className="muted small">Blank window = the general window above. No type / refund method ticked = all allowed. Auto-approve is off until the owner approves it.</p>
+      {reasons.map((r) => {
+        const x = rows[r.code];
+        return (
+          <div key={r.code} className="card" style={{ marginBottom: 8 }}>
+            <label className="check">
+              <input type="checkbox" disabled={!admin} checked={x.active !== false} onChange={(e) => upd(r.code, { active: e.target.checked })} /> <strong>{r.label}</strong> <span className="muted small">({r.code})</span>
+            </label>
+            <div className="row-2">
+              <Field label="Window (days after delivery)">
+                <input type="number" min="0" disabled={!admin} aria-label={`Window for ${r.label}`} value={x.windowDays ?? ""} placeholder={String(policy.returns.windowDays)} onChange={(e) => upd(r.code, { windowDays: e.target.value })} />
+              </Field>
+              <Field label="Store-credit bonus (%)">
+                <input type="number" min="0" max="100" disabled={!admin} value={x.storeCreditBonusPct || 0} onChange={(e) => upd(r.code, { storeCreditBonusPct: e.target.value })} />
+              </Field>
+            </div>
+            <div className="small" style={{ display: "flex", gap: 12, flexWrap: "wrap", margin: "4px 0" }}>
+              <span>Types:</span>
+              {["return", "replacement", "exchange"].map((t) => (
+                <label key={t} className="check">
+                  <input type="checkbox" disabled={!admin} checked={(x.types || []).includes(t)} onChange={() => tog(r.code, "types", t)} /> {t}
+                </label>
+              ))}
+              <span>Refund by:</span>
+              {[
+                ["store_credit", "store credit"],
+                ["bank", "bank"],
+              ].map(([t, l]) => (
+                <label key={t} className="check">
+                  <input type="checkbox" disabled={!admin} checked={(x.refundMethods || []).includes(t)} onChange={() => tog(r.code, "refundMethods", t)} /> {l}
+                </label>
+              ))}
+              <label className="check">
+                <input type="checkbox" disabled={!admin} checked={!!x.refundShipping} onChange={(e) => upd(r.code, { refundShipping: e.target.checked })} /> refund shipping (whole order only)
+              </label>
+            </div>
+            <div className="row-2">
+              <Field label="Restocking fee">
+                <div style={{ display: "flex", gap: 6 }}>
+                  <select disabled={!admin} value={x.fee?.kind || "none"} onChange={(e) => upd(r.code, { fee: { ...(x.fee || {}), kind: e.target.value } })} style={{ width: "auto" }}>
+                    <option value="none">None</option>
+                    <option value="percent">Percent</option>
+                    <option value="fixed">Fixed ₹</option>
+                  </select>
+                  {x.fee?.kind && x.fee.kind !== "none" && <input type="number" min="0" disabled={!admin} aria-label={`Fee for ${r.label}`} value={x.fee.value || 0} onChange={(e) => upd(r.code, { fee: { ...x.fee, value: e.target.value } })} />}
+                </div>
+              </Field>
+              <Field label="Help text for the customer">
+                <input disabled={!admin} value={x.helpText || ""} onChange={(e) => upd(r.code, { helpText: e.target.value })} />
+              </Field>
+            </div>
+            <Field label="Internal note (staff only)">
+              <input disabled={!admin} value={x.internalNote || ""} onChange={(e) => upd(r.code, { internalNote: e.target.value })} />
+            </Field>
+          </div>
+        );
+      })}
+      {admin && (
+        <button className="btn btn-primary" disabled={busy} onClick={save}>
+          Save reason settings
+        </button>
+      )}
+    </div>
+  );
+}
+
+// Product rules: the most specific match wins (SKU → tag / sale → collection → default).
+function ProductRules({ admin, policy, onSaved }) {
+  const [rows, setRows] = useState(() => (policy.returns.rules || []).map((r) => ({ ...r, values: (r.match?.values || []).join(", "), kind: r.match?.kind || "tag", reasonsText: (r.reasons || []).join(", ") })));
+  const [busy, setBusy] = useState(false);
+  const upd = (i, patch) => setRows(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  const save = async () => {
+    setBusy(true);
+    try {
+      const rules = rows.map((r, i) => ({
+        name: String(r.name || "").trim(),
+        active: r.active !== false,
+        match: { kind: r.kind, values: r.kind === "default" ? [] : String(r.values || "").split(",").map((x) => x.trim()).filter(Boolean) },
+        action: r.action || "normal",
+        reasons: String(r.reasonsText || "").split(",").map((x) => x.trim()).filter(Boolean),
+        windowDays: r.windowDays === "" || r.windowDays == null ? null : Number(r.windowDays),
+        message: r.message || "",
+        sort: i,
+      }));
+      await api.put("/app-requests/policy", { returns: { rules } });
+      toast("Product rules saved");
+      onSaved();
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+    setBusy(false);
+  };
+  return (
+    <div className="card" style={{ marginTop: 12 }}>
+      <h4 className="section-title" style={{ marginTop: 0 }}>
+        Product rules
+      </h4>
+      <p className="muted small">
+        When several rules match a product, the most specific wins: SKU, then tag or sale, then collection, then default. With no rules saved, the sale and custom-made tags above apply. Collection rules work once order lines carry their collections (R5); use tags or SKUs until then. A rule can be switched off; it isn't deleted.
+      </p>
+      {rows.map((r, i) => (
+        <div key={i} className="card" style={{ marginBottom: 8 }}>
+          <div className="row-2">
+            <Field label="Rule name" required>
+              <input disabled={!admin} aria-label={`Rule ${i + 1} name`} value={r.name || ""} onChange={(e) => upd(i, { name: e.target.value })} />
+            </Field>
+            <Field label="Action">
+              <select disabled={!admin} value={r.action || "normal"} onChange={(e) => upd(i, { action: e.target.value })}>
+                <option value="normal">Normal (as the reasons allow)</option>
+                <option value="replacement_only">Replacement only (damage / defect / wrong item)</option>
+                <option value="exclude">Can't be returned</option>
+              </select>
+            </Field>
+          </div>
+          <div className="row-2">
+            <Field label="Matches">
+              <select disabled={!admin} value={r.kind} onChange={(e) => upd(i, { kind: e.target.value })}>
+                <option value="sku">SKU</option>
+                <option value="tag">Product tag</option>
+                <option value="sale">On sale (discounted, or these tags)</option>
+                <option value="collection">Collection</option>
+                <option value="default">Every other product</option>
+              </select>
+            </Field>
+            {r.kind !== "default" && (
+              <Field label="Values (comma-separated)">
+                <input disabled={!admin} value={r.values || ""} onChange={(e) => upd(i, { values: e.target.value })} />
+              </Field>
+            )}
+          </div>
+          <div className="row-2">
+            <Field label="Only these reasons (codes, optional)">
+              <input disabled={!admin} value={r.reasonsText || ""} onChange={(e) => upd(i, { reasonsText: e.target.value })} />
+            </Field>
+            <Field label="Window (days, optional)">
+              <input type="number" min="0" disabled={!admin} value={r.windowDays ?? ""} onChange={(e) => upd(i, { windowDays: e.target.value })} />
+            </Field>
+          </div>
+          <Field label="Message to the customer">
+            <input disabled={!admin} value={r.message || ""} onChange={(e) => upd(i, { message: e.target.value })} />
+          </Field>
+          <label className="check small">
+            <input type="checkbox" disabled={!admin} checked={r.active !== false} onChange={(e) => upd(i, { active: e.target.checked })} /> On
+          </label>
+          {!r._saved && r.isNew && admin && (
+            <button className="link-btn small" style={{ marginLeft: 12 }} onClick={() => setRows(rows.filter((_, j) => j !== i))}>
+              Remove (not saved yet)
+            </button>
+          )}
+        </div>
+      ))}
+      {admin && (
+        <div style={{ display: "flex", gap: 8 }}>
+          <button className="btn" onClick={() => setRows([...rows, { isNew: true, name: "", kind: "tag", values: "", action: "replacement_only", active: true }])}>
+            Add rule
+          </button>
+          <button className="btn btn-primary" disabled={busy || rows.some((r) => !String(r.name || "").trim())} onClick={save}>
+            Save product rules
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function Policy({ admin }) {
   const [p, setP] = useState(null);
+  const [ver, setVer] = useState(0);
+  const reload = () => api.get("/app-requests/policy").then((r) => (setP(r.data), setVer((v) => v + 1)));
   useEffect(() => {
-    api.get("/app-requests/policy").then((r) => setP(r.data));
-  }, []);
+    reload();
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   if (!p) return <Spinner />;
   const set = (sec, k, v) => setP({ ...p, [sec]: { ...p[sec], [k]: v } });
   const num = (sec, k) => ({
@@ -1431,6 +1763,8 @@ function Policy({ admin }) {
           onChange={(e) => set("returns", "policyText", e.target.value)}
         />
       </Field>
+      <ReasonPolicies key={`rp${ver}`} admin={admin} policy={p} onSaved={reload} />
+      <ProductRules key={`pr${ver}`} admin={admin} policy={p} onSaved={reload} />
       <h4 className="section-title">Cancelling</h4>
       <div className="row-2">
         <Field

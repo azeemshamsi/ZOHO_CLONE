@@ -158,7 +158,7 @@ async function main() {
   await modal.getByRole("button", { name: "Save", exact: true }).click();
   await toastOk();
   check("approve → Approved, refund to issue shown", await page.getByText("Refund decided").isVisible());
-  await modal.getByRole("button", { name: "Pickup booked…" }).click();
+  await modal.getByRole("button", { name: "Pickup booked elsewhere…" }).click();
   const inputs = modal.locator("input:not([type=number])");
   await inputs.nth(0).fill("Test Courier");
   await inputs.nth(1).fill(`UIAWB${run}`);
@@ -222,6 +222,21 @@ async function main() {
   await dm.getByRole("button", { name: "Save changes" }).click();
   await page.waitForTimeout(1200);
   check("R2: edit saved and logged", await dm.getByText(/edited: .*items 1×TEST-SHELF-03 → 2×TEST-SHELF-03/).first().isVisible());
+  // R3: book the courier pickup on the return (a portal courier: enter its AWB)
+  await dm.getByRole("button", { name: "Book pickup…" }).click();
+  await page.waitForTimeout(800);
+  const csel = dm.locator("label", { hasText: "Courier" }).locator("select");
+  const copt = await csel.locator("option", { hasText: "Portal courier (self-test)" }).getAttribute("value").catch(() => null);
+  if (copt) await csel.selectOption(copt);
+  await dm.locator("label", { hasText: "AWB" }).locator("input").fill(`UIRP${run}`);
+  await dm.locator("label", { hasText: "Weight" }).locator("input").fill("3");
+  await dm.getByLabel("Length").fill("50");
+  await dm.getByLabel("Breadth").fill("40");
+  await dm.getByLabel("Height").fill("30");
+  await dm.getByRole("button", { name: "Book pickup", exact: true }).click();
+  await page.waitForTimeout(1500);
+  check("R3: pickup booked on the return, slip and cancel offered", (await dm.getByText(`UIRP${run}`).first().isVisible()) && (await dm.getByRole("button", { name: "Pickup slip" }).isVisible()) && (await dm.getByRole("button", { name: "Cancel pickup" }).isVisible()));
+  await shot("r3-pickup");
   await dm.getByRole("button", { name: "Replacement order…" }).click();
   await dm.getByRole("button", { name: "Make replacement order" }).click();
   await page.waitForTimeout(1500);
@@ -289,6 +304,24 @@ async function main() {
   await page.getByRole("button", { name: "Save rules" }).click();
   await toastOk();
   check("rule put back to 300", (await call("GET", "/returns/policy")).body.data.uploads.video_max_mb === 300);
+
+  /* R3: screens for the per-reason settings and the product rules */
+  const win = page.getByLabel("Window for Defective");
+  check("rules: per-reason settings shown", await win.isVisible());
+  await win.fill("30");
+  await page.getByRole("button", { name: "Save reason settings" }).click();
+  await toastOk();
+  const pol1 = (await call("GET", "/returns/policy")).body.data;
+  check("rules: a reason's own window saved (the app sees 30 days for Defective)", pol1.reason_policies?.find((x) => x.code === "defective")?.window_days === 30, JSON.stringify(pol1.reason_policies?.find((x) => x.code === "defective")));
+  await page.getByRole("button", { name: "Add rule" }).click();
+  await page.getByLabel(/Rule \d+ name/).last().fill(`UI rule ${run}`);
+  await page.getByRole("button", { name: "Save product rules" }).click();
+  await toastOk();
+  const pol2 = (await call("GET", "/returns/policy")).body.data;
+  check("rules: a product rule saved from the screen", (pol2.product_rules || []).some((x) => x.name === `UI rule ${run}`), JSON.stringify(pol2.product_rules?.map((x) => x.name)));
+  await shot("r3-rules");
+  // put both back
+  await fetch(`${APP}/api/app-requests/policy`, { method: "PUT", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "x-org": String(org._id) }, body: JSON.stringify({ returns: { reasonPolicies: [], rules: [] } }) });
 
   /* API keys: create (shown once — no screenshot while on screen), then switch off */
   await tab("API keys");
