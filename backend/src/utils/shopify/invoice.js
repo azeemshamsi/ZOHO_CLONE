@@ -214,5 +214,5 @@ async function ensureItems(orgId, order, store, cache) {
   return n;
 }
 
-module.exports = { includeShipping, shippingRate, invoiceOrder, customerFor, ensureItems, gstinOk };
+module.exports = { includeShipping, shippingRate, isReplacement, invoiceOrder, customerFor, ensureItems, gstinOk };
 void Invoice;
