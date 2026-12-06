@@ -330,6 +330,13 @@ shopifyOrderSchema.pre("save", function () {
   };
 });
 shopifyOrderSchema.post("save", function (doc) {
+  // A free replacement that has just shipped: its items leave OrdexaGo's stock once (utils/returns/replacementStock).
+  if (doc.replacement && !doc.replacement.stockOut && doc.status !== "cancelled")
+    setImmediate(() =>
+      require("../utils/returns/replacementStock")
+        .stockOut(doc)
+        .catch((e) => console.error(`[replacement stock] ${doc.name}: ${e.message}`)),
+    );
   const ch = doc.$locals.change;
   doc.$locals.orig = {
     status: doc.status,

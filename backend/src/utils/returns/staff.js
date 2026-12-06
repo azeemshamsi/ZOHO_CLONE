@@ -277,12 +277,27 @@ async function replacementOrder(r, { lines, by, user, policy }) {
 
 // Cancelling a return that has a replacement order: its challan is cancelled (kept); the Shopify order is
 // cancelled in Shopify by staff (said in the history).
+// Once the replacement has shipped (or been delivered / come back) a plain cancel isn't allowed: the item is out.
+// Before it ships, cancelling puts the replacement order on hold — packing, booking and shipping are refused until
+// it is cancelled in Shopify (India, 5 Dec 2026).
+const SHIPPED = ["shipped", "delivered", "rto", "return_created", "returned"];
 async function cancel(r, { by, note }) {
   if (!String(note || "").trim()) throw err(400, "note_required", "Say why it is cancelled");
+  let repl = null;
+  if (r.replacementOrder?.order) {
+    repl = await ShopifyOrder.findById(r.replacementOrder.order);
+    if (repl && repl.status !== "cancelled" && (SHIPPED.includes(repl.status) || repl.awbScannedAt))
+      throw err(409, "replacement_shipped", `Replacement ${r.replacementOrder.label} has already ${repl.status === "delivered" ? "been delivered" : "shipped"} — this return can't simply be cancelled`);
+  }
   await S.move(r, "cancelled", { by, note });
+  if (repl && repl.status !== "cancelled") {
+    repl.replacement = { ...(repl.replacement || {}), hold: { at: new Date(), by, reason: `return ${r.number} cancelled: ${note}` } };
+    repl.markModified("replacement");
+    await repl.save();
+  }
   if (r.replacementOrder?.challan) await AppChallan.updateOne({ _id: r.replacementOrder.challan }, { $set: { status: "cancelled" } });
   if (r.replacementOrder?.order) {
-    r.history.push({ status: r.status, stage: "cancelled", at: new Date(), by, note: `replacement order ${r.replacementOrder.label} (${r.replacementOrder.name}) stays in Shopify — cancel it there if it hasn't shipped` });
+    r.history.push({ status: r.status, stage: "cancelled", at: new Date(), by, note: `replacement order ${r.replacementOrder.label} (${r.replacementOrder.name}) is on hold — it can't be packed or shipped; cancel it in Shopify` });
     await r.save();
   }
   return r;

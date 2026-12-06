@@ -740,6 +740,7 @@ async function bookOrder(
   },
 ) {
   if (order.status === "cancelled") throw new Error("Order is cancelled");
+  if (order.replacement?.hold) throw new Error(`On hold: ${order.replacement.hold.reason} — cancel this replacement order in Shopify`);
   // Part of the order is booked and the rest still to go: this booking adds to the shipments already made.
   const rest = !!(order.partBooked && order.shipment?.awb);
   if (order.channel === "amazon" && order.amazon?.easyShip)

@@ -281,7 +281,11 @@ router.get(
     const q = check(Joi.object({ phone: phoneJ.required() }), req.query);
     const p = normPhone(q.phone);
     if (!p) throw new ApiError(400, "invalid_phone", "Phone number not recognised");
-    const orders = await ShopifyOrder.find({ organization: req.org, phoneNorm: p, channel: { $nin: ["amazon", "flipkart"] } }, { name: 1, orderDate: 1, customer: 1, shippingAddress: 1, status: 1, total: 1 }).sort({ orderDate: -1 }).limit(200).lean();
+    const all = await ShopifyOrder.find({ organization: req.org, phoneNorm: p, channel: { $nin: ["amazon", "flipkart"] } }, { name: 1, orderDate: 1, customer: 1, shippingAddress: 1, status: 1, total: 1, replacement: 1, tags: 1 }).sort({ orderDate: -1 }).limit(200).lean();
+    // free replacements aren't orders the customer placed: counted apart (R3 addition: replacement_orders_count)
+    const { isReplacement } = require("../utils/shopify/invoice");
+    const replacements = all.filter(isReplacement).length;
+    const orders = all.filter((o) => !isReplacement(o));
     if (!orders.length) return res.json({ data: null });
     const seen = new Set();
     const addresses = [];
@@ -293,7 +297,7 @@ router.get(
       addresses.push({ name: a.name || "", address1: a.address1 || "", address2: a.address2 || "", city: a.city || "", province: a.province || "", zip: a.zip || "", country: a.country || "", phone: a.phone || "", last_used: S.iso(o.orderDate) });
     }
     const last = orders[0];
-    res.json({ data: { phone: p, name: last.customer?.name || "", email: last.customer?.email || "", orders_count: orders.length, last_order: { name: last.name, at: S.iso(last.orderDate), status: last.status }, addresses: addresses.slice(0, 10) } });
+    res.json({ data: { phone: p, name: last.customer?.name || "", email: last.customer?.email || "", orders_count: orders.length, replacement_orders_count: replacements, last_order: { name: last.name, at: S.iso(last.orderDate), status: last.status }, addresses: addresses.slice(0, 10) } });
   })
 );
 

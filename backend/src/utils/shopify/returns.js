@@ -105,7 +105,40 @@ async function markReturnCreated(ctx, order, store, note = "") {
   return { warning };
 }
 
-async function creditNoteFor(ctx, order, store) {
+// What a credit note for the order may cover when some items went out as a replacement / exchange (those items
+// aren't a sale reversed, so they aren't credited): per invoice line, the quantity to credit. Lines are matched
+// to the returns by SKU (through the line's item). `unsure` = some item line couldn't be matched while
+// replacements exist — then nothing is credited automatically and staff get the exact list.
+async function creditPlan(order, inv) {
+  const { AppReturn } = require("../../models/Integration_App");
+  const swaps = order._id ? await AppReturn.find({ order: order._id, type: { $in: ["replacement", "exchange"] }, stage: { $nin: ["rejected", "cancelled"] } }, { items: 1, number: 1 }).lean() : [];
+  const left = new Map(); // SKU → quantity sent as replacement
+  for (const r of swaps) for (const i of r.items || []) left.set(String(i.sku || "").toUpperCase(), (left.get(String(i.sku || "").toUpperCase()) || 0) + (i.quantity || 0));
+  const Item = require("../../models/Item");
+  const ids = inv.lineItems.filter((l) => l.item).map((l) => l.item);
+  const skuOf = new Map((ids.length ? await Item.find({ _id: { $in: ids } }, { sku: 1 }).lean() : []).map((i) => [String(i._id), String(i.sku || "").toUpperCase()]));
+  const gross = (l, q) => Math.round(q * (l.rate || 0) * (1 - (l.discount || 0) / 100) * (1 + (l.taxRate || 0) / 100) * 100) / 100;
+  const plan = [];
+  const skipped = [];
+  let unsure = false;
+  for (const l of inv.lineItems) {
+    const shipping = !l.item && /shipping/i.test(l.name || "");
+    if (shipping) {
+      plan.push({ line: l, qty: swaps.length ? 0 : l.quantity, shipping: true });
+      if (swaps.length) skipped.push({ name: l.name, quantity: l.quantity, amount: gross(l, l.quantity), shipping: true });
+      continue;
+    }
+    const sku = l.item ? skuOf.get(String(l.item)) : "";
+    if (swaps.length && !sku) unsure = true;
+    const out = Math.min(l.quantity, left.get(sku) || 0);
+    if (out) left.set(sku, (left.get(sku) || 0) - out);
+    plan.push({ line: l, qty: l.quantity - out });
+    if (out) skipped.push({ name: l.name, sku, quantity: out, amount: gross(l, out) });
+  }
+  return { swaps: swaps.length, plan, skipped, unsure, partial: plan.some((p) => p.qty !== p.line.quantity) };
+}
+
+async function creditNoteFor(ctx, order, store, { plan } = {}) {
   const inv = await Invoice.findById(order.invoice).lean();
   if (!inv || ["void", "draft"].includes(inv.status)) return null;
   // Items whose stock comes back: store-wide inventory sync on and the item's own Shopify sync on.
@@ -125,9 +158,10 @@ async function creditNoteFor(ctx, order, store) {
     placeOfSupply: inv.placeOfSupply,
     ...(inv.warehouse ? { warehouse: String(inv.warehouse) } : {}),
     ...(inv.branch ? { branch: String(inv.branch) } : {}),
-    adjustment: inv.adjustment || 0,
+    // part credit (some items replaced): no rounding adjustment — it belonged to the whole invoice
+    adjustment: plan?.partial ? 0 : inv.adjustment || 0,
     ...(inv.ledger ? { ledger: String(inv.ledger) } : {}),
-    lineItems: inv.lineItems.map((l) => ({ item: l.item && restock.has(String(l.item)) ? String(l.item) : null, name: l.name, description: l.description || "", hsnSac: l.hsnSac || "", unit: l.unit || "", quantity: l.quantity, rate: l.rate, discount: l.discount || 0, taxRate: l.taxRate || 0 })),
+    lineItems: (plan ? plan.plan.filter((p) => p.qty > 0).map((p) => ({ ...p.line, quantity: p.qty })) : inv.lineItems).map((l) => ({ item: l.item && restock.has(String(l.item)) ? String(l.item) : null, name: l.name, description: l.description || "", hsnSac: l.hsnSac || "", unit: l.unit || "", quantity: l.quantity, rate: l.rate, discount: l.discount || 0, taxRate: l.taxRate || 0, ...(l.account ? { account: l.account } : {}) })),
     customerNotes: `Return of ${order.channel === "amazon" ? "Amazon" : order.channel === "flipkart" ? "Flipkart" : "Shopify"} order ${order.name}${order.shipment?.awb ? ` (AWB ${order.shipment.awb})` : ""}`,
   });
   return cn;
@@ -144,17 +178,28 @@ async function finishReturn(ctx, order, store, was, { shopifyDone = false } = {}
     } catch (e) {
       out.warning = `Closed in OrdexaGo; Shopify: ${e.message}`;
     }
-  // A replacement / exchange parcel coming back is not a sale reversed: no automatic credit note until the
-  // accountant decides how replacements are booked (India, 4 Dec 2026). Staff make one by hand if needed.
-  const { AppReturn } = require("../../models/Integration_App");
-  const swaps = order._id ? await AppReturn.countDocuments({ order: order._id, type: { $in: ["replacement", "exchange"] }, stage: { $nin: ["rejected", "cancelled"] } }) : 0;
-  if (swaps && order.invoice && !order.returnCreditNote) {
-    out.warning = [out.warning, "Replacement / exchange: no credit note made automatically (make one by hand if the accountant asks)"].filter(Boolean).join(" · ");
-    return out;
+  // Items that went out as a replacement / exchange are not a sale reversed: they aren't credited. The other
+  // items of the order (e.g. a refund return on another line) still get their credit note (India, 5 Dec 2026).
+  let plan = null;
+  if (order.invoice && !order.returnCreditNote) {
+    const inv = await Invoice.findById(order.invoice).lean();
+    if (inv) plan = await creditPlan(order, inv);
+    if (plan?.swaps) {
+      const money = (n) => `₹${Number(n).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      const list = plan.skipped.map((x) => `${x.quantity} × ${x.sku || x.name} (${money(x.amount)})`).join(", ");
+      if (plan.unsure) {
+        // some invoice line has no item to match — don't guess: list every line for staff
+        const all = plan.plan.map((p) => `${p.line.quantity} × ${p.line.name}`).join(", ");
+        out.warning = [out.warning, `Replacement on this order and some invoice lines couldn't be matched to items: no credit note made. Credit by hand only the refunded items — invoice lines: ${all}; replaced: ${list || "see the return"}`].filter(Boolean).join(" · ");
+        return out;
+      }
+      if (list) out.warning = [out.warning, `Not credited (sent as replacement / exchange): ${list}`].filter(Boolean).join(" · ");
+      if (!plan.plan.some((p) => p.qty > 0)) return out;
+    }
   }
   if (order.invoice && store?.returnCreditNote !== false && !order.returnCreditNote) {
     try {
-      const cn = await creditNoteFor({ ...ctx, org: order.invoiceOrg || ctx.org }, order, store);
+      const cn = await creditNoteFor({ ...ctx, org: order.invoiceOrg || ctx.org }, order, store, plan?.swaps ? { plan } : {});
       if (cn) {
         order.returnCreditNote = cn._id;
         out.creditNote = cn.number;
@@ -239,4 +284,4 @@ async function findByCode(org, codes) {
 }
 
 module.exports = {
-  returnTrackingToShopify, markReturnCreated, markReturnClosed, findByCode, awbOf };
+  returnTrackingToShopify, markReturnCreated, markReturnClosed, findByCode, awbOf, creditPlan };

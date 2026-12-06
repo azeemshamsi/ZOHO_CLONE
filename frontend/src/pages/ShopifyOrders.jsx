@@ -1437,6 +1437,10 @@ const AmazonBadge = ({ o }) =>
     <span className="status status-sent" title="Flipkart order">
       {o.flipkart?.selfShip ? "Flipkart · Self-ship" : "Flipkart"}
     </span>
+  ) : o.replacement ? (
+    <span className={`status ${o.replacement.hold ? "status-overdue" : "status-sent"}`} title={o.replacement.hold ? `On hold: ${o.replacement.hold.reason}` : `Free replacement for ${o.replacement.ofName}`}>
+      {o.replacement.hold ? `Replacement ${o.replacement.label} · ON HOLD` : `Replacement ${o.replacement.label}`}
+    </span>
   ) : null;
 const slotText = (s) =>
   s?.start
@@ -2795,6 +2799,9 @@ function OrderModal({ id, couriers, onClose, onChanged, onShip, readOnly: roIn, 
         {o.replacement && (
           <div className="alert alert-info">
             Free replacement {o.replacement.label} for {o.replacement.ofName} (return {o.replacement.returnNumber}) — nothing to collect, not invoiced.
+            {o.replacement.hold && <strong> On hold: {o.replacement.hold.reason}. Don't pack or ship — cancel it in Shopify.</strong>}
+            {o.replacement.stockOut?.state === "done" && " Stock taken out when it shipped."}
+            {o.replacement.stockOut?.state === "error" && ` Stock not taken out: ${o.replacement.stockOut.message}.`}
           </div>
         )}
         {o.reverse?.awb && (

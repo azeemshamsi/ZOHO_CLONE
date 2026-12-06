@@ -442,6 +442,7 @@ const LIST_FIELDS = {
   invoiceOrg: 1,
   tags: 1,
   cancelledAt: 1,
+  replacement: 1,
 };
 // The order list: filters, counts, sort and search from the in-memory index; only the page shown is read.
 router.get(
@@ -1581,6 +1582,10 @@ router.post(
         });
         continue;
       }
+      if (o.replacement?.hold && !["new", "cancelled"].includes(d.status)) {
+        results.push({ id: o._id, name: o.name, error: `On hold: ${o.replacement.hold.reason} — cancel this replacement order in Shopify` });
+        continue;
+      }
       if (d.status === "ready_to_ship" && !o.shipment?.awb) {
         results.push({
           id: o._id,
@@ -2027,6 +2032,7 @@ router.post(
       await AwbScan.create({ organization: req.storeOrg, code, at: now, by: req.user._id, byName: req.user.name || "", channel: d.channel, matched: false });
       return res.send({ scanned: true, unmatched: true, scannedAt: now, order: { awb: code, courier: d.channel }, message: `${code} recorded · ${d.channel[0].toUpperCase()}${d.channel.slice(1)} (not an order in OrdexaGo)` });
     }
+    if (o.replacement?.hold) throw new HttpError(409, `${o.name} is on hold: ${o.replacement.hold.reason} — don't hand it over; cancel it in Shopify`);
     // Several boxes: the box whose AWB was scanned.
     const boxesAll = require("../utils/shopify/ship").allShipments(o);
     const wanted = new Set(codes.map((c) => String(c).trim().toUpperCase()));
