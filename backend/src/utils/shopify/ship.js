@@ -1391,6 +1391,10 @@ async function trackAll() {
   await require("./reverse")
     .trackAllReverse()
     .catch(() => {});
+  // R3: pickups booked on return records
+  await require("../returns/pickup")
+    .trackAll()
+    .catch(() => {});
 }
 
 /**

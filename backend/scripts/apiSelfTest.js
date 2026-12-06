@@ -487,6 +487,43 @@ async function main() {
       const sh = await api2("POST", "/shopify/orders/awb-scan", { codes: [ra.body.order.name] });
       check("cancel before shipping: handover scan refused too", sh.status === 409, `HTTP ${sh.status}`);
     }
+    /* ---- R3: the courier pickup on the return record + pickup slip ---- */
+    await sleep(61000);
+    {
+      const CourierAccount = require("../src/models/CourierAccount");
+      let ca = await CourierAccount.findOne({ organization: org._id, name: "Portal courier (self-test)" });
+      if (!ca) ca = await CourierAccount.create({ organization: org._id, carrier: "custom", name: "Portal courier (self-test)", active: true, trackingUrl: "https://example.com/track/{awb}" });
+      const pc = await staff("GET", "/pickup-couriers");
+      check("R3: couriers to choose from (API or portal)", pc.status === 200 && pc.body.some((c) => String(c.id) === String(ca._id) && c.api === false), `HTTP ${pc.status}`);
+      const oP = await mk(PH(13), "prepaid_cashfree", [{ sku: "TEST-CHAIR-01", price: 4000, quantity: 2 }], 3 * 1440);
+      for (const to of ["shipped", "delivered"]) await call("POST", `/sandbox/orders/${oP.id}/advance`, { body: { to, days_ago: 1 } });
+      const ofP = await staff("GET", `/order-offer?ref=${encodeURIComponent(oP.name)}`);
+      const lP = ofP.body.eligibility.lines[0].line_id;
+      const rp = await staff("POST", "/returns", { ref: oP.name, type: "return", reason: "other", items: [{ line_id: lP, quantity: 1 }] });
+      const pkg = { weight: 3, length: 50, breadth: 40, height: 30 };
+      const noApi = await staff("POST", `/returns/${rp.body._id}/pickup`, { accountId: String(ca._id), pkg });
+      check("R3: a courier without a reverse-pickup API → book on its portal, enter the AWB", noApi.status === 409, `HTTP ${noApi.status} ${noApi.body.message || ""}`);
+      const awb1 = `RP${runId.toUpperCase()}1`;
+      const b1 = await staff("POST", `/returns/${rp.body._id}/pickup`, { accountId: String(ca._id), pkg, manual: { awb: awb1 } });
+      check("R3: pickup booked on the return (its items only) → pickup scheduled", b1.status === 201 && b1.body.return?.stage === "pickup_scheduled" && b1.body.pickup?.awb === awb1 && b1.body.pickup.reference === rp.body.number, `HTTP ${b1.status} ${b1.body.message || JSON.stringify(b1.body.pickup)}`);
+      await expect("R3: the app sees pickup_booked with the AWB", "GET", `/returns/${rp.body._id}`, 200, {}, (r) => (r.body.data.status === "pickup_booked" && r.body.data.pickup?.awb === awb1 && r.body.data.pickup.booked_at ? true : JSON.stringify(r.body.data.pickup)));
+      const sl = await fetch(`http://127.0.0.1:${process.env.PORT || 8090}/api/app-requests/returns/${rp.body._id}/pickup/slip`, { headers: { authorization: `Bearer ${tok}`, "x-org": String(org._id) } });
+      const slb = Buffer.from(await sl.arrayBuffer());
+      check("R3: pickup slip (4x6 PDF with the AWB barcode)", sl.status === 200 && slb.slice(0, 4).toString() === "%PDF", `HTTP ${sl.status}`);
+      const cx = await staff("POST", `/returns/${rp.body._id}/pickup/cancel`, {});
+      check("R3: cancel the pickup → back to accepted, the cancelled one kept", cx.status === 200 && cx.body.return?.stage === "accepted" && cx.body.return.pickups?.length === 1 && !cx.body.return.pickup, `HTTP ${cx.status} ${cx.body.message || ""}`);
+      const awb2 = `RP${runId.toUpperCase()}2`;
+      const b2 = await staff("POST", `/returns/${rp.body._id}/pickup`, { accountId: String(ca._id), pkg, manual: { awb: awb2 } });
+      check("R3: book again → its own reference", b2.status === 201 && b2.body.pickup?.reference === `${rp.body.number}-2`, `HTTP ${b2.status} ${JSON.stringify(b2.body.pickup?.reference)}`);
+      const sc = await api2("POST", "/shopify/returns/scan", { codes: [awb2] });
+      const after = await staff("GET", `/returns/${rp.body._id}`);
+      check("R3: scanning the pickup AWB at Close Returns → that return is received (the order stays as it is)", sc.status === 200 && sc.body.received && after.body.stage === "received", `HTTP ${sc.status} ${sc.body.message || ""} · ${after.body.stage}`);
+      const odoc = await require("../src/models/ShopifyOrder").findById(oP.id).lean();
+      check("R3: … the order itself isn't closed as returned (only 1 of 2 items came back)", odoc.status === "delivered", odoc.status);
+      const ro2 = await staff("POST", "/returns", { ref: oP.name, type: "refund_only", reason: "other", items: [{ line_id: lP, quantity: 1 }], exception: "refund without pickup" });
+      const np = await staff("POST", `/returns/${ro2.body._id}/pickup`, { accountId: String(ca._id), pkg, manual: { awb: "RPX123456" } });
+      check("R3: refund only → no pickup", np.status === 409, `HTTP ${np.status}`);
+    }
   } else check("staff side (approve / reject)", false, "no test admin yet — add the TEST_ADMIN_EMAIL / TEST_ADMIN_PASSWORD secrets");
 
   /* order webhooks end to end */

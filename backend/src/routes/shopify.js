@@ -2126,6 +2126,22 @@ router.post(
     const codes = d.codes?.length ? d.codes : [d.code];
     if (["amazon", "flipkart", "pepperfry", "other"].includes(d.channel.toLowerCase())) d.channel = d.channel.toLowerCase();
     const ReturnScan = require("../models/ReturnScan");
+    // R3: the AWB of a pickup booked on a return record → that return is received (QC follows); the order stays.
+    {
+      const { AppReturn } = require("../models/Integration_App");
+      const awbs = codes.map((c) => String(c || "").trim()).filter(Boolean);
+      const ret = awbs.length ? await AppReturn.findOne({ organization: req.storeOrg, "pickup.awb": { $in: [...awbs, ...awbs.map((a) => a.toUpperCase())] } }) : null;
+      if (ret) {
+        const EN = require("../utils/returns/engine");
+        const st = EN.stageOf(ret);
+        const items = (ret.items || []).map((i) => `${i.quantity} × ${i.title || i.sku}`);
+        const summary = { _id: ret.order, name: `${ret.number} (${ret.orderName})`, awb: ret.pickup.awb, courier: ret.pickup.courier, items, total: ret.money?.itemsValue || 0, customer: "" };
+        if (!["pickup_scheduled", "picked_up", "in_transit"].includes(st)) return res.send({ order: summary, already: true, message: `${ret.number} is ${EN.STAGES[st]?.label.toLowerCase()} already` });
+        await require("../utils/returns/pickup").advance(ret, "delivered", { by: `${req.user.name || "staff"} (scan)` });
+        await ReturnScan.create({ organization: req.storeOrg, code: String(ret.pickup.awb).toUpperCase(), at: new Date(), by: req.user._id, byName: req.user.name || "", order: ret.order, orderName: ret.orderName, channel: "return", courier: ret.pickup.courier || "", note: ret.number, matched: true }).catch(() => {});
+        return res.send({ order: summary, received: true, message: `${ret.number} received — ${items.join(", ")} (check it in Returns)` });
+      }
+    }
     const o = await R.findByCode(req.storeOrg, codes);
     if (!o) {
       // Not an order here (Pepperfry / Amazon / Flipkart / Urban Ladder… sold outside OrdexaGo): recorded once,

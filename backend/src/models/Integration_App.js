@@ -219,7 +219,10 @@ const AppReturn = mongoose.model(
         refundIssued: { type: Boolean, default: false }, // staff issued it in Shopify / Cashfree
         refundRef: String,
       },
-      pickup: { courier: String, awb: String, trackingUrl: String },
+      // The courier pickup (R3): { courier, awb, trackingUrl, account, carrier, labelUrl, refs, reference, weight,
+      // returnTo, returnToName, bookedAt, by, trackStatus, trackText, trackedAt, events }. Older records: courier/awb/trackingUrl.
+      pickup: { type: mongoose.Schema.Types.Mixed, default: undefined },
+      pickups: { type: [mongoose.Schema.Types.Mixed], default: undefined }, // cancelled pickups, kept
       history: { type: [historyItem], default: [] },
       createdByKey: { type: ObjectId, ref: "AppKey" },
       // R2: the replacement parcel sent for this return (a Shopify order at 100 % discount, tag "replacement").

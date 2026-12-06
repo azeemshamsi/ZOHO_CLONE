@@ -136,6 +136,96 @@ router.post(
     res.status(201).send({ return: r, order: { id: out.order._id, name: out.order.name, label: out.label, total: out.order.total, paymentMode: out.order.paymentMode, tags: out.order.tags }, challan: out.challan });
   })
 );
+/* ---------- R3: the courier pickup on the return record ---------- */
+const PK = () => require("../utils/returns/pickup");
+const pctx = (req) => ({ org: req.org, storeOrg: storeOrg(req), user: req.user });
+const pkgSchema = Joi.object({ packageType: Joi.string().allow(""), weight: Joi.number().min(0).max(1000), length: Joi.number().min(0).max(1000), breadth: Joi.number().min(0).max(1000), height: Joi.number().min(0).max(1000) }).unknown(true);
+const findReturn = async (req) => {
+  const r = await AppReturn.findOne({ _id: oid(req.params.id), organization: storeOrg(req) });
+  if (!r) throw new HttpError(404, "Request not found");
+  return r;
+};
+// The couriers that can be chosen (API = books by API; the others: book on their portal, enter the AWB).
+router.get(
+  "/pickup-couriers",
+  ah(async (req, res) => {
+    const CourierAccount = require("../models/CourierAccount");
+    const { CARRIERS } = require("../utils/couriers");
+    const list = await CourierAccount.find({ organization: storeOrg(req), active: true }, { name: 1, carrier: 1 }).lean();
+    res.send(list.map((a) => ({ id: a._id, name: a.name, carrier: a.carrier, api: !!CARRIERS[a.carrier]?.reverse && !PK().NO_API.includes(a.carrier) })));
+  })
+);
+router.post(
+  "/returns/:id/pickup/quotes",
+  ah(async (req, res) => {
+    const d = validate(Joi.object({ pkg: pkgSchema.default({}), returnTo: Joi.string().allow("").max(60) }), req.body);
+    try {
+      res.send(await PK().quotes(pctx(req), await findReturn(req), d));
+    } catch (e) {
+      throw asHttp(e);
+    }
+  })
+);
+router.post(
+  "/returns/:id/pickup",
+  ah(async (req, res) => {
+    const d = validate(Joi.object({ accountId: Joi.string().required(), pkg: pkgSchema.default({}), returnTo: Joi.string().allow("").max(60), manual: Joi.object({ awb: Joi.string().trim().max(40).allow(""), courierName: Joi.string().trim().max(60).allow("") }).default({}) }), req.body);
+    const r = await findReturn(req);
+    let out;
+    try {
+      out = await PK().book(pctx(req), r, { ...d, by: who(req) });
+    } catch (e) {
+      throw asHttp(e);
+    }
+    audit.log(req, "app_return_pickup_book", { organization: storeOrg(req), target: r.number, meta: { courier: out.pickup.courier, awb: out.pickup.awb, manual: !!d.manual.awb } });
+    res.status(201).send({ return: r, pickup: out.pickup, warning: out.warning });
+  })
+);
+router.post(
+  "/returns/:id/pickup/cancel",
+  ah(async (req, res) => {
+    const d = validate(Joi.object({ force: Joi.boolean().default(false) }), req.body);
+    const r = await findReturn(req);
+    const awb = r.pickup?.awb;
+    let out;
+    try {
+      out = await PK().cancel(r, { by: who(req), force: d.force });
+    } catch (e) {
+      throw asHttp(e);
+    }
+    audit.log(req, "app_return_pickup_cancel", { organization: storeOrg(req), target: r.number, meta: { awb } });
+    res.send({ return: r, note: out.note });
+  })
+);
+router.post(
+  "/returns/:id/pickup/track",
+  ah(async (req, res) => {
+    const r = await findReturn(req);
+    let t;
+    try {
+      t = await PK().track(r);
+    } catch (e) {
+      throw new HttpError(502, e.message);
+    }
+    res.send({ return: r, tracking: t });
+  })
+);
+router.get(
+  "/returns/:id/pickup/slip",
+  ah(async (req, res) => {
+    const r = await findReturn(req);
+    let out;
+    try {
+      out = await PK().slip(pctx(req), r);
+    } catch (e) {
+      throw asHttp(e);
+    }
+    if (out.url) return res.send({ url: out.url });
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Disposition", `inline; filename="${r.number}-pickup.pdf"`);
+    res.send(out.pdf);
+  })
+);
 router.get(
   "/challans",
   ah(async (req, res) => {

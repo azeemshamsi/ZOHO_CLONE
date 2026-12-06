@@ -133,7 +133,7 @@ function returnOut(r, signLink) {
     decision: r.decision?.at
       ? { at: iso(r.decision.at), note: r.decision.note || "", refund_method: r.decision.refundMethod || null, refund_amount: r.decision.refundAmount ?? null, deduction_pct: r.decision.deductionPct ?? null, refund_issued: !!r.decision.refundIssued }
       : null,
-    pickup: r.pickup?.awb ? { courier: r.pickup.courier || "", awb: r.pickup.awb, tracking_url: r.pickup.trackingUrl || null } : null,
+    pickup: r.pickup?.awb ? { courier: r.pickup.courier || "", awb: r.pickup.awb, tracking_url: r.pickup.trackingUrl || null, booked_at: iso(r.pickup.bookedAt) || null, tracking_status: r.pickup.trackStatus || null } : null, // booked_at, tracking_status: R3
     history: (r.history || []).map((h) => ({ status: h.status, ...(h.stage ? { stage: h.stage } : {}), at: iso(h.at), note: h.note || "" })),
     created_at: iso(r.createdAt),
     updated_at: iso(r.updatedAt),
