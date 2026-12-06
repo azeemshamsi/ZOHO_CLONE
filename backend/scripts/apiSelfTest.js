@@ -369,8 +369,7 @@ async function main() {
       const ed = await staff("PUT", `/returns/${y3.body._id}`, { note: "x" });
       check("R2: no edits once the replacement order is made → 409", ed.status === 409, `HTTP ${ed.status}`);
       const xc = await staff("POST", `/returns/${y3.body._id}/cancel`, { note: "self-test" });
-      const ch = await staff("GET", "/challans");
-      check("R2: cancelling the return cancels (keeps) its challan", xc.status === 200 && ch.body.find((c) => c._id === ro.body.challan._id)?.status === "cancelled", `HTTP ${xc.status}`);
+      check("R2: a return whose replacement was delivered can't simply be cancelled", xc.status === 409 && xc.body.message && /delivered/.test(xc.body.message), `HTTP ${xc.status} ${xc.body.message || ""}`);
       const pp = await staff("PUT", "/policy", { returns: { replacementPosting: "none" } });
       check("R2: replacement booking is a setting (challan / none)", pp.status === 200 && pp.body.returns?.replacementPosting === "none", `HTTP ${pp.status} ${pp.body.returns?.replacementPosting}`);
     } finally {
@@ -422,31 +421,39 @@ async function main() {
     await sleep(61000);
     {
       const ShopifyOrder = require("../src/models/ShopifyOrder");
-      const avail = async (sku) => (await call("GET", `/stock?skus=${sku}`)).body?.data?.[0]?.available;
+      const avail = async () => onHand();
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-      const oG = await mk(PH(12), "prepaid_cashfree", [{ sku: "TEST-CHAIR-01", price: 5000 }, { sku: "TEST-SHELF-03", price: 1999 }], 3 * 1440);
+      // an item that tracks stock in OrdexaGo, with 10 in stock
+      const Item = require("../src/models/Item");
+      let it = await Item.findOne({ organization: org._id, sku: "TEST-REPL-07" });
+      if (!it) it = await Item.create({ organization: org._id, name: "Stool for replacement tests (TEST)", sku: "TEST-REPL-07", type: "goods", unit: "pcs", rate: 1999, taxRate: 18, hsnSac: "940360", trackInventory: true });
+      const { stockView } = require("../src/utils/stockview");
+      const onHand = async () => (await stockView(org._id, { itemIds: [it._id] })).rows[0]?.onHand ?? null;
+      const { call: callRouter } = require("../src/utils/import/commit");
+      if ((await onHand()) < 5) await callRouter(require("../src/routes/inventoryAdjustments"), "POST", "/", { org: org._id, user: null }, { mode: "quantity", date: new Date().toISOString().slice(0, 10), reason: "Stocktaking results", reference: "self-test stock", account: "cogs", status: "adjusted", lines: [{ item: String(it._id), quantityAdjusted: 10, costPrice: 800 }] });
+      const oG = await mk(PH(12), "prepaid_cashfree", [{ sku: "TEST-CHAIR-01", price: 5000 }, { sku: "TEST-REPL-07", price: 1999 }], 3 * 1440);
       for (const to of ["shipped", "delivered"]) await call("POST", `/sandbox/orders/${oG.id}/advance`, { body: { to, days_ago: 1 } });
       const ivG = await api2("POST", "/shopify/orders/invoice", { ids: [oG.id] });
       check("guard: the made-up order is invoiced", !!ivG.body.results?.[0]?.invoiceId, JSON.stringify(ivG.body.results?.[0] || ivG.body).slice(0, 200));
       const ofG = await staff("GET", `/order-offer?ref=${encodeURIComponent(oG.name)}`);
       const lineOf = (sku) => ofG.body.eligibility.lines.find((l) => l.sku === sku)?.line_id;
-      const rep = await staff("POST", "/returns", { ref: oG.name, type: "replacement", reason: "defective", items: [{ line_id: lineOf("TEST-SHELF-03"), quantity: 1 }] });
+      const rep = await staff("POST", "/returns", { ref: oG.name, type: "replacement", reason: "defective", items: [{ line_id: lineOf("TEST-REPL-07"), quantity: 1 }] });
       const ref = await staff("POST", "/returns", { ref: oG.name, type: "return", reason: "other", items: [{ line_id: lineOf("TEST-CHAIR-01"), quantity: 1 }], refundMethod: "store_credit" });
       check("guard: one order, a replacement on one line and a refund return on the other", rep.status === 201 && ref.status === 201, `HTTP ${rep.status} ${rep.body.message || ""} / ${ref.status} ${ref.body.message || ""}`);
-      const before = await avail("TEST-SHELF-03");
+      const before = await avail();
       const ro = await staff("POST", `/returns/${rep.body._id}/replacement-order`, {});
       const rid = ro.body.order?.id;
       await wait(1500);
-      check("stock: nothing leaves stock while the replacement isn't shipped", (await avail("TEST-SHELF-03")) === before, `${before} → ${await avail("TEST-SHELF-03")}`);
+      check("stock: nothing leaves stock while the replacement isn't shipped", (await avail()) === before, `${before} → ${await avail()}`);
       await call("POST", `/sandbox/orders/${rid}/advance`, { body: { to: "shipped", days_ago: 0 } });
       await wait(2500);
-      const afterShip = await avail("TEST-SHELF-03");
+      const afterShip = await avail();
       const rdoc = await ShopifyOrder.findById(rid).lean();
       check("stock: the replacement takes the item out once when it ships", afterShip === before - 1 && rdoc.replacement?.stockOut?.state === "done", `${before} → ${afterShip} · ${JSON.stringify(rdoc.replacement?.stockOut)}`);
       await call("POST", `/sandbox/orders/${rid}/advance`, { body: { to: "delivered", days_ago: 0 } });
       await ShopifyOrder.findById(rid).then((d) => { d.updatedAt = new Date(); return d.save(); });
       await wait(2500);
-      check("stock: delivery and later saves don't take it out again", (await avail("TEST-SHELF-03")) === afterShip, `${afterShip} → ${await avail("TEST-SHELF-03")}`);
+      check("stock: delivery and later saves don't take it out again", (await avail()) === afterShip, `${afterShip} → ${await avail()}`);
       // the parcel comes back (Store → Returns scan): the refund line gets its credit note, the replaced line doesn't
       const sc = await api2("POST", "/shopify/returns/scan", { codes: [oG.name] });
       let og = null;
@@ -459,7 +466,7 @@ async function main() {
       const names = (cn?.lineItems || []).map((l) => l.name).join(" | ");
       check("guard: credit note made for the refunded item only (not the replaced one, not shipping)", sc.status === 200 && !!cn && cn.lineItems.length === 1 && /TEST-CHAIR-01|Chair/i.test(names), `scan ${sc.status} · ${og?.returnSync?.state} ${og?.returnSync?.message || ""} · lines: ${names}`);
       check("guard: the warning names the replaced item and its amount", /Not credited.*1 × TEST-SHELF-03 \(₹1,999\.00\)/.test(og?.returnSync?.message || ""), og?.returnSync?.message || "");
-      check("stock: the replaced item isn't put back by the scan (it comes back through QC in R4)", (await avail("TEST-SHELF-03")) === afterShip, `${afterShip} → ${await avail("TEST-SHELF-03")}`);
+      check("stock: the replaced item isn't put back by the scan (it comes back through QC in R4)", (await avail()) === afterShip, `${afterShip} → ${await avail()}`);
       // cancelling a return after its replacement: refused once shipped; before shipping it puts the order on hold
       const oH = await mk(PH(12), "prepaid_cashfree", [{ sku: "TEST-SHELF-03", price: 1999, quantity: 2 }], 3 * 1440);
       for (const to of ["shipped", "delivered"]) await call("POST", `/sandbox/orders/${oH.id}/advance`, { body: { to, days_ago: 1 } });
@@ -475,6 +482,8 @@ async function main() {
       const xa = await staff("POST", `/returns/${a.body._id}/cancel`, { note: "customer changed mind" });
       const pk = await api2("POST", "/shopify/orders/status", { ids: [ra.body.order.id], status: "packed" });
       check("cancel before shipping: the replacement order is on hold and can't be packed", xa.status === 200 && /On hold/.test(pk.body.results?.[0]?.error || ""), `HTTP ${xa.status} · ${JSON.stringify(pk.body.results?.[0] || pk.body).slice(0, 200)}`);
+      const chs = await staff("GET", "/challans");
+      check("cancel before shipping: its delivery challan is cancelled (kept)", chs.body.find((c) => String(c._id) === String(ra.body.challan?._id))?.status === "cancelled", JSON.stringify(ra.body.challan?._id));
       const sh = await api2("POST", "/shopify/orders/awb-scan", { codes: [ra.body.order.name] });
       check("cancel before shipping: handover scan refused too", sh.status === 409, `HTTP ${sh.status}`);
     }

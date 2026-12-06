@@ -26,11 +26,14 @@ async function stockOut(doc) {
     const org = orig?.invoiceOrg || doc.organization; // the company that sold (and holds the stock of) the item
     const Item = require("../../models/Item");
     const lines = (doc.lines || []).filter((l) => l.quantity > 0 && l.sku);
-    const items = await Item.find({ organization: org, sku: { $in: lines.map((l) => l.sku) } }, { sku: 1, name: 1 }).lean();
+    const items = await Item.find({ organization: org, sku: { $in: lines.map((l) => l.sku) } }, { sku: 1, name: 1, trackInventory: 1 }).lean();
     const bySku = new Map(items.map((i) => [String(i.sku).toUpperCase(), i]));
     const missing = lines.filter((l) => !bySku.has(String(l.sku).toUpperCase())).map((l) => l.sku);
-    const adj = lines.filter((l) => bySku.has(String(l.sku).toUpperCase())).map((l) => ({ item: String(bySku.get(String(l.sku).toUpperCase())._id), quantityAdjusted: -l.quantity }));
-    if (!adj.length) return set({ state: "error", at: new Date(), message: `No OrdexaGo item for ${missing.join(", ") || "these lines"} — take the stock out by hand` });
+    // items that don't track stock in OrdexaGo have nothing to take out
+    const tracked = lines.filter((l) => bySku.get(String(l.sku).toUpperCase())?.trackInventory);
+    const adj = tracked.map((l) => ({ item: String(bySku.get(String(l.sku).toUpperCase())._id), quantityAdjusted: -l.quantity }));
+    if (!adj.length)
+      return set(missing.length ? { state: "error", at: new Date(), message: `No OrdexaGo item for ${missing.join(", ")} — take the stock out by hand` } : { state: "skipped", at: new Date(), message: "these items don't track stock in OrdexaGo" });
     const { call } = require("../import/commit");
     const iso = new Date(Date.now() + 5.5 * 3600000).toISOString().slice(0, 10);
     const a = await call(require("../../routes/inventoryAdjustments"), "POST", "/", { org, user: null }, {
