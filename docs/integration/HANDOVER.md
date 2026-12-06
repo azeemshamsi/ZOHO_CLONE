@@ -2,6 +2,8 @@
 
 For the app side. **No keys in this file.** Everything below was run against the test copy with made-up data (last run 4 Dec 2026).
 
+**Version 6 (6 Dec 2026)** — returns phase **R3** on test (courier pickup on the return record, pickup slip, screens for reason settings and product rules) and the fixes from your reply of 5 Dec. API additions only (§10). **Error codes are now listed in §13**, with every change marked. Report: `REPORT_R3.md`.
+
 **Version 5 (4 Dec 2026, night)** — returns phase **R2** on test: staff screens, staff-made returns and free replacement orders. Two API additions only: `replacement_order` on a return and `replacement_for` on an order (§10). Report: `REPORT_R2.md`.
 
 **Version 4 (4 Dec 2026, evening)** — returns phase **R1** on test: the return object gains `stage`, `source` and `money`; eligibility shows each reason's own window; the policy lists per-reason settings and product rules. Additions only (§10). Report: `REPORT_R1.md`.
@@ -2451,6 +2453,12 @@ OrdexaGo → Store → **Customer App → API keys** → **Switch off** on the k
 
 ## 10. What changed in the API
 
+**Version 6 (6 Dec 2026): returns R3 — additions only**
+- Return `pickup` adds `booked_at` and `tracking_status` (the courier's latest status for the pickup). The pickup is now booked by staff with a courier on the return record; `return.pickup_booked` fires as before, and courier tracking then moves the return to `picked_up` and, when it's back with us, `closed` (stage `received`).
+- `GET /customers`: `orders_count` no longer counts free replacement orders; the new `replacement_orders_count` counts them.
+- A pickup is for the return's own items, not the whole order. Scanning the pickup's AWB in OrdexaGo receives only that return; the order keeps its status.
+- No error code changed in v6 (§13).
+
 **Version 5 (4 Dec 2026): returns R2 — additions only**
 - Return object adds `replacement_order` {name, label}: the free replacement order staff made for it (`label` like `#201563-R1`; `name` is Shopify's own order number). `null` otherwise.
 - Order object adds `replacement_for` {order_name, return_number, label}: this order is a free replacement (100 % discount, never COD, nothing to collect). `null` for every other order. **Please don't show a payment or COD amount for these orders, and don't offer a refund on them.**
@@ -2490,7 +2498,8 @@ OrdexaGo → Store → **Customer App → API keys** → **Switch off** on the k
 
 ## 11. Test results (4 Dec 2026, on test.ordexago.com)
 
-- **Latest run (R2): see REPORT_R2.md.** The R2 checks cover the staff list and search, staff-made returns (and the exception note after the window), editing with the refund worked out again, cancel / reopen, the slip, and the replacement order (total 0, not COD, not invoiced, `replacement_order` / `replacement_for` in the API, a zero-value challan).
+- **Latest run (R3): see REPORT_R3.md.**
+- **Run R2: see REPORT_R2.md.** The R2 checks cover the staff list and search, staff-made returns (and the exception note after the window), editing with the refund worked out again, cancel / reopen, the slip, and the replacement order (total 0, not COD, not invoiced, `replacement_order` / `replacement_for` in the API, a zero-value challan).
 - **Run R1: API self-test 131 passed, 0 failed; screens 43 passed, 0 failed.**
   - The 21 new checks cover stages, blocking re-requests, per-reason windows (`window_passed`), the refund calculation (fee, charges, store-credit bonus), product rules, Store → Returns in the same list, and the Opswarex import.
 - **Version 3 run — API self-test: 110 passed, 0 failed.** Everything from versions 1–2, now with photos: photo uploads (one request and resumable in 8 MB pieces, repeated piece `409`, resume), video upload refused (`415 video_not_allowed`, also video bytes sent as a photo), resumable video refused, too-large photo `413`, request without a photo `400 photo_required`, policy and eligibility show `video_allowed: false`, `photo_required: true`, `min_photos: 1`.
@@ -2544,3 +2553,55 @@ Done — see §11 (43 / 43). The owner's test login is set up (the `TEST_ADMIN_P
 ### 6. Test API key
 
 Not created by me, by design: the owner creates it in OrdexaGo → Store → **Customer App → API keys** (name e.g. "Customer app (India) — test", read + write), copies it from the screen (shown once) and gives it to you privately.
+
+## 13. Error codes (kept up to date — every change is marked)
+
+All errors look like `{ "error": { "code": "…", "message": "…", "details": [...] } }`. Handle by `code`; the `message` is for people and may be reworded.
+
+| Code | HTTP | When | Since / changed |
+|---|---|---|---|
+| `unauthorized` | 401 | No key, or not `Bearer <key>` | v1 |
+| `key_disabled` | 401 | Key unknown or switched off | v1 |
+| `wrong_environment` | 401 | Test key on live / live key on test | v1 |
+| `read_only_key` | 403 | A write with a read-only key | v1 |
+| `phone_mismatch` | 403 | The phone sent isn't the order's / request's | v1 |
+| `invalid_request` | 400 | A field is missing or wrong (`details` lists them) | v1 |
+| `bad_idempotency_key` | 400 | Idempotency-Key not 8–100 characters | v1 |
+| `idempotency_key_reused` | 422 | Same key, different body | v1 |
+| `request_in_progress` | 409 | Same key while the first is still running | v1 |
+| `rate_limited` | 429 | Over the limit (`Retry-After`) | v1 |
+| `filter_required` | 400 | `GET /orders` without phone / order_number / updated_since | v1 |
+| `invalid_order_ref`, `invalid_phone`, `phone_required` | 400 | Order reference or phone not usable | v1 |
+| `order_not_found`, `return_not_found`, `not_found` | 404 | Not found (for this key's company) | v1 |
+| `already_cancelled` | 409 | Order already cancelled | v1 |
+| `window_passed` | 409 | Order cancel: after the cancel window. **Return request (from v4): that reason's window has ended** — another reason may still be open | v1; meaning added v4 |
+| `courier_booked` | 409 | Cancel / address change after the courier is booked | v1 |
+| `sale_item` | 409 | Cancel refused: an item is on sale | v1 |
+| `not_cancellable` | 409 | Request can't be withdrawn now | v1 |
+| `not_editable` | 409 | Request can't be changed now | v1 |
+| `shopify_rejected` | 422 | Shopify refused the change (message says why) | v1 |
+| `not_delivered` | 409 | Review / request before delivery | v1 |
+| `already_reviewed`, `reviews_off` | 409 | Reviews | v1 |
+| `invalid_type` | 400 | Type isn't return / replacement / exchange (`refund_only` is staff-only) | v1; `refund_only` mentioned from v4 |
+| `invalid_reason` | 400 | Reason code unknown | v1 |
+| `exchange_for_required` | 400 | Exchange without `exchange_for` | v1 |
+| `not_eligible` | 409 | Nothing on the order can be requested (message says why) | v1 |
+| `invalid_line` | 400 | `line_id` not on the order | v1 |
+| `quantity_too_high` | 409 | More than is left to request. **From v4 also counts items already returned, replaced, refunded or imported from Opswarex** | v1; widened v4 |
+| `reason_not_allowed` | 409 | That reason isn't offered for that line. **Changed in v4: a sale / custom-made item asked with a non-damage reason now gets this** (v3 answered `type_not_allowed`) | v1; **changed v4** |
+| `type_not_allowed` | 409 | The reason is offered for the line, but not with that type (e.g. a return where only replacement is allowed) | v1; narrowed v4 |
+| `photo_required` | 400 | No photo on a request | v3 |
+| `video_not_allowed` | 400 / 415 | A video sent while videos are off | v3 |
+| `video_required`, `photos_not_allowed` | 400 | Only if the owner switches these on | v1 |
+| `too_many_files`, `unknown_upload`, `upload_used` | 400 | `media_ids` problems | v1 |
+| `too_large` | 413 | File over the limit | v1 |
+| `unsupported_type` | 415 | File type not accepted (checked by the bytes) | v1 |
+| `upload_not_found`, `link_expired` | 404 | Upload / signed link | v1 |
+| `upload_expired` | 410 | Resumable upload older than 24 h | v2 |
+| `wrong_offset`, `chunk_in_progress` | 409 | Resumable upload piece out of order / still arriving | v2 |
+| `content_range_required`, `bad_range`, `upload_interrupted`, `raw_body_required` | 400 | Resumable upload piece problems | v2 |
+| `storage_full` | 507 | Uploads paused (server short of space) — try later | v2 |
+| `invalid_url`, `too_many_webhooks` | 400 / 409 | Webhooks | v1 |
+
+The order of checks for a request is fixed: reason known → exchange details → eligible at all → each line: exists → quantity → reason offered (`reason_not_allowed`) → reason still open (`window_passed`) → type allowed (`type_not_allowed`) → then the photos (`photo_required`, `video_not_allowed`…). A new code is only ever added; one that changes meaning is marked here first.
+

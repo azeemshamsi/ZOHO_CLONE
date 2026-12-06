@@ -67,7 +67,7 @@ Nothing was renamed or removed. `allowed_reasons` now lists only reasons still o
 
 ## Moving over from Opswarex returns (plan)
 
-1. **Before the switch:** export from Opswarex every return of the last 90 days (order number, SKU, quantity, type, state, Opswarex id, date).
+1. **Before the switch:** export from Opswarex **the full return history** (order number, SKU, quantity, type, state, Opswarex id, date). *Changed 6 Dec 2026 (was: the last 90 days) — longer per-reason windows and staff exceptions after the window could otherwise let an older item be refunded or replaced twice.*
 2. **Finished in Opswarex** (returned, replaced or refunded): import them with OrdexaGo's import tool. Each becomes a *completed* return record, source `import`, refund "none — settled in Opswarex". Those items then **can't be asked for again or paid again** in OrdexaGo.
    - The tool runs as a dry run first and shows what it would do.
    - Importing the same Opswarex id twice is skipped.

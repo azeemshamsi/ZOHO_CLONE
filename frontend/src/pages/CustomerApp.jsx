@@ -1554,7 +1554,7 @@ function ProductRules({ admin, policy, onSaved }) {
             </Field>
             {r.kind !== "default" && (
               <Field label="Values (comma-separated)">
-                <input disabled={!admin} value={r.values || ""} onChange={(e) => upd(i, { values: e.target.value })} />
+                <input disabled={!admin} aria-label={`Rule ${i + 1} values`} value={r.values || ""} onChange={(e) => upd(i, { values: e.target.value })} />
               </Field>
             )}
           </div>
@@ -1584,7 +1584,7 @@ function ProductRules({ admin, policy, onSaved }) {
           <button className="btn" onClick={() => setRows([...rows, { isNew: true, name: "", kind: "tag", values: "", action: "replacement_only", active: true }])}>
             Add rule
           </button>
-          <button className="btn btn-primary" disabled={busy || rows.some((r) => !String(r.name || "").trim())} onClick={save}>
+          <button className="btn btn-primary" disabled={busy || rows.some((r) => !String(r.name || "").trim() || (!["default", "sale"].includes(r.kind) && !String(r.values || "").trim()))} onClick={save}>
             Save product rules
           </button>
         </div>

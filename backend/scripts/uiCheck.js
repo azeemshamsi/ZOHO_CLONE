@@ -315,6 +315,7 @@ async function main() {
   check("rules: a reason's own window saved (the app sees 30 days for Defective)", pol1.reason_policies?.find((x) => x.code === "defective")?.window_days === 30, JSON.stringify(pol1.reason_policies?.find((x) => x.code === "defective")));
   await page.getByRole("button", { name: "Add rule" }).click();
   await page.getByLabel(/Rule \d+ name/).last().fill(`UI rule ${run}`);
+  await page.getByLabel(/Rule \d+ values/).last().fill("ui-test-tag");
   await page.getByRole("button", { name: "Save product rules" }).click();
   await toastOk();
   const pol2 = (await call("GET", "/returns/policy")).body.data;
