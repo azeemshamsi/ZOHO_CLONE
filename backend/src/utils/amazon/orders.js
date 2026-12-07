@@ -278,7 +278,7 @@ async function search(acc, query) {
 
 // Connection check: one order search (no buyer details), 2026-01-01 then v0. Throws Amazon's refusal.
 async function probe(acc) {
-  const q = { marketplaceIds: acc.marketplaceId || "A21TJRUUN4KGTV", createdAfter: new Date(Date.now() - 86400000).toISOString(), maxResultsPerPage: 1 };
+  const q = { marketplaceIds: acc.marketplaceId || "A21TJRUUN4KGV", createdAfter: new Date(Date.now() - 86400000).toISOString(), maxResultsPerPage: 1 };
   try {
     await call(acc, "GET", SEARCH, { query: q });
     acc.ordersApi = { version: "2026-01-01", checkedAt: new Date(), note: "" };
@@ -295,7 +295,7 @@ async function syncAccount(acc, { full = false } = {}) {
   const started = new Date();
   try {
     const storeOrg = await storeOrgFor(acc.organization);
-    const base = { marketplaceIds: [acc.marketplaceId || "A21TJRUUN4KGTV"], fulfilledBy: ["MERCHANT"], includedData: INCLUDED, maxResultsPerPage: 100 };
+    const base = { marketplaceIds: [acc.marketplaceId || "A21TJRUUN4KGV"], fulfilledBy: ["MERCHANT"], includedData: INCLUDED, maxResultsPerPage: 100 };
     const since = !full && acc.lastSyncAt ? { lastUpdatedAfter: new Date(acc.lastSyncAt.getTime() - 10 * 60000).toISOString() } : { createdAfter: (acc.syncFrom || new Date(Date.now() - 7 * 86400000)).toISOString() };
     let token = "";
     let pages = 0;
