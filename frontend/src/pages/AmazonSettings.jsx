@@ -52,6 +52,17 @@ export default function AmazonSettings() {
   const [busy, setBusy] = useState(false);
   const poll = useRef();
   const [uris, setUris] = useState(null);
+  const [check, setCheck] = useState(null);
+  const runCheck = async () => {
+    setCheck({ running: true });
+    try {
+      const { data } = await api.post("/amazon-orders/check");
+      setCheck(data);
+    } catch (err) {
+      setCheck(null);
+      toast(errMsg(err), "error");
+    }
+  };
   const connectAmazon = async () => {
     setBusy(true);
     try {
@@ -254,10 +265,26 @@ export default function AmazonSettings() {
             </div>
           )}
         </div>
+        {check?.steps && (
+          <div className="card small" style={{ marginTop: 12 }}>
+            <strong>Amazon access check</strong>
+            {check.steps.map((s) => (
+              <div key={s.name} style={{ marginTop: 6 }}>
+                <span className={`pill ${s.ok ? "pill-green" : "pill-red"}`}>{s.ok ? "OK" : "Refused"}</span> {s.name}
+                {s.detail && <div className={s.ok ? "muted" : "text-red"} style={{ wordBreak: "break-word" }}>{s.detail}</div>}
+              </div>
+            ))}
+          </div>
+        )}
         <div className="form-footer">
           <button className="btn btn-primary" disabled={busy}>
             {busy ? "Checking with Amazon…" : "Save & Connect"}
           </button>
+          {a?.hasSecret && a?.hasRefreshToken && (
+            <button type="button" className="btn" disabled={busy || check?.running} onClick={runCheck} title="Only reads from Amazon; changes nothing">
+              {check?.running ? "Checking…" : "Check Amazon access"}
+            </button>
+          )}
           {a && (
             <button type="button" className="btn btn-ghost" onClick={() => window.confirm("Disconnect Amazon? Orders already in OrdexaGo stay.") && api.delete("/amazon-orders/account").then(() => load())}>
               Disconnect
