@@ -62,7 +62,7 @@ router.put(
     if (a.clientId && a.clientSecret && a.refreshToken && (credsChanged || !a.connected)) {
       try {
         await tokenFor(a);
-        await call(a, "GET", AO.SEARCH, { query: { marketplaceIds: a.marketplaceId, createdAfter: new Date(Date.now() - 86400000).toISOString(), maxResultsPerPage: 1 } });
+        await AO.probe(a);
         firstConnect = !a.connected;
         a.connected = true;
         a.sync = { ...(a.sync?.toObject ? a.sync.toObject() : a.sync), error: "" };
@@ -197,8 +197,8 @@ router.post(
     if (await step("Login with Amazon (client ID, secret, refresh token)", async () => (await tokenFor(a), "Token issued"))) {
       await step("Selling accounts this token can reach", async () => {
         const r = await call(a, "GET", "/sellers/v1/marketplaceParticipations");
-        const list = (r.payload || []).map((p) => `${p.marketplace?.name || p.marketplace?.id}${p.marketplace?.id === mp ? " ✓" : ""}`);
-        if (!(r.payload || []).some((p) => p.marketplace?.id === mp)) throw new Error(`Amazon.in isn't among them: ${list.join(", ") || "none"}`);
+        const list = (r.payload || []).map((p) => `${p.marketplace?.name || "?"} (${p.marketplace?.id || "?"})${p.marketplace?.id === mp ? " ✓" : ""}`);
+        if (!(r.payload || []).some((p) => p.marketplace?.id === mp || p.marketplace?.name === "Amazon.in")) throw new Error(`Amazon.in isn't among them: ${list.join(", ") || "none"}`);
         return list.join(", ");
       });
       await step("Orders (Orders API v0)", async () => {

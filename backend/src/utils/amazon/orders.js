@@ -8,6 +8,7 @@ const AmazonAccount = require("../../models/AmazonAccount");
 const ShopifyOrder = require("../../models/ShopifyOrder");
 const ShopifyStore = require("../../models/ShopifyStore");
 const { call, rdtFor } = require("./client");
+const V0 = require("./ordersV0");
 const { stateCode } = require("../import/common");
 
 const SEARCH = "/orders/2026-01-01/orders";
@@ -213,7 +214,7 @@ async function autoInvoice(acc, doc) {
 }
 
 // Search with buyer details when the app has the restricted role, otherwise without (no names / addresses).
-async function search(acc, query) {
+async function search2026(acc, query) {
   let token;
   if (acc.pii?.ok !== false || !acc.pii?.checkedAt || Date.now() - new Date(acc.pii.checkedAt) > 6 * 3600000) {
     try {
@@ -229,6 +230,62 @@ async function search(acc, query) {
     if (!token || ![400, 403].includes(e.status)) throw e;
     acc.pii = { ok: false, note: `Buyer names and addresses aren't available: ${e.message}`, checkedAt: new Date() };
     return call(acc, "GET", SEARCH, { query });
+  }
+}
+
+const piiDue = (acc) => acc.pii?.ok !== false || !acc.pii?.checkedAt || Date.now() - new Date(acc.pii.checkedAt) > 6 * 3600000;
+const noPii = (e) => ({ ok: false, note: `Buyer names and addresses aren't available: ${e.message}`, checkedAt: new Date() });
+
+// Orders API v0 (when Amazon refuses 2026-01-01), with a Restricted Data Token for buyer details when allowed.
+async function searchV0(acc, query) {
+  let token;
+  if (piiDue(acc)) {
+    try {
+      token = await V0.rdt(acc);
+      acc.pii = { ok: true, note: "", checkedAt: new Date() };
+    } catch (e) {
+      acc.pii = noPii(e);
+    }
+  }
+  try {
+    return await V0.search(acc, query, token);
+  } catch (e) {
+    if (!token || ![400, 403].includes(e.status)) throw e;
+    acc.pii = noPii(e);
+    return V0.search(acc, query);
+  }
+}
+
+const V0_RECHECK = 24 * 3600000;
+const onV0 = (acc, query) => acc.ordersApi?.version === "v0" && (query.paginationToken || (acc.ordersApi.checkedAt && Date.now() - new Date(acc.ordersApi.checkedAt) < V0_RECHECK));
+
+// Orders API 2026-01-01; if Amazon refuses it (403) for this app, Orders API v0 (tried again once a day).
+async function search(acc, query) {
+  if (!onV0(acc, query)) {
+    const pii = acc.pii?.toObject ? acc.pii.toObject() : { ...(acc.pii || {}) };
+    try {
+      const r = await search2026(acc, query);
+      if (acc.ordersApi?.version !== "2026-01-01") acc.ordersApi = { version: "2026-01-01", checkedAt: new Date(), note: "" };
+      return r;
+    } catch (e) {
+      if (e.status !== 403 || query.paginationToken) throw e;
+      acc.pii = pii; // the refusal was the API version, not the buyer-details role
+      acc.ordersApi = { version: "v0", checkedAt: new Date(), note: e.message };
+    }
+  }
+  return searchV0(acc, query);
+}
+
+// Connection check: one order search (no buyer details), 2026-01-01 then v0. Throws Amazon's refusal.
+async function probe(acc) {
+  const q = { marketplaceIds: acc.marketplaceId || "A21TJRUUN4KGTV", createdAfter: new Date(Date.now() - 86400000).toISOString(), maxResultsPerPage: 1 };
+  try {
+    await call(acc, "GET", SEARCH, { query: q });
+    acc.ordersApi = { version: "2026-01-01", checkedAt: new Date(), note: "" };
+  } catch (e) {
+    if (e.status !== 403) throw e;
+    await V0.search(acc, { ...q, withItems: false });
+    acc.ordersApi = { version: "v0", checkedAt: new Date(), note: e.message };
   }
 }
 
@@ -265,6 +322,7 @@ async function syncAccount(acc, { full = false } = {}) {
   acc.sync.running = false;
   acc.sync.finishedAt = new Date();
   acc.markModified("pii");
+  acc.markModified("ordersApi");
   await acc.save();
   return acc.sync;
 }
@@ -307,4 +365,4 @@ async function erasePii({ now = new Date() } = {}) {
   return orders.length;
 }
 
-module.exports = { erasePii, PII_DAYS, normalise, upsert, syncAccount, autoSyncAll, storeOrgFor, autoInvoice, shouldInvoice, lineOf, SEARCH };
+module.exports = { erasePii, PII_DAYS, normalise, upsert, syncAccount, autoSyncAll, storeOrgFor, autoInvoice, shouldInvoice, lineOf, SEARCH, search, probe };

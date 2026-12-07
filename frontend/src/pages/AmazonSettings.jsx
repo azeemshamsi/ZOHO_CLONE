@@ -155,6 +155,9 @@ export default function AmazonSettings() {
             </div>
           )}
           {s.error && <div className="text-red small">Last sync failed: {s.error}</div>}
+          {a.ordersApi?.version === "v0" && (
+            <div className="muted small">Orders come through Amazon's Orders API v0 (Amazon refuses the newer 2026-01-01 version for this app; OrdexaGo tries it again daily). Amazon doesn't give tracking numbers for orders shipped from Seller Central through v0.</div>
+          )}
           {a.pii && !a.pii.ok && a.pii.checkedAt && (
             <div className="alert alert-warn small" style={{ marginTop: 8 }}>
               Amazon isn't giving buyer names, phones and addresses yet, so self-ship orders can't be booked with your couriers. Add the restricted <strong>Direct-to-Consumer Shipping</strong> role to the app in Seller Central (Develop Apps), then authorise it again and paste the new refresh token here. Easy Ship orders work without it.
