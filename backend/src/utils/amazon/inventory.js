@@ -33,7 +33,7 @@ async function readListings(acc) {
 }
 
 // SKU → what OrdexaGo would send, for the account's company.
-async function plan(acc, listings) {
+async function plan(acc, listings, { withItems = false } = {}) {
   const { stockView } = require("../stockview");
   const { skuMatcher } = require("../import/amazonImport");
   const { rows } = await stockView(acc.organization);
@@ -42,14 +42,19 @@ async function plan(acc, listings) {
   const out = [];
   for (const [sku, l] of Object.entries(listings || {})) {
     const it = match(sku);
-    const row = { sku, title: l?.title || "", amazonQty: l?.amazonQty ?? null, item: it ? it.name : "", itemId: it ? String(it._id) : "" };
-    if (!l?.mfn) out.push({ ...row, skip: "FBA / not self-ship" });
+    const linked = !!it && (it.amazonSkus || []).some((x) => String(x).trim().toLowerCase() === sku.trim().toLowerCase());
+    const row = { sku, title: l?.title || "", amazonQty: l?.amazonQty ?? null, item: it ? it.name : "", itemId: it ? String(it._id) : "", itemSku: it ? it.sku : "", linked, mfn: !!l?.mfn };
+    if (!l?.mfn) out.push({ ...row, skip: "FBA (Amazon ships it)" });
     else if (!it) out.push({ ...row, skip: "No OrdexaGo item with this SKU" });
     else if (!it.trackInventory) out.push({ ...row, skip: "Item doesn't track stock" });
     else if (!l.productType) out.push({ ...row, skip: "Amazon gave no product type" });
     else out.push({ ...row, available: it.available, send: Math.max(0, Math.floor(it.available - buffer)) });
   }
-  return out.sort((a, b) => (a.skip ? 1 : 0) - (b.skip ? 1 : 0) || a.sku.localeCompare(b.sku));
+  out.sort((a, b) => (a.skip ? 1 : 0) - (b.skip ? 1 : 0) || a.sku.localeCompare(b.sku));
+  if (!withItems) return out;
+  // items that can be linked to an Amazon SKU (active, stock-tracked)
+  const items = rows.filter((r) => r.active && r.trackInventory).map((r) => ({ _id: String(r._id), name: r.name, sku: r.sku || "", available: r.available }));
+  return { rows: out, items };
 }
 
 async function listingsFor(acc, { fresh = false } = {}) {
@@ -62,12 +67,12 @@ async function listingsFor(acc, { fresh = false } = {}) {
 }
 const plain = (x) => (x?.toObject ? x.toObject() : { ...(x || {}) });
 
-async function preview(acc) {
-  const listings = await listingsFor(acc, { fresh: true });
-  const rows = await plan(acc, listings);
+async function preview(acc, { fresh = true } = {}) {
+  const listings = await listingsFor(acc, { fresh });
+  const r = await plan(acc, listings, { withItems: true });
   acc.markModified?.("stockSync");
   await acc.save();
-  return rows;
+  return r;
 }
 
 async function patchQty(acc, sku, productType, quantity) {

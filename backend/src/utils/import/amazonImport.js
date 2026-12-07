@@ -48,6 +48,8 @@ const sweep = () => {
 function skuMatcher(items) {
   const by = new Map();
   for (const i of items) if (i.sku) by.set(String(i.sku).trim().toLowerCase(), i);
+  // Amazon SKUs linked to an item by hand win over a same-named SKU
+  for (const i of items) for (const a of i.amazonSkus || []) if (a) by.set(String(a).trim().toLowerCase(), i);
   return (sku) => {
     const s = String(sku || "").trim().toLowerCase();
     if (!s) return null;
@@ -177,7 +179,7 @@ async function preview(org, files, source = "amazon") {
   const [invs, cns, items, buyers] = await Promise.all([
     Invoice.find({ organization: org, invoiceNumber: { $in: p.invoices.map((d) => d.number) } }, { invoiceNumber: 1, importRef: 1 }).lean(),
     CreditNote.find({ organization: org, number: { $in: p.creditNotes.map((d) => d.number) } }, { number: 1, importRef: 1 }).lean(),
-    Item.find({ organization: org }, { sku: 1, name: 1, trackInventory: 1 }).lean(),
+    Item.find({ organization: org }, { sku: 1, amazonSkus: 1, name: 1, trackInventory: 1 }).lean(),
     Customer.find({ organization: org, gstin: { $in: [...new Set(p.invoices.concat(p.creditNotes).filter((d) => d.b2b).map((d) => d.buyerGstin))] } }, { gstin: 1, displayName: 1 }).lean(),
   ]);
   const have = new Map([...invs.map((x) => [`i|${x.invoiceNumber}`, x]), ...cns.map((x) => [`c|${x.number}`, x])]);
@@ -330,7 +332,7 @@ async function run(ctx, pl, docs, opts, job) {
   const book = online ? await ledgerBook(ctx.org, group) : null;
   const party = opts.party ? await Customer.findOne({ _id: opts.party, organization: ctx.org }) : null;
   if (opts.party && !party) throw new Error(`The party ledger chosen for ${S.label} wasn't found`);
-  const match = skuMatcher(await Item.find({ organization: ctx.org }, { sku: 1, name: 1, hsnSac: 1 }).lean());
+  const match = skuMatcher(await Item.find({ organization: ctx.org }, { sku: 1, amazonSkus: 1, name: 1, hsnSac: 1 }).lean());
   const cache = new Map();
   // Invoices first, so credit notes can link to them.
   docs.sort((a, b) => (a.kind === b.kind ? a.date - b.date || String(a.number).localeCompare(String(b.number)) : a.kind === "invoice" ? -1 : 1));

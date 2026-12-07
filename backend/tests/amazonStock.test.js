@@ -59,7 +59,8 @@ test.before(async () => {
 test.after(() => srv.close());
 
 test("preview: only self-ship listings with a stock-tracked item get a quantity (minus the buffer)", async () => {
-  const rows = await INV.preview(acct());
+  const { rows, items } = await INV.preview(acct());
+  assert.equal(items.length, 2, "linkable items: active and stock-tracked");
   const by = Object.fromEntries(rows.map((r) => [r.sku, r]));
   assert.equal(by.R4269.send, 6);
   assert.equal(by.AFR7342.send, 0);
@@ -80,4 +81,15 @@ test("sync: sends only changed quantities, then nothing on the next run", async 
   const r2 = await INV.syncStock(a);
   assert.equal(r2.updated, 0);
   assert.equal(patches.length, 1);
+});
+
+test("an Amazon SKU linked by hand to an item gets that item's stock", async () => {
+  const orig = SV.stockView;
+  SV.stockView = async () => ({ rows: [{ _id: new Types.ObjectId(), name: "Sofa", sku: "SOFA-1", amazonSkus: ["unknown"], active: true, trackInventory: true, available: 4 }] });
+  const { rows } = await INV.preview(acct());
+  const r = rows.find((x) => x.sku === "UNKNOWN");
+  assert.equal(r.send, 3);
+  assert.equal(r.item, "Sofa");
+  assert.ok(r.linked);
+  SV.stockView = orig;
 });
