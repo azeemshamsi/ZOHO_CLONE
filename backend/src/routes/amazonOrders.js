@@ -42,13 +42,14 @@ router.put(
         invoiceStatus: Joi.string().valid("draft", "sent"),
         ledger: Joi.string().allow(""),
         shippingSac: Joi.string().trim().max(10).allow(""),
+        appId: Joi.string().trim().max(120).allow("").pattern(/^(amzn1\.(sp\.solution|sellerapps\.app)\.[A-Za-z0-9-]+)?$/).messages({ "string.pattern.base": "The app ID starts with amzn1.sp.solution… (Solution Provider Portal → your app)" }),
       }),
       req.body
     );
     let a = await AmazonAccount.findOne({ organization: req.org });
     if (!a) a = new AmazonAccount({ organization: req.org });
     const credsChanged = ["clientId", "clientSecret", "refreshToken"].some((k) => d[k] && d[k] !== a[k]);
-    for (const k of ["name", "sellerId", "clientId", "autoSync", "invoiceBy", "invoiceStatus", "ledger", "shippingSac"]) if (d[k] !== undefined) a[k] = d[k];
+    for (const k of ["name", "sellerId", "clientId", "appId", "autoSync", "invoiceBy", "invoiceStatus", "ledger", "shippingSac"]) if (d[k] !== undefined) a[k] = d[k];
     if (d.clientSecret) a.clientSecret = d.clientSecret;
     if (d.refreshToken) a.refreshToken = d.refreshToken;
     if (d.syncFrom !== undefined) a.syncFrom = d.syncFrom || undefined;
@@ -173,10 +174,55 @@ router.post(
   })
 );
 
+// "Connect with Amazon": the two addresses to paste in the app (Solution Provider Portal → Edit App), and the start.
+router.get(
+  "/oauth/uris",
+  ah(async (req, res) => {
+    const O = require("../utils/amazon/oauth");
+    res.send({ loginUri: O.loginUri(), redirectUri: O.redirectUri() });
+  })
+);
+router.post(
+  "/oauth/start",
+  ah(async (req, res) => {
+    const d = validate(
+      Joi.object({
+        draft: Joi.boolean().default(true),
+        // saved on the way, so the button works straight after typing them
+        appId: Joi.string().trim().max(120).allow("").pattern(/^(amzn1\.(sp\.solution|sellerapps\.app)\.[A-Za-z0-9-]+)?$/).messages({ "string.pattern.base": "The app ID starts with amzn1.sp.solution… (Solution Provider Portal → your app)" }),
+        clientId: Joi.string().trim().max(200).allow(""),
+        clientSecret: Joi.string().trim().max(300).allow(""),
+      }),
+      req.body || {}
+    );
+    let a = await AmazonAccount.findOne({ organization: req.org });
+    if (!a) a = new AmazonAccount({ organization: req.org });
+    if (d.appId) a.appId = d.appId;
+    if (d.clientId && d.clientId !== a.clientId) {
+      a.clientId = d.clientId;
+      a.accessToken = "";
+    }
+    if (d.clientSecret) a.clientSecret = d.clientSecret;
+    const O = require("../utils/amazon/oauth");
+    let out;
+    try {
+      out = O.start(a, { by: req.user?.name || "", draft: d.draft });
+    } catch (e) {
+      throw new HttpError(e.status || 400, e.message);
+    }
+    await a.save();
+    // the login step may not pass our state back: a short-lived cookie carries it (only to /api/public/amazon)
+    res.setHeader("Set-Cookie", `ox_amz_state=${out.state}; Path=/api/public/amazon; Max-Age=${O.STATE_MS / 1000}; HttpOnly; Secure; SameSite=Lax`);
+    await audit.log(req, "amazon_oauth_start", { target: a.name });
+    res.send({ url: out.url });
+  })
+);
+
 router.moduleOf = function (req) {
   const p = req.path;
   if (p === "/account") return req.method === "GET" ? ["store_settings", "store_orders", "store_shipping"] : "store_settings";
   if (p === "/sync") return "store_orders";
+  if (p.startsWith("/oauth/")) return "store_settings";
   return "store_shipping";
 };
 module.exports = router;

@@ -112,6 +112,8 @@ app.use("/api", require("./utils/audit").trail);
 // Customer-app API (own API keys, own error format, OpenAPI at /api/integration/v1/openapi.json).
 app.use("/api/integration/v1", require("./routes/integrationApi"));
 app.use("/api/auth", require("./routes/auth"));
+// Public: Amazon sends the browser here during "Connect with Amazon" (state checked, code swapped on the server).
+app.use("/api/public/amazon", limits.publicForm, require("./routes/publicAmazon"));
 // Public: Google OAuth redirect, email unsubscribe pages, signed media links for Meta.
 app.use("/api/integrations", require("./routes/integrations").publicRouter);
 // Google sends the browser back here after connecting Google Drive for backups (signed state, no session).

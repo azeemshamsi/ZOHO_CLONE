@@ -51,9 +51,20 @@ export default function AmazonSettings() {
   const [ledgers, setLedgers] = useState([]);
   const [busy, setBusy] = useState(false);
   const poll = useRef();
+  const [uris, setUris] = useState(null);
+  const connectAmazon = async () => {
+    setBusy(true);
+    try {
+      const { data } = await api.post("/amazon-orders/oauth/start", { appId: f.appId, clientId: f.clientId, clientSecret: f.clientSecret });
+      window.location.href = data.url; // Seller Central: log in with the selling account and confirm
+    } catch (err) {
+      toast(errMsg(err), "error");
+      setBusy(false);
+    }
+  };
   const fill = (x) => {
     setA(x);
-    setF({ name: x?.name || "Amazon.in", sellerId: x?.sellerId || "", clientId: x?.clientId || "", clientSecret: "", refreshToken: "", syncFrom: day(x?.syncFrom) || day(Date.now() - 7 * 86400000), autoSync: x?.autoSync !== false, invoiceBy: x?.invoiceBy || "ordexago", invoiceStatus: x?.invoiceStatus || "sent", ledger: x?.ledger || "", shippingSac: x?.shippingSac || "996812" });
+    setF({ name: x?.name || "Amazon.in", sellerId: x?.sellerId || "", clientId: x?.clientId || "", appId: x?.appId || "", clientSecret: "", refreshToken: "", syncFrom: day(x?.syncFrom) || day(Date.now() - 7 * 86400000), autoSync: x?.autoSync !== false, invoiceBy: x?.invoiceBy || "ordexago", invoiceStatus: x?.invoiceStatus || "sent", ledger: x?.ledger || "", shippingSac: x?.shippingSac || "996812" });
   };
   const load = () => api.get("/amazon-orders/account").then((r) => (fill(r.data), r.data));
   useEffect(() => {
@@ -62,6 +73,15 @@ export default function AmazonSettings() {
       .get("/accounts")
       .then((r) => setLedgers(r.data.filter((x) => x.ledgerKind === "sales" || (x.group === "Income" && x.active !== false))))
       .catch(() => {});
+    api
+      .get("/amazon-orders/oauth/uris")
+      .then((r) => setUris(r.data))
+      .catch(() => {});
+    // back from "Connect with Amazon"
+    const q = new URLSearchParams(window.location.search);
+    if (q.get("amazon") === "connected") toast("Amazon connected — orders are coming in");
+    if (q.get("amazon") === "error") toast(`Connect with Amazon: ${q.get("why") || "didn't finish"}`, "error");
+    if (q.get("amazon")) window.history.replaceState(null, "", window.location.pathname);
     return () => clearTimeout(poll.current);
   }, []);
   const watch = () => {
@@ -144,6 +164,39 @@ export default function AmazonSettings() {
             <Field label="LWA client secret" required={!a?.hasSecret} hint={a?.hasSecret ? "Saved. Leave blank to keep it." : ""}>
               <input type="password" value={f.clientSecret} onChange={set("clientSecret")} autoComplete="new-password" />
             </Field>
+          </div>
+          <div className="card" style={{ background: "var(--bg-soft, #f6f7f9)" }}>
+            <strong>Connect with Amazon</strong>
+            <p className="small muted" style={{ margin: "4px 0 8px" }}>
+              For an app registered in the Solution Provider Portal: your selling account authorises it on Amazon's page and OrdexaGo keeps the refresh token — nothing to copy. Once, paste these two addresses in the Solution Provider Portal → your app → Edit App (OAuth Login URI and OAuth Redirect URI).
+            </p>
+            {uris && (
+              <div className="small" style={{ display: "grid", gap: 4, marginBottom: 8 }}>
+                {[
+                  ["OAuth Login URI", uris.loginUri],
+                  ["OAuth Redirect URI", uris.redirectUri],
+                ].map(([l, v]) => (
+                  <div key={l} style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                    <span style={{ minWidth: 140 }}>{l}</span>
+                    <code style={{ wordBreak: "break-all" }}>{v}</code>
+                    <button type="button" className="link-btn small" onClick={() => navigator.clipboard?.writeText(v).then(() => toast("Copied"))}>
+                      Copy
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+            <div className="row-2">
+              <Field label="App ID" hint="Solution Provider Portal → app list (amzn1.sp.solution…)">
+                <input value={f.appId} onChange={set("appId")} autoComplete="off" placeholder="amzn1.sp.solution…" />
+              </Field>
+              <div style={{ alignSelf: "end", paddingBottom: 6 }}>
+                <button type="button" className="btn btn-primary" disabled={busy || !f.appId || !f.clientId || (!a?.hasSecret && !f.clientSecret)} onClick={connectAmazon}>
+                  Connect with Amazon
+                </button>
+              </div>
+            </div>
+            {a?.oauth?.connectedAt && <p className="small muted">Connected through Amazon on {new Date(a.oauth.connectedAt).toLocaleString("en-IN")}{a.oauth.by ? ` by ${a.oauth.by}` : ""}.</p>}
           </div>
           <div className="row-2">
             <Field label="Refresh token" required={!a?.hasRefreshToken} hint={a?.hasRefreshToken ? "Saved. Leave blank to keep it." : "From Authorize app (starts with Atzr|)"}>
