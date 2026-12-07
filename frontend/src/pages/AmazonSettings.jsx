@@ -56,7 +56,8 @@ export default function AmazonSettings() {
   const runCheck = async () => {
     setCheck({ running: true });
     try {
-      const { data } = await api.post("/amazon-orders/check");
+      const orderId = (window.prompt("Optional: an Amazon order number from Seller Central to look up (e.g. 403-1234567-1234567). Leave blank to skip.") || "").trim();
+      const { data } = await api.post("/amazon-orders/check", { orderId });
       setCheck(data);
     } catch (err) {
       setCheck(null);
