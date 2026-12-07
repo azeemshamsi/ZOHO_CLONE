@@ -19,6 +19,8 @@ const amazonAccountSchema = new mongoose.Schema(
     connected: { type: Boolean, default: false },
     // Buyer name, phone and address need Amazon's restricted "Direct-to-Consumer Shipping" role.
     pii: { ok: { type: Boolean, default: false }, note: { type: String, default: "" }, checkedAt: Date },
+    // Which Orders API Amazon lets this app use: "2026-01-01", or "v0" when it refuses the newer one (retried daily).
+    ordersApi: { version: { type: String, default: "" }, checkedAt: Date, note: { type: String, default: "" } },
     // Sync
     syncFrom: { type: Date },
     autoSync: { type: Boolean, default: true },

@@ -33,12 +33,12 @@ router.get("/callback", async (req, res) => {
     acc.oauth = { connectedAt: new Date(), by: acc.oauth?.by || "", sellingPartnerId: String(sellerId || "").slice(0, 40) };
     if (!acc.sellerId && sellerId) acc.sellerId = String(sellerId).slice(0, 40);
     // check it: a token, then a one-order search
-    const { tokenFor, call } = require("../utils/amazon/client");
+    const { tokenFor } = require("../utils/amazon/client");
     const AO = require("../utils/amazon/orders");
     let checked = "";
     try {
       await tokenFor(acc);
-      await call(acc, "GET", AO.SEARCH, { query: { marketplaceIds: acc.marketplaceId, createdAfter: new Date(Date.now() - 86400000).toISOString(), maxResultsPerPage: 1 } });
+      await AO.probe(acc);
       const first = !acc.connected;
       acc.connected = true;
       if (!acc.syncFrom) acc.syncFrom = new Date(Date.now() - 7 * 86400000);
