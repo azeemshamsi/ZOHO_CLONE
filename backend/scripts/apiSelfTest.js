@@ -524,6 +524,15 @@ async function main() {
       const np = await staff("POST", `/returns/${ro2.body._id}/pickup`, { accountId: String(ca._id), pkg, manual: { awb: "RPX123456" } });
       check("R3: refund only → no pickup", np.status === 409, `HTTP ${np.status}`);
     }
+    /* ---- Connect with Amazon (OAuth): addresses, and a callback with a wrong state is refused ---- */
+    {
+      const u = await api2("GET", "/amazon-orders/oauth/uris");
+      check("amazon oauth: login and redirect addresses", u.status === 200 && /\/api\/public\/amazon\/login$/.test(u.body.loginUri) && /\/api\/public\/amazon\/callback$/.test(u.body.redirectUri), JSON.stringify(u.body));
+      const cb = await fetch(`http://127.0.0.1:${process.env.PORT || 8090}/api/public/amazon/callback?state=${"a".repeat(48)}&spapi_oauth_code=X&selling_partner_id=A1`, { redirect: "manual" });
+      check("amazon oauth: a callback with an unknown state goes back with an error, nothing saved", cb.status === 302 && /amazon=error/.test(cb.headers.get("location") || ""), `HTTP ${cb.status} ${cb.headers.get("location")}`);
+      const lg = await fetch(`http://127.0.0.1:${process.env.PORT || 8090}/api/public/amazon/login?amazon_callback_uri=${encodeURIComponent("https://evil.example.com/x")}&amazon_state=1`, { redirect: "manual" });
+      check("amazon oauth: the login step only goes back to Amazon", lg.status === 302 && !/evil\.example/.test(lg.headers.get("location") || ""), lg.headers.get("location") || "");
+    }
   } else check("staff side (approve / reject)", false, "no test admin yet — add the TEST_ADMIN_EMAIL / TEST_ADMIN_PASSWORD secrets");
 
   /* order webhooks end to end */
