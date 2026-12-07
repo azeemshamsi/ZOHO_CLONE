@@ -21,6 +21,8 @@ const amazonAccountSchema = new mongoose.Schema(
     // Buyer name, phone and address need Amazon's restricted "Direct-to-Consumer Shipping" role.
     pii: { ok: { type: Boolean, default: false }, note: { type: String, default: "" }, checkedAt: Date },
     // Which Orders API Amazon lets this app use: "2026-01-01", or "v0" when it refuses the newer one (retried daily).
+    // Stock to Amazon (self-ship listings): { on, buffer, listings, listingsAt, pushed, running, updated, failed, errors… }
+    stockSync: { type: mongoose.Schema.Types.Mixed, default: () => ({ on: false, buffer: 0 }) },
     ordersApi: { version: { type: String, default: "" }, checkedAt: Date, note: { type: String, default: "" } },
     // Sync
     syncFrom: { type: Date },
@@ -55,6 +57,11 @@ const amazonAccountSchema = new mongoose.Schema(
         delete ret.accessToken;
         delete ret.tokenExpires;
         if (ret.oauth) delete ret.oauth.stateHash;
+        if (ret.stockSync) {
+          ret.stockSync = { ...ret.stockSync, listingsCount: Object.keys(ret.stockSync.listings || {}).length };
+          delete ret.stockSync.listings;
+          delete ret.stockSync.pushed;
+        }
         return ret;
       },
     },

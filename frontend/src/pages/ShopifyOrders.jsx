@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import api, { errMsg } from "../lib/api";
 import { money, date } from "../lib/format";
-import { stateName } from "../lib/constants";
+import { stateName, STATES } from "../lib/constants";
 import {
   PageHeader,
   Spinner,
@@ -2341,6 +2341,76 @@ function ReverseModal({ order, couriers, onClose, onDone }) {
   );
 }
 
+// Amazon self-ship order without the buyer's address (restricted role): typed in from Seller Central.
+function AmazonAddressBox({ o, onSaved }) {
+  const a = o.shippingAddress || {};
+  const has = !!a.address1;
+  const [open, setOpen] = useState(!has);
+  const [f, setF] = useState(() => ({
+    name: has ? a.name || o.customer?.name || "" : "",
+    phone: a.phone || o.customer?.phone || "",
+    address1: a.address1 || "",
+    address2: a.address2 || "",
+    city: a.city || "",
+    state: a.province || stateName(a.state) || "",
+    zip: a.zip || "",
+  }));
+  const [busy, setBusy] = useState(false);
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+  if (!open)
+    return (
+      <button type="button" className="link-btn small" onClick={() => setOpen(true)}>
+        {o.amazon?.addressManual ? "Edit address" : "Enter address by hand"}
+      </button>
+    );
+  const save = async (e) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await api.put(`/amazon-orders/orders/${o._id}/address`, f);
+      toast("Address saved");
+      setOpen(false);
+      onSaved();
+    } catch (err) {
+      toast(errMsg(err), "error");
+    }
+    setBusy(false);
+  };
+  return (
+    <form className="card form small" style={{ marginTop: 8, background: "#fff" }} onSubmit={save}>
+      <strong>Buyer's address (from Seller Central)</strong>
+      <div className="row-2" style={{ marginTop: 6 }}>
+        <input placeholder="Name" value={f.name} onChange={set("name")} required />
+        <input placeholder="Phone" value={f.phone} onChange={set("phone")} required inputMode="tel" />
+      </div>
+      <input placeholder="Address line 1" value={f.address1} onChange={set("address1")} required style={{ marginTop: 6 }} />
+      <input placeholder="Address line 2 (optional)" value={f.address2} onChange={set("address2")} style={{ marginTop: 6 }} />
+      <div className="row-2" style={{ marginTop: 6 }}>
+        <input placeholder="City" value={f.city} onChange={set("city")} required />
+        <input placeholder="PIN code" value={f.zip} onChange={set("zip")} required inputMode="numeric" maxLength={6} />
+      </div>
+      <select value={f.state} onChange={set("state")} required style={{ marginTop: 6 }}>
+        <option value="">State</option>
+        {STATES.map(([c, n]) => (
+          <option key={c} value={n}>
+            {n}
+          </option>
+        ))}
+      </select>
+      <div style={{ marginTop: 8, display: "flex", gap: 8 }}>
+        <button className="btn btn-primary" disabled={busy}>
+          {busy ? "Saving…" : "Save address"}
+        </button>
+        {has && (
+          <button type="button" className="btn" onClick={() => setOpen(false)}>
+            Cancel
+          </button>
+        )}
+      </div>
+    </form>
+  );
+}
+
 function OrderModal({ id, couriers, onClose, onChanged, onShip, readOnly: roIn, canInvoice }) {
   // Order actions (pack, book, ship, status changes) need full Store: Orders or Shipping. A user whose only "full"
   // store permission is returns or invoicing (e.g. Returns Desk + Invoicing Desk) gets the read-only view.
@@ -2896,9 +2966,13 @@ function OrderModal({ id, couriers, onClose, onChanged, onShip, readOnly: roIn, 
             )}
             {!o.shippingAddress?.address1 && (
               <div className="text-red small">
-                No address from Amazon — give the app the Direct-to-Consumer
-                Shipping role (Store → Amazon).
+                No address from Amazon yet (the app needs Amazon's
+                Direct-to-Consumer Shipping role). Copy it from the order in
+                Seller Central to book the courier.
               </div>
+            )}
+            {!isEasy && !readOnly && !o.shipment?.awb && (
+              <AmazonAddressBox o={o} onSaved={() => (load(), onChanged())} />
             )}
           </div>
         )}

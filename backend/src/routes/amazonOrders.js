@@ -100,6 +100,46 @@ router.post(
   })
 );
 
+/* ---------------- stock to Amazon ---------------- */
+// What would be sent (reads Amazon's listings now; sends nothing).
+router.post(
+  "/stock/preview",
+  ah(async (req, res) => {
+    const a = await AmazonAccount.findOne({ organization: req.org });
+    if (!a?.connected) throw new HttpError(400, "Connect Amazon first");
+    try {
+      res.send({ rows: await require("../utils/amazon/inventory").preview(a) });
+    } catch (e) {
+      throw fail(e);
+    }
+  })
+);
+router.put(
+  "/stock",
+  ah(async (req, res) => {
+    const d = validate(Joi.object({ on: Joi.boolean(), buffer: Joi.number().integer().min(0).max(1000) }), req.body);
+    const a = await AmazonAccount.findOne({ organization: req.org });
+    if (!a?.connected) throw new HttpError(400, "Connect Amazon first");
+    const was = a.stockSync?.on === true;
+    a.stockSync = { ...(a.stockSync || {}), ...d };
+    a.markModified("stockSync");
+    await a.save();
+    await audit.log(req, "amazon_stock_sync", { target: a.name, meta: d }).catch?.(() => {});
+    if (a.stockSync.on && !was) require("../utils/amazon/inventory").syncStock(a).catch((e) => console.error("Amazon stock sync failed:", e.message));
+    res.send(a.toJSON());
+  })
+);
+router.post(
+  "/stock/sync",
+  ah(async (req, res) => {
+    const a = await AmazonAccount.findOne({ organization: req.org });
+    if (!a?.stockSync?.on) throw new HttpError(400, "Turn on stock to Amazon first");
+    if (a.stockSync.running && new Date(a.stockSync.startedAt) > new Date(Date.now() - 60 * 60000)) return res.send({ running: true });
+    require("../utils/amazon/inventory").syncStock(a).catch((e) => console.error("Amazon stock sync failed:", e.message));
+    res.send({ running: true });
+  })
+);
+
 /* ---------------- order actions ---------------- */
 async function orderOf(req) {
   const o = await ShopifyOrder.findOne({ _id: req.params.id, organization: await AO.storeOrgFor(req.org), channel: "amazon" });
@@ -115,6 +155,37 @@ async function pkgOf(o, input) {
   if (!p) throw new HttpError(400, "Its products have no package type — choose a package or enter the weight and size");
   return p;
 }
+
+// Address typed in from Seller Central, while Amazon doesn't give it to the app (restricted role).
+router.put(
+  "/orders/:id/address",
+  ah(async (req, res) => {
+    const d = validate(
+      Joi.object({
+        name: Joi.string().trim().max(120).required(),
+        phone: Joi.string().trim().pattern(/^[0-9+ -]{8,16}$/).required().messages({ "string.pattern.base": "Enter a valid phone number" }),
+        address1: Joi.string().trim().max(200).required(),
+        address2: Joi.string().trim().max(200).allow(""),
+        city: Joi.string().trim().max(80).required(),
+        state: Joi.string().trim().max(60).required(),
+        zip: Joi.string().trim().pattern(/^\d{6}$/).required().messages({ "string.pattern.base": "PIN code is 6 digits" }),
+      }),
+      req.body
+    );
+    const o = await orderOf(req);
+    if (o.shipment?.awb) throw new HttpError(409, "The shipment is already booked — cancel it first to change the address");
+    const { stateCode } = require("../utils/import/common");
+    const addr = { ...(o.shippingAddress?.toObject ? o.shippingAddress.toObject() : o.shippingAddress || {}), name: d.name, phone: d.phone, address1: d.address1, address2: d.address2 || "", city: d.city, province: d.state, state: stateCode(d.state) || "", zip: d.zip, country: "India" };
+    if (!addr.state) throw new HttpError(400, "Choose the state");
+    o.shippingAddress = addr;
+    o.billingAddress = addr;
+    o.customer = { ...(o.customer?.toObject ? o.customer.toObject() : o.customer || {}), name: d.name, phone: d.phone };
+    o.amazon = { ...(o.amazon || {}), addressManual: { at: new Date(), by: req.user?.name || req.user?.email || "" } };
+    o.markModified("amazon");
+    await o.save();
+    res.send({ ok: true, shippingAddress: o.shippingAddress, customer: o.customer });
+  })
+);
 
 // Tell Amazon the courier and AWB again (when it failed at booking).
 router.post(
@@ -277,7 +348,7 @@ router.moduleOf = function (req) {
   const p = req.path;
   if (p === "/account") return req.method === "GET" ? ["store_settings", "store_orders", "store_shipping"] : "store_settings";
   if (p === "/sync") return "store_orders";
-  if (p === "/check") return "store_settings";
+  if (p === "/check" || p.startsWith("/stock")) return "store_settings";
   if (p.startsWith("/oauth/")) return "store_settings";
   return "store_shipping";
 };

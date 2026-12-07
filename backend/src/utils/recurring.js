@@ -97,6 +97,10 @@ function startScheduler() {
   const amazon = () => require("./amazon/orders").autoSyncAll().catch((e) => console.error("Amazon sync failed:", e.message));
   setTimeout(amazon, 40000).unref();
   setInterval(amazon, 15 * 60 * 1000).unref();
+  // Stock to Amazon (only accounts where it's turned on) every 15 minutes.
+  const amazonStock = () => require("./amazon/inventory").syncAllStock().catch((e) => console.error("Amazon stock sync failed:", e.message));
+  setTimeout(amazonStock, 150000).unref();
+  setInterval(amazonStock, 15 * 60 * 1000).unref();
   // Flipkart: orders every 15 minutes, stock (from Shopify) every 30 minutes.
   const flipkart = () => require("./flipkart/orders").autoSyncAll().catch((e) => console.error("Flipkart sync failed:", e.message));
   setTimeout(flipkart, 60000).unref();
