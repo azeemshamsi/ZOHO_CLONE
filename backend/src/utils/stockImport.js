@@ -437,4 +437,4 @@ async function apply(org, user, buffer, opts = {}) {
   return { ...strip(p), done: { trackingOn: turnOn.length, itemsCreated: created, zakatSet: p.zakat.changes.length, virtualSet: p.virtual.changes.length, virtualItems: virtual.size, racksCreated: made.size, rackMoves: moved, openingSet, openingValue: p.opening.value, openingCut: p.openingCuts.qty, openingCutValue: p.openingCuts.value, draftsRemoved: drafts.map((a) => a.number) } };
 }
 
-module.exports = { preview, apply, _readRows: readRows };
+module.exports = { preview, apply, findOnShopify, shopifyStoreOf, _readRows: readRows };
