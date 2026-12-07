@@ -201,10 +201,24 @@ router.post(
         if (!(r.payload || []).some((p) => p.marketplace?.id === mp || p.marketplace?.name === "Amazon.in")) throw new Error(`Amazon.in isn't among them: ${list.join(", ") || "none"}`);
         return list.join(", ");
       });
-      await step("Orders (Orders API v0)", async () => {
-        const r = await call(a, "GET", "/orders/v0/orders", { query: { MarketplaceIds: mp, CreatedAfter: since, MaxResultsPerPage: 1 } });
-        return `OK — ${(r.payload?.Orders || []).length ? "orders found" : "no orders in the last 7 days"}`;
+      await step("Account this token belongs to", async () => {
+        const r = await call(a, "GET", "/sellers/v1/account");
+        const p = r.payload || r;
+        const stores = (p.marketplaceLevelAttributes || []).map((m) => `${m.storeName || "?"} (${m.marketplace?.name || m.marketplace?.id || "?"})`);
+        return [p.businessInfo?.businessName || p.businessInfo?.legalName, stores.join(", ")].filter(Boolean).join(" — ") || "Amazon gave no name";
       });
+      await step("Orders (Orders API v0), last 30 days, all channels", async () => {
+        const r = await call(a, "GET", "/orders/v0/orders", { query: { MarketplaceIds: mp, CreatedAfter: new Date(Date.now() - 30 * 86400000).toISOString(), MaxResultsPerPage: 20 } });
+        const os = r.payload?.Orders || [];
+        if (!os.length) return "OK — Amazon returned no orders for this account";
+        return `OK — ${os.length}${r.payload?.NextToken ? "+" : ""} orders, e.g. ${os.slice(0, 5).map((o) => `${o.AmazonOrderId} (${o.FulfillmentChannel}, ${o.OrderStatus})`).join(", ")}`;
+      });
+      const oid = String(req.body?.orderId || "").trim();
+      if (/^\d{3}-\d{7}-\d{7}$/.test(oid))
+        await step(`Look up order ${oid}`, async () => {
+          const r = await call(a, "GET", `/orders/v0/orders/${oid}`);
+          return `Found — ${r.payload?.OrderStatus || ""}, ${r.payload?.FulfillmentChannel || ""}, placed ${r.payload?.PurchaseDate || ""}`;
+        });
       await step("Orders (Orders API 2026-01-01)", async () => {
         const r = await call(a, "GET", AO.SEARCH, { query: { marketplaceIds: mp, createdAfter: since, maxResultsPerPage: 1 } });
         return `OK — ${(r.orders || []).length ? "orders found" : "no orders in the last 7 days"}`;
