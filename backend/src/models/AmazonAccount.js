@@ -10,7 +10,10 @@ const amazonAccountSchema = new mongoose.Schema(
     marketplaceId: { type: String, default: "A21TJRUUN4KGTV" }, // Amazon.in
     clientId: { type: String, default: "" }, // LWA client ID (amzn1.application-oa2-client…)
     clientSecret: { type: String, default: "" },
-    refreshToken: { type: String, default: "" }, // Atzr|… from self-authorising the app
+    refreshToken: { type: String, default: "" }, // Atzr|… from self-authorising the app, or from "Connect with Amazon"
+    appId: { type: String, default: "" }, // the app's ID (amzn1.sp.solution… / amzn1.sellerapps.app…), for "Connect with Amazon"
+    // "Connect with Amazon" (OAuth): the pending one-time state (hash only, 15 minutes), then who connected and when.
+    oauth: { stateHash: String, at: Date, by: String, connectedAt: Date, sellingPartnerId: String },
     accessToken: { type: String, default: "" },
     tokenExpires: { type: Date },
     connected: { type: Boolean, default: false },
@@ -48,6 +51,7 @@ const amazonAccountSchema = new mongoose.Schema(
         delete ret.refreshToken;
         delete ret.accessToken;
         delete ret.tokenExpires;
+        if (ret.oauth) delete ret.oauth.stateHash;
         return ret;
       },
     },
