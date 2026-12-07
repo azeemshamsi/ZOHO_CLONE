@@ -44,6 +44,122 @@ function Guide() {
   );
 }
 
+// Stock to Amazon: the company's available stock to its self-ship Amazon listings (matched by SKU), every 15 min.
+function StockToAmazon({ a, onSaved }) {
+  const st = a.stockSync || {};
+  const [buffer, setBuffer] = useState(String(st.buffer ?? 0));
+  const [rows, setRows] = useState(null);
+  const [busy, setBusy] = useState("");
+  const [showSkipped, setShowSkipped] = useState(false);
+  const preview = async () => {
+    setBusy("preview");
+    try {
+      const { data } = await api.post("/amazon-orders/stock/preview");
+      setRows(data.rows);
+    } catch (err) {
+      toast(errMsg(err), "error");
+    }
+    setBusy("");
+  };
+  const save = async (on) => {
+    if (on && !st.on && !window.confirm("OrdexaGo will now change the quantity on your self-ship Amazon listings every 15 minutes, as in the preview. Go ahead?")) return;
+    setBusy("save");
+    try {
+      const { data } = await api.put("/amazon-orders/stock", { on, buffer: Math.max(0, parseInt(buffer, 10) || 0) });
+      onSaved(data);
+      toast(on ? "Stock to Amazon is on" : st.on ? "Stock to Amazon is off" : "Saved");
+    } catch (err) {
+      toast(errMsg(err), "error");
+    }
+    setBusy("");
+  };
+  const send = rows?.filter((r) => !r.skip) || [];
+  const skipped = rows?.filter((r) => r.skip) || [];
+  return (
+    <div className="card" style={{ marginTop: 18 }}>
+      <h4 className="section-title" style={{ marginTop: 0 }}>
+        Stock to Amazon
+        <span className={`pill ${st.on ? "pill-green" : ""}`}>{st.on ? "On — every 15 min" : "Off"}</span>
+      </h4>
+      <p className="small muted" style={{ marginTop: 0 }}>
+        Sends this company's available stock (on hand − reserved − the item's buffer − the buffer below) to each self-ship Amazon listing with the same SKU. FBA listings, SKUs with no OrdexaGo item and items that don't track stock are never changed. Needs the Seller ID (Merchant Token) above.
+      </p>
+      <div style={{ display: "flex", gap: 10, alignItems: "end", flexWrap: "wrap" }}>
+        <Field label="Keep back (pieces per SKU)">
+          <input type="number" min="0" value={buffer} onChange={(e) => setBuffer(e.target.value)} style={{ width: 120 }} />
+        </Field>
+        <button type="button" className="btn" disabled={!!busy} onClick={preview}>
+          {busy === "preview" ? "Reading Amazon listings…" : "Preview"}
+        </button>
+        {st.on ? (
+          <>
+            <button type="button" className="btn" disabled={!!busy} onClick={() => save(true)}>
+              Save buffer
+            </button>
+            <button type="button" className="btn" disabled={!!busy} onClick={() => save(false)}>
+              Turn off
+            </button>
+          </>
+        ) : (
+          <button type="button" className="btn btn-primary" disabled={!!busy || !rows} title={rows ? "" : "Preview first"} onClick={() => save(true)}>
+            Turn on
+          </button>
+        )}
+      </div>
+      {st.finishedAt && (
+        <div className="small" style={{ marginTop: 8 }}>
+          Last run {new Date(st.finishedAt).toLocaleString("en-IN")}: {st.updated || 0} updated{st.failed ? `, ${st.failed} failed` : ""}
+          {st.error && <div className="text-red">{st.error}</div>}
+          {(st.errors || []).map((e) => (
+            <div key={e} className="text-red">
+              {e}
+            </div>
+          ))}
+        </div>
+      )}
+      {rows && (
+        <div style={{ marginTop: 12 }}>
+          <div className="small">
+            {send.length} listings would get stock from OrdexaGo; {skipped.length} left as they are.{" "}
+            {skipped.length > 0 && (
+              <button type="button" className="link-btn small" onClick={() => setShowSkipped(!showSkipped)}>
+                {showSkipped ? "Hide" : "Show"} the ones left alone
+              </button>
+            )}
+          </div>
+          <div className="table-wrap" style={{ maxHeight: 420, overflow: "auto", marginTop: 6 }}>
+            <table className="table small">
+              <thead>
+                <tr>
+                  <th>Amazon SKU</th>
+                  <th>OrdexaGo item</th>
+                  <th className="num">Available</th>
+                  <th className="num">Will send</th>
+                  <th className="num">Amazon now</th>
+                </tr>
+              </thead>
+              <tbody>
+                {[...send, ...(showSkipped ? skipped : [])].map((r) => (
+                  <tr key={r.sku} className={r.skip ? "muted" : ""}>
+                    <td>
+                      {r.sku}
+                      {r.title && <div className="muted">{r.title.slice(0, 60)}</div>}
+                    </td>
+                    <td>{r.item || "—"}</td>
+                    <td className="num">{r.skip ? "" : r.available}</td>
+                    <td className="num">{r.skip ? <span className="muted">{r.skip}</span> : <strong className={r.send !== r.amazonQty ? "text-blue" : ""}>{r.send}</strong>}</td>
+                    <td className="num">{r.amazonQty ?? "—"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function AmazonSettings() {
   const { organization } = useAuth();
   const [a, setA] = useState(undefined);
@@ -296,6 +412,7 @@ export default function AmazonSettings() {
           )}
         </div>
       </form>
+      {a?.connected && <StockToAmazon a={a} onSaved={(d) => (fill(d), setA(d))} />}
       {a?.connected && (
         <div className="card small" style={{ marginTop: 18 }}>
           <h4 className="section-title" style={{ marginTop: 0 }}>
