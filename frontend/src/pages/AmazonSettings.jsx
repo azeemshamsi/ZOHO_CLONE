@@ -92,6 +92,20 @@ function StockToAmazon({ a, onSaved }) {
     }
     setBusy("");
   };
+  const fromShopify = async () => {
+    const skus = rows.filter((r) => r.mfn && !r.item).map((r) => r.sku);
+    if (!window.confirm(`Look up these ${skus.length} Amazon SKUs on Shopify and create the OrdexaGo items for the ones found (with no stock)?`)) return;
+    setBusy("shopify");
+    try {
+      const { data } = await api.post("/amazon-orders/stock/from-shopify", { skus });
+      setRows(data.rows);
+      setItems(data.items || items);
+      toast(`${data.created} items created from Shopify; ${data.notOnShopify} SKUs aren't on Shopify`);
+    } catch (err) {
+      toast(errMsg(err), "error");
+    }
+    setBusy("");
+  };
   const send = rows?.filter((r) => !r.skip) || [];
   const skipped = rows?.filter((r) => r.skip) || [];
   const reasons = skipped.reduce((m, r) => ((m[r.skip] = (m[r.skip] || 0) + 1), m), {});
@@ -151,7 +165,11 @@ function StockToAmazon({ a, onSaved }) {
           </div>
           {filter === "No OrdexaGo item with this SKU" && (
             <p className="small muted" style={{ margin: "6px 0 0" }}>
-              Amazon's SKU differs from every OrdexaGo item's SKU. Click <strong>Link</strong> to choose the item it is; its stock then goes to this listing, and Amazon orders for this SKU attach to that item too.
+              No OrdexaGo item has this SKU. If the product is on Shopify with the same SKU but was never ordered since OrdexaGo started, it has no item yet: <strong>Create from Shopify</strong> makes those items (with no stock). If Amazon's SKU differs, click <strong>Link to an item</strong> and choose the item it is.
+              <br />
+              <button type="button" className="btn btn-sm" style={{ marginTop: 6 }} disabled={!!busy} onClick={fromShopify}>
+                {busy === "shopify" ? "Creating from Shopify…" : `Create from Shopify (${rows.filter((r) => r.mfn && !r.item).length} SKUs)`}
+              </button>
             </p>
           )}
           <div className="table-wrap" style={{ maxHeight: 460, overflow: "auto", marginTop: 6 }}>

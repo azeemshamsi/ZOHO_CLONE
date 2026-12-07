@@ -137,6 +137,34 @@ router.post(
   })
 );
 
+// Amazon SKUs with no OrdexaGo item that are on Shopify: create the items from Shopify (no stock — stock comes
+// from purchases / the stock import). Only items; nothing is sent to Amazon.
+router.post(
+  "/stock/from-shopify",
+  ah(async (req, res) => {
+    const d = validate(Joi.object({ skus: Joi.array().items(Joi.string().trim().max(80)).min(1).max(1000).required() }), req.body);
+    const SI = require("../utils/stockImport");
+    const shop = await SI.shopifyStoreOf(req.org);
+    if (!shop) throw new HttpError(400, "Shopify isn't connected for this company");
+    const found = await SI.findOnShopify(shop, d.skus).catch((e) => {
+      throw new HttpError(400, `Couldn't read Shopify: ${e.message}`);
+    });
+    const { itemFor } = require("../utils/shopify/catalog");
+    const Item = require("../models/Item");
+    let created = 0;
+    const cache = new Map();
+    for (const line of found.values()) {
+      const { item, created: made } = await itemFor(req.org, line, shop, cache);
+      if (line.inventoryItemId && item.shopifyVariantId === line.variantId && !item.shopifyInventoryItemId) await Item.updateOne({ _id: item._id }, { shopifyInventoryItemId: line.inventoryItemId });
+      if (made) created++;
+    }
+    await audit.log(req, "amazon_items_from_shopify", { target: `${created} items`, meta: { asked: d.skus.length, found: found.size } }).catch?.(() => {});
+    const a = await AmazonAccount.findOne({ organization: req.org });
+    const r = a?.connected ? await require("../utils/amazon/inventory").preview(a, { fresh: false }) : { rows: [], items: [] };
+    res.send({ ...r, created, found: found.size, notOnShopify: d.skus.length - found.size });
+  })
+);
+
 router.put(
   "/stock",
   ah(async (req, res) => {
