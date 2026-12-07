@@ -22,7 +22,7 @@ const iso = (d) => new Date(d).toISOString();
 const money = (a) => ({ amount: String(a), currencyCode: "INR" });
 const ORDERS = [
   {
-    orderId: "408-1111111-1111111", createdTime: iso(now - 3600e3), lastUpdatedTime: iso(now - 600e3), programs: [], salesChannel: { marketplaceId: "A21TJRUUN4KGTV" },
+    orderId: "408-1111111-1111111", createdTime: iso(now - 3600e3), lastUpdatedTime: iso(now - 600e3), programs: [], salesChannel: { marketplaceId: "A21TJRUUN4KGV" },
     buyer: { buyerName: "Ravi Kumar", buyerEmail: "x@marketplace.amazon.in" },
     recipient: { deliveryAddress: { name: "Ravi Kumar", addressLine1: "12 MG Road", addressLine2: "Camp", city: "Pune", stateOrRegion: "MAHARASHTRA", postalCode: "411001", countryCode: "IN", phone: "9876543210" } },
     proceeds: { grandTotal: money(950) }, payment: { paymentExecutions: [{ paymentMethod: "CreditCard" }] },
@@ -30,7 +30,7 @@ const ORDERS = [
     orderItems: [{ orderItemId: "OI-1", quantityOrdered: 2, product: { asin: "B0X", title: "Mango wood board", sellerSku: "R4269", price: { unitPrice: money(500) } }, proceeds: { proceedsTotal: money(950), breakdowns: [{ type: "ITEM", subtotal: money(1000) }, { type: "SHIPPING", subtotal: money(50) }, { type: "DISCOUNT", subtotal: money(-100) }, { type: "TAX", subtotal: money(45.24) }] } }],
   },
   {
-    orderId: "408-2222222-2222222", createdTime: iso(now - 7200e3), lastUpdatedTime: iso(now - 500e3), programs: ["AMAZON_EASY_SHIP", "AMAZON_BUSINESS"], salesChannel: { marketplaceId: "A21TJRUUN4KGTV" },
+    orderId: "408-2222222-2222222", createdTime: iso(now - 7200e3), lastUpdatedTime: iso(now - 500e3), programs: ["AMAZON_EASY_SHIP", "AMAZON_BUSINESS"], salesChannel: { marketplaceId: "A21TJRUUN4KGV" },
     buyer: { buyerName: "Asha", buyerCompanyName: "Asha Traders" },
     recipient: { deliveryAddress: { name: "Asha", addressLine1: "5 Park St", city: "Kolkata", stateOrRegion: "West Bengal", postalCode: "700016", countryCode: "IN", phone: "9830000000" } },
     proceeds: { grandTotal: money(1180) }, payment: { paymentExecutions: [{ paymentMethod: "COD" }] },
@@ -40,7 +40,7 @@ const ORDERS = [
   },
   { orderId: "408-3333333-3333333", createdTime: iso(now - 100e3), lastUpdatedTime: iso(now - 100e3), salesChannel: {}, fulfillment: { fulfillmentStatus: "PENDING" }, orderItems: [{ orderItemId: "OI-3", quantityOrdered: 1, product: { sellerSku: "R4269" } }] },
   {
-    orderId: "408-4444444-4444444", createdTime: iso(now - 5 * 86400e3), lastUpdatedTime: iso(now - 300e3), programs: [], salesChannel: { marketplaceId: "A21TJRUUN4KGTV" },
+    orderId: "408-4444444-4444444", createdTime: iso(now - 5 * 86400e3), lastUpdatedTime: iso(now - 300e3), programs: [], salesChannel: { marketplaceId: "A21TJRUUN4KGV" },
     recipient: { deliveryAddress: { name: "Old", addressLine1: "1 St", city: "Lucknow", stateOrRegion: "Uttar Pradesh", postalCode: "226001", countryCode: "IN" } },
     proceeds: { grandTotal: money(500) }, fulfillment: { fulfillmentStatus: "SHIPPED" },
     packages: [{ packageReferenceId: "1", carrier: "Delhivery", trackingNumber: "DLV123", packageStatus: { status: "DELIVERED" } }],
@@ -128,7 +128,7 @@ require(B + "routes/invoices").createInvoice = async (ctx, body) => {
 };
 
 const acc = {
-  _id: oid(), organization: oid(), clientId: "c", clientSecret: "s", refreshToken: "r", sellerId: "A2SELLER", marketplaceId: "A21TJRUUN4KGTV", connected: true, invoiceBy: "ordexago",
+  _id: oid(), organization: oid(), clientId: "c", clientSecret: "s", refreshToken: "r", sellerId: "A2SELLER", marketplaceId: "A21TJRUUN4KGV", connected: true, invoiceBy: "ordexago",
   syncFrom: new Date(now - 10 * 86400e3), invoiceFrom: new Date(now - 30 * 86400e3), sync: {}, pii: {}, async save() {}, markModified() {},
 };
 AmazonAccount.findById = async () => acc;
@@ -194,7 +194,7 @@ test("self-ship: the courier and AWB are confirmed to Amazon, then the order is 
   const warning = await AS.afterBooked(A);
   assert.equal(warning, "");
   const cb = JSON.parse(calls.find((c) => c.p.endsWith("/shipmentConfirmation")).body);
-  assert.equal(cb.marketplaceId, "A21TJRUUN4KGTV");
+  assert.equal(cb.marketplaceId, "A21TJRUUN4KGV");
   assert.deepEqual([cb.packageDetail.carrierCode, cb.packageDetail.trackingNumber, cb.packageDetail.orderItems], ["Blue Dart", "BD12345", [{ orderItemId: "OI-1", quantity: 2 }]]);
   assert.ok(A.amazon.confirmedAt);
   const inv = invoices.find((i) => String(i._id) === String(A.invoice));

@@ -7,7 +7,8 @@ const amazonAccountSchema = new mongoose.Schema(
     organization: { type: mongoose.Schema.Types.ObjectId, ref: "Organization", required: true, unique: true },
     name: { type: String, default: "Amazon.in" },
     sellerId: { type: String, default: "" }, // Merchant Token (Seller Central → Settings → Account Info)
-    marketplaceId: { type: String, default: "A21TJRUUN4KGTV" }, // Amazon.in
+    // Amazon.in. Accounts saved before 7 Dec 2026 hold a mistyped ID ("…KGTV"), read as the real one.
+    marketplaceId: { type: String, default: "A21TJRUUN4KGV", get: (v) => (!v || v === "A21TJRUUN4KGTV" ? "A21TJRUUN4KGV" : v) },
     clientId: { type: String, default: "" }, // LWA client ID (amzn1.application-oa2-client…)
     clientSecret: { type: String, default: "" },
     refreshToken: { type: String, default: "" }, // Atzr|… from self-authorising the app, or from "Connect with Amazon"

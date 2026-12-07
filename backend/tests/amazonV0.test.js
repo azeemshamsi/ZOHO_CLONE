@@ -11,12 +11,12 @@ let rdtAllowed = true;
 const V0_ORDERS = [
   {
     AmazonOrderId: "171-1111111-1111111", PurchaseDate: "2026-12-06T10:00:00Z", LastUpdateDate: "2026-12-06T11:00:00Z", OrderStatus: "Unshipped", FulfillmentChannel: "MFN",
-    MarketplaceId: "A21TJRUUN4KGTV", OrderTotal: { CurrencyCode: "INR", Amount: "1180.00" }, PaymentMethod: "COD", IsPrime: false, IsBusinessOrder: true,
+    MarketplaceId: "A21TJRUUN4KGV", OrderTotal: { CurrencyCode: "INR", Amount: "1180.00" }, PaymentMethod: "COD", IsPrime: false, IsBusinessOrder: true,
     EasyShipShipmentStatus: "PendingSchedule", ShipmentServiceLevelCategory: "Standard", LatestShipDate: "2026-12-08T18:29:59Z",
     BuyerInfo: { BuyerName: "Asha", BuyerEmail: "a@marketplace.amazon.in", BuyerTaxInfo: { CompanyLegalName: "Asha Traders", TaxClassifications: [{ Name: "GSTIN", Value: "19AAACA1234A1Z5" }] } },
     ShippingAddress: { Name: "Asha", AddressLine1: "5 Park St", City: "Kolkata", StateOrRegion: "West Bengal", PostalCode: "700016", CountryCode: "IN", Phone: "9830000000" },
   },
-  { AmazonOrderId: "171-2222222-2222222", PurchaseDate: "2026-12-06T12:00:00Z", OrderStatus: "Pending", FulfillmentChannel: "MFN", MarketplaceId: "A21TJRUUN4KGTV" },
+  { AmazonOrderId: "171-2222222-2222222", PurchaseDate: "2026-12-06T12:00:00Z", OrderStatus: "Pending", FulfillmentChannel: "MFN", MarketplaceId: "A21TJRUUN4KGV" },
 ];
 const ITEMS = {
   "171-1111111-1111111": [{ OrderItemId: "OI-1", ASIN: "B0X", SellerSKU: "AFR7342", Title: "Iron table", QuantityOrdered: 2, ItemPrice: { CurrencyCode: "INR", Amount: "1100.00" }, ShippingPrice: { CurrencyCode: "INR", Amount: "100.00" }, PromotionDiscount: { CurrencyCode: "INR", Amount: "20.00" } }],
@@ -46,7 +46,7 @@ const srv = http.createServer((req, res) => {
   });
 });
 
-const acct = () => ({ _id: new Types.ObjectId(), organization: new Types.ObjectId(), clientId: "c", clientSecret: "s", refreshToken: "r", marketplaceId: "A21TJRUUN4KGTV", pii: {}, ordersApi: {}, async save() {}, markModified() {} });
+const acct = () => ({ _id: new Types.ObjectId(), organization: new Types.ObjectId(), clientId: "c", clientSecret: "s", refreshToken: "r", marketplaceId: "A21TJRUUN4KGV", pii: {}, ordersApi: {}, async save() {}, markModified() {} });
 
 test.before(async () => {
   await new Promise((r) => srv.listen(0, r));
@@ -62,14 +62,14 @@ test("connection check falls back to Orders API v0 when 2026-01-01 is refused", 
   await AO.probe(a);
   assert.equal(a.ordersApi.version, "v0");
   const v0 = calls.filter((c) => c.p === "/orders/v0/orders").pop();
-  assert.equal(v0.q.MarketplaceIds, "A21TJRUUN4KGTV");
+  assert.equal(v0.q.MarketplaceIds, "A21TJRUUN4KGV");
   assert.ok(!calls.some((c) => /orderItems/.test(c.p)), "the check doesn't read items");
 });
 
 test("search: v0 orders and items in the 2026-01-01 shape, buyer details with an RDT, pages followed", async () => {
   calls.length = 0;
   const a = acct();
-  const q = { marketplaceIds: ["A21TJRUUN4KGTV"], fulfilledBy: ["MERCHANT"], includedData: ["BUYER"], createdAfter: "2026-12-01T00:00:00Z", maxResultsPerPage: 100 };
+  const q = { marketplaceIds: ["A21TJRUUN4KGV"], fulfilledBy: ["MERCHANT"], includedData: ["BUYER"], createdAfter: "2026-12-01T00:00:00Z", maxResultsPerPage: 100 };
   const r = await AO.search(a, q);
   assert.equal(a.ordersApi.version, "v0");
   assert.equal(r.pagination.nextToken, "N2");
@@ -104,7 +104,7 @@ test("v0 without the restricted role: the search still runs without buyer detail
   calls.length = 0;
   const a = acct();
   a.ordersApi = { version: "v0", checkedAt: new Date() };
-  const r = await AO.search(a, { marketplaceIds: ["A21TJRUUN4KGTV"], fulfilledBy: ["MERCHANT"], createdAfter: "2026-12-01T00:00:00Z" });
+  const r = await AO.search(a, { marketplaceIds: ["A21TJRUUN4KGV"], fulfilledBy: ["MERCHANT"], createdAfter: "2026-12-01T00:00:00Z" });
   assert.equal(r.orders.length, 1);
   assert.equal(a.pii.ok, false);
   assert.ok(!calls.some((c) => c.p === "/orders/2026-01-01/orders"), "stays on v0 within a day");

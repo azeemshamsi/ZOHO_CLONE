@@ -120,4 +120,4 @@ async function upload(url, content, contentType) {
   if (r.status >= 300) throw new Error(`Couldn't upload to Amazon (HTTP ${r.status})`);
 }
 
-module.exports = { tokenFor, call, rdtFor, download, upload, MARKETPLACE_IN: "A21TJRUUN4KGTV" };
+module.exports = { tokenFor, call, rdtFor, download, upload, MARKETPLACE_IN: "A21TJRUUN4KGV" };
