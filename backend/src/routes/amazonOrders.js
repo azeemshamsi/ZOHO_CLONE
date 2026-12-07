@@ -174,6 +174,47 @@ router.post(
   })
 );
 
+// Read-only check of what the saved keys can reach: the token, the account's marketplaces, then an orders
+// search in both Orders API versions. Shows which step Amazon refuses, so a 403 can be traced to its cause.
+router.post(
+  "/check",
+  ah(async (req, res) => {
+    const a = await AmazonAccount.findOne({ organization: req.org });
+    if (!a?.clientId || !a.clientSecret || !a.refreshToken) throw new HttpError(400, "Save the client ID, client secret and refresh token first");
+    const steps = [];
+    const step = async (name, fn) => {
+      try {
+        steps.push({ name, ok: true, detail: (await fn()) || "" });
+      } catch (e) {
+        steps.push({ name, ok: false, detail: e.message });
+      }
+      return steps[steps.length - 1].ok;
+    };
+    const mp = a.marketplaceId || "A21TJRUUN4KGTV";
+    const since = new Date(Date.now() - 7 * 86400000).toISOString();
+    a.accessToken = "";
+    a.tokenExpires = undefined;
+    if (await step("Login with Amazon (client ID, secret, refresh token)", async () => (await tokenFor(a), "Token issued"))) {
+      await step("Selling accounts this token can reach", async () => {
+        const r = await call(a, "GET", "/sellers/v1/marketplaceParticipations");
+        const list = (r.payload || []).map((p) => `${p.marketplace?.name || p.marketplace?.id}${p.marketplace?.id === mp ? " ✓" : ""}`);
+        if (!(r.payload || []).some((p) => p.marketplace?.id === mp)) throw new Error(`Amazon.in isn't among them: ${list.join(", ") || "none"}`);
+        return list.join(", ");
+      });
+      await step("Orders (Orders API v0)", async () => {
+        const r = await call(a, "GET", "/orders/v0/orders", { query: { MarketplaceIds: mp, CreatedAfter: since, MaxResultsPerPage: 1 } });
+        return `OK — ${(r.payload?.Orders || []).length ? "orders found" : "no orders in the last 7 days"}`;
+      });
+      await step("Orders (Orders API 2026-01-01)", async () => {
+        const r = await call(a, "GET", AO.SEARCH, { query: { marketplaceIds: mp, createdAfter: since, maxResultsPerPage: 1 } });
+        return `OK — ${(r.orders || []).length ? "orders found" : "no orders in the last 7 days"}`;
+      });
+    }
+    await a.save().catch(() => {});
+    res.send({ steps, at: new Date() });
+  })
+);
+
 // "Connect with Amazon": the two addresses to paste in the app (Solution Provider Portal → Edit App), and the start.
 router.get(
   "/oauth/uris",
@@ -222,6 +263,7 @@ router.moduleOf = function (req) {
   const p = req.path;
   if (p === "/account") return req.method === "GET" ? ["store_settings", "store_orders", "store_shipping"] : "store_settings";
   if (p === "/sync") return "store_orders";
+  if (p === "/check") return "store_settings";
   if (p.startsWith("/oauth/")) return "store_settings";
   return "store_shipping";
 };
