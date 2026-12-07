@@ -143,7 +143,7 @@ async function linkItems(doc, orgId, cache) {
   if (String(doc.organization) !== String(orgId) || doc.lines.every((l) => l.item || !l.sku)) return;
   if (!cache.match) {
     const Item = require("../../models/Item");
-    cache.match = require("../import/amazonImport").skuMatcher(await Item.find({ organization: orgId, active: { $ne: false } }, { sku: 1, name: 1 }).lean());
+    cache.match = require("../import/amazonImport").skuMatcher(await Item.find({ organization: orgId, active: { $ne: false } }, { sku: 1, amazonSkus: 1, name: 1 }).lean());
   }
   for (const l of doc.lines) if (!l.item && l.sku) l.item = cache.match(l.sku)?._id;
   doc.markModified("lines");

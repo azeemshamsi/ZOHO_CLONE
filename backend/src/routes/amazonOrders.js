@@ -108,12 +108,35 @@ router.post(
     const a = await AmazonAccount.findOne({ organization: req.org });
     if (!a?.connected) throw new HttpError(400, "Connect Amazon first");
     try {
-      res.send({ rows: await require("../utils/amazon/inventory").preview(a) });
+      res.send(await require("../utils/amazon/inventory").preview(a));
     } catch (e) {
       throw fail(e);
     }
   })
 );
+// Link an Amazon SKU to an OrdexaGo item (or unlink it: itemId blank). One item per Amazon SKU.
+router.post(
+  "/stock/link",
+  ah(async (req, res) => {
+    const d = validate(Joi.object({ amazonSku: Joi.string().trim().max(80).required(), itemId: Joi.string().hex().length(24).allow("") }), req.body);
+    const Item = require("../models/Item");
+    // matched in JS: the database here doesn't run regular expressions
+    const holders = (await Item.find({ organization: req.org, amazonSkus: { $exists: true, $ne: [] } }, { amazonSkus: 1 }).lean()).filter((i) => (i.amazonSkus || []).some((x) => x.toLowerCase() === d.amazonSku.toLowerCase()));
+    for (const h of holders) await Item.updateOne({ _id: h._id, organization: req.org }, { $set: { amazonSkus: h.amazonSkus.filter((x) => x.toLowerCase() !== d.amazonSku.toLowerCase()) } });
+    let item = null;
+    if (d.itemId) {
+      item = await Item.findOne({ _id: d.itemId, organization: req.org });
+      if (!item) throw new HttpError(404, "Item not found");
+      item.amazonSkus = [...new Set([...(item.amazonSkus || []).filter((x) => x.toLowerCase() !== d.amazonSku.toLowerCase()), d.amazonSku])];
+      await item.save();
+    }
+    await audit.log(req, "amazon_sku_link", { target: d.amazonSku, meta: { item: item ? item.name : "(unlinked)" } }).catch?.(() => {});
+    const a = await AmazonAccount.findOne({ organization: req.org });
+    // the same Amazon list (read in the last day), matched again
+    res.send(a?.connected ? await require("../utils/amazon/inventory").preview(a, { fresh: false }) : { rows: [], items: [] });
+  })
+);
+
 router.put(
   "/stock",
   ah(async (req, res) => {

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import api, { errMsg } from "../lib/api";
 import { PageHeader, Spinner, Field, toast } from "../components/ui";
+import SearchSelect from "../components/SearchSelect";
 import { useAuth } from "../lib/auth";
 
 // Store → Amazon: connect the Amazon seller account (Selling Partner API) so self-ship and Easy Ship orders
@@ -49,13 +50,17 @@ function StockToAmazon({ a, onSaved }) {
   const st = a.stockSync || {};
   const [buffer, setBuffer] = useState(String(st.buffer ?? 0));
   const [rows, setRows] = useState(null);
+  const [items, setItems] = useState([]);
+  const [filter, setFilter] = useState("send");
+  const [linking, setLinking] = useState(null); // Amazon SKU being linked
+  const [pick, setPick] = useState("");
   const [busy, setBusy] = useState("");
-  const [showSkipped, setShowSkipped] = useState(false);
   const preview = async () => {
     setBusy("preview");
     try {
       const { data } = await api.post("/amazon-orders/stock/preview");
       setRows(data.rows);
+      setItems(data.items || []);
     } catch (err) {
       toast(errMsg(err), "error");
     }
@@ -73,8 +78,25 @@ function StockToAmazon({ a, onSaved }) {
     }
     setBusy("");
   };
+  const link = async (amazonSku, itemId) => {
+    setBusy("link");
+    try {
+      const { data } = await api.post("/amazon-orders/stock/link", { amazonSku, itemId });
+      setRows(data.rows);
+      setItems(data.items || items);
+      setLinking(null);
+      setPick("");
+      toast(itemId ? `${amazonSku} linked` : `${amazonSku} unlinked`);
+    } catch (err) {
+      toast(errMsg(err), "error");
+    }
+    setBusy("");
+  };
   const send = rows?.filter((r) => !r.skip) || [];
   const skipped = rows?.filter((r) => r.skip) || [];
+  const reasons = skipped.reduce((m, r) => ((m[r.skip] = (m[r.skip] || 0) + 1), m), {});
+  const shown = !rows ? [] : filter === "send" ? send : filter === "all" ? rows : rows.filter((r) => r.skip === filter);
+  const itemOptions = items.map((i) => ({ value: i._id, label: i.name, sub: `${i.sku || "no SKU"} · available ${i.available}`, search: i.sku }));
   return (
     <div className="card" style={{ marginTop: 18 }}>
       <h4 className="section-title" style={{ marginTop: 0 }}>
@@ -119,15 +141,20 @@ function StockToAmazon({ a, onSaved }) {
       )}
       {rows && (
         <div style={{ marginTop: 12 }}>
-          <div className="small">
-            {send.length} listings would get stock from OrdexaGo; {skipped.length} left as they are.{" "}
-            {skipped.length > 0 && (
-              <button type="button" className="link-btn small" onClick={() => setShowSkipped(!showSkipped)}>
-                {showSkipped ? "Hide" : "Show"} the ones left alone
+          <div className="small" style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+            Show:
+            {[["send", `Will get stock (${send.length})`], ...Object.entries(reasons).map(([k, n]) => [k, `${k} (${n})`]), ["all", `All (${rows.length})`]].map(([k, l]) => (
+              <button key={k} type="button" className={`btn btn-sm ${filter === k ? "btn-primary" : ""}`} onClick={() => setFilter(k)}>
+                {l}
               </button>
-            )}
+            ))}
           </div>
-          <div className="table-wrap" style={{ maxHeight: 420, overflow: "auto", marginTop: 6 }}>
+          {filter === "No OrdexaGo item with this SKU" && (
+            <p className="small muted" style={{ margin: "6px 0 0" }}>
+              Amazon's SKU differs from every OrdexaGo item's SKU. Click <strong>Link</strong> to choose the item it is; its stock then goes to this listing, and Amazon orders for this SKU attach to that item too.
+            </p>
+          )}
+          <div className="table-wrap" style={{ maxHeight: 460, overflow: "auto", marginTop: 6 }}>
             <table className="table small">
               <thead>
                 <tr>
@@ -139,13 +166,49 @@ function StockToAmazon({ a, onSaved }) {
                 </tr>
               </thead>
               <tbody>
-                {[...send, ...(showSkipped ? skipped : [])].map((r) => (
-                  <tr key={r.sku} className={r.skip ? "muted" : ""}>
+                {shown.slice(0, 500).map((r) => (
+                  <tr key={r.sku} className={r.skip && r.skip !== "No OrdexaGo item with this SKU" ? "muted" : ""}>
                     <td>
                       {r.sku}
                       {r.title && <div className="muted">{r.title.slice(0, 60)}</div>}
                     </td>
-                    <td>{r.item || "—"}</td>
+                    <td style={{ minWidth: 260 }}>
+                      {linking === r.sku ? (
+                        <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                          <div style={{ flex: 1 }}>
+                            <SearchSelect value={pick} options={itemOptions} onChange={setPick} placeholder="Type the item's name or SKU…" autoFocus />
+                          </div>
+                          <button type="button" className="btn btn-sm btn-primary" disabled={!pick || busy === "link"} onClick={() => link(r.sku, pick)}>
+                            Link
+                          </button>
+                          <button type="button" className="btn btn-sm" onClick={() => (setLinking(null), setPick(""))}>
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          {r.item || "—"}
+                          {r.itemSku && r.itemSku !== r.sku && <div className="muted">OrdexaGo SKU {r.itemSku}</div>}
+                          {r.linked ? (
+                            <div>
+                              <span className="pill">Linked</span>{" "}
+                              <button type="button" className="link-btn small" disabled={!!busy} onClick={() => link(r.sku, "")}>
+                                Unlink
+                              </button>
+                            </div>
+                          ) : (
+                            r.mfn &&
+                            !r.item && (
+                              <div>
+                                <button type="button" className="link-btn small" disabled={!!busy} onClick={() => (setLinking(r.sku), setPick(""))}>
+                                  Link to an item
+                                </button>
+                              </div>
+                            )
+                          )}
+                        </>
+                      )}
+                    </td>
                     <td className="num">{r.skip ? "" : r.available}</td>
                     <td className="num">{r.skip ? <span className="muted">{r.skip}</span> : <strong className={r.send !== r.amazonQty ? "text-blue" : ""}>{r.send}</strong>}</td>
                     <td className="num">{r.amazonQty ?? "—"}</td>
@@ -153,6 +216,7 @@ function StockToAmazon({ a, onSaved }) {
                 ))}
               </tbody>
             </table>
+            {shown.length > 500 && <div className="small muted">First 500 of {shown.length} shown.</div>}
           </div>
         </div>
       )}

@@ -97,6 +97,7 @@ async function stockView(org, { itemIds } = {}) {
       _id: it._id,
       name: it.name,
       sku: it.sku,
+      amazonSkus: it.amazonSkus || [],
       hsnSac: it.hsnSac,
       taxRate: it.taxRate,
       category: it.category || "",
