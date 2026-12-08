@@ -78,6 +78,11 @@ async function invoiceAmazonOrder(order, acc, { user } = {}) {
   const sa = order.shippingAddress || {};
   const pos = sa.state || (order.amazon?.gstin ? order.amazon.gstin.slice(0, 2) : "") || org.state;
   const customer = await customerOf(orgId, order);
+  // each line in its sales ledger by GST rate, registered or not, within the state or not (as Store invoices);
+  // lines with no such ledger use the Amazon sales ledger below
+  const SL = require("../storeLedgers");
+  const { map: ledgers } = await SL.ledgerMap(orgId);
+  const noLedger = ledgers.size ? SL.applyLedgers(ledgers, lineItems, { registered: !!String(customer.gstin || "").trim(), inter: !!pos && !!org.state && pos !== org.state }) : [];
   const t = computeTotals({ lineItems, orgState: org.state, placeOfSupply: pos });
   const adjustment = r2((order.total || t.total) - t.total);
   const iso = isoIst(new Date());
@@ -109,7 +114,7 @@ async function invoiceAmazonOrder(order, acc, { user } = {}) {
   order.invoiceError = "";
   order.markModified("lines");
   await order.save();
-  return { invoiceNumber: inv.invoiceNumber, invoiceId: inv._id, total: inv.total, adjustment, itemsCreated: created };
+  return { invoiceNumber: inv.invoiceNumber, invoiceId: inv._id, total: inv.total, adjustment, itemsCreated: created, ...(noLedger.length ? { ledgerWarning: `No sales ledger for ${noLedger.join(", ")} — posted to ${acc.ledger || "Amazon Sales"}` } : {}) };
 }
 
 module.exports = { invoiceAmazonOrder };
