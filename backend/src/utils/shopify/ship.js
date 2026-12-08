@@ -751,6 +751,8 @@ async function bookOrder(
     throw new Error(
       "Flipkart's courier picks this one up: use Pack & label, then Ready to Dispatch",
     );
+  if (order.amazon?.flex?.shipmentId)
+    throw new Error("Seller Flex order: Amazon's courier takes it — use Pack & Amazon label");
   if (
     !rest &&
     order.shipment?.awb &&
@@ -1284,6 +1286,8 @@ async function cancelShipment(order, { force = false, courierDone = "" } = {}) {
     throw new Error(
       "Easy Ship pickups are cancelled or rescheduled in Seller Central",
     );
+  if (sh.carrier === "amazon_flex")
+    throw new Error("Seller Flex labels are cancelled in Seller Flex (sellerflex.amazon.in)");
   if (["shipped", "delivered", "rto"].includes(order.status))
     throw new Error("The shipment has already left; raise it with the courier");
   const acc = sh.account ? await CourierAccount.findById(sh.account) : null;

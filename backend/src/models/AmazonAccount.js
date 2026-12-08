@@ -23,6 +23,8 @@ const amazonAccountSchema = new mongoose.Schema(
     // Which Orders API Amazon lets this app use: "2026-01-01", or "v0" when it refuses the newer one (retried daily).
     // Stock to Amazon (self-ship listings): { on, buffer, listings, listingsAt, pushed, running, updated, failed, errors… }
     stockSync: { type: mongoose.Schema.Types.Mixed, default: () => ({ on: false, buffer: 0 }) },
+    // Seller Flex (utils/amazon/flex): { on, locationId, orders, stock, buffer, ordersAt, ordersRun, stockRun, pushed, unknown }
+    flex: { type: mongoose.Schema.Types.Mixed, default: () => ({ on: false }) },
     ordersApi: { version: { type: String, default: "" }, checkedAt: Date, note: { type: String, default: "" } },
     // Sync
     syncFrom: { type: Date },
@@ -61,6 +63,11 @@ const amazonAccountSchema = new mongoose.Schema(
           ret.stockSync = { ...ret.stockSync, listingsCount: Object.keys(ret.stockSync.listings || {}).length };
           delete ret.stockSync.listings;
           delete ret.stockSync.pushed;
+        }
+        if (ret.flex) {
+          ret.flex = { ...ret.flex, pushedCount: Object.keys(ret.flex.pushed || {}).length, unknownCount: (ret.flex.unknown || []).length };
+          delete ret.flex.pushed;
+          delete ret.flex.unknown;
         }
         return ret;
       },

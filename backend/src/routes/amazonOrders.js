@@ -255,6 +255,75 @@ router.post(
   })
 );
 
+/* ---------------- Seller Flex ---------------- */
+const FX = () => require("../utils/amazon/flex");
+router.put(
+  "/flex",
+  ah(async (req, res) => {
+    const d = validate(Joi.object({ on: Joi.boolean(), locationId: Joi.string().trim().allow("").max(80), orders: Joi.boolean(), stock: Joi.boolean(), buffer: Joi.number().integer().min(0).max(1000) }), req.body);
+    const a = await AmazonAccount.findOne({ organization: req.org });
+    if (!a?.connected) throw new HttpError(400, "Connect Amazon first");
+    if (d.on && !(d.locationId ?? a.flex?.locationId)) throw new HttpError(400, "Enter the Seller Flex location (warehouse) ID");
+    const was = { ...(a.flex || {}) };
+    a.flex = { ...(a.flex || {}), ...d };
+    if (d.locationId !== undefined && d.locationId !== was.locationId) a.flex = { ...a.flex, pushed: {}, unknown: [], ordersAt: null };
+    a.markModified("flex");
+    await a.save();
+    await audit.log(req, "amazon_flex_settings", { target: a.name, meta: d }).catch?.(() => {});
+    res.send(a.toJSON());
+  })
+);
+// Run now (orders, then stock).
+router.post(
+  "/flex/sync",
+  ah(async (req, res) => {
+    const a = await AmazonAccount.findOne({ organization: req.org });
+    if (!a?.flex?.on) throw new HttpError(400, "Turn Seller Flex on first");
+    try {
+      const orders = a.flex.orders === false ? { skipped: true } : await FX().syncOrders(a);
+      const stock = a.flex.stock ? await FX().syncStock(a) : { skipped: true };
+      res.send({ orders, stock });
+    } catch (e) {
+      throw fail(e);
+    }
+  })
+);
+// What would go to the Flex location (nothing is sent).
+router.get(
+  "/flex/stock-preview",
+  ah(async (req, res) => {
+    const a = await AmazonAccount.findOne({ organization: req.org });
+    if (!a) throw new HttpError(400, "Connect Amazon first");
+    const rows = await FX().stockPlan(a);
+    res.send({ count: rows.length, rows: rows.slice(0, 500) });
+  })
+);
+router.post(
+  "/orders/:id/flex/pack",
+  ah(async (req, res) => {
+    const d = validate(Joi.object({ pkg: pkgJoi }), req.body);
+    const o = await orderOf(req);
+    try {
+      const p = await pkgOf(o, d.pkg);
+      res.send(await FX().pack(o, { length: p.length, breadth: p.breadth, height: p.height, weight: p.weight }));
+    } catch (e) {
+      throw fail(e);
+    }
+  })
+);
+router.get(
+  "/orders/:id/flex/invoice",
+  ah(async (req, res) => {
+    const o = await orderOf(req);
+    try {
+      const pdf = await FX().amazonInvoice(o);
+      res.set("Content-Type", "application/pdf").set("Content-Disposition", `inline; filename="amazon-invoice-${o.name}.pdf"`).send(pdf);
+    } catch (e) {
+      throw fail(e);
+    }
+  })
+);
+
 router.post(
   "/orders/:id/easyship/slots",
   ah(async (req, res) => {
@@ -399,7 +468,7 @@ router.moduleOf = function (req) {
   const p = req.path;
   if (p === "/account") return req.method === "GET" ? ["store_settings", "store_orders", "store_shipping"] : "store_settings";
   if (p === "/sync") return "store_orders";
-  if (p === "/check" || p.startsWith("/stock")) return "store_settings";
+  if (p === "/check" || p.startsWith("/stock") || (p.startsWith("/flex") && !(req.method === "POST" && p === "/flex/sync"))) return "store_settings";
   if (p.startsWith("/oauth/")) return "store_settings";
   return "store_shipping";
 };

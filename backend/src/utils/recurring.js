@@ -101,6 +101,10 @@ function startScheduler() {
   const amazonStock = () => require("./amazon/inventory").syncAllStock().catch((e) => console.error("Amazon stock sync failed:", e.message));
   setTimeout(amazonStock, 150000).unref();
   setInterval(amazonStock, 15 * 60 * 1000).unref();
+  // Seller Flex orders and stock (accounts where it's on) every 15 minutes.
+  const amazonFlex = () => require("./amazon/flex").syncAll().catch((e) => console.error("Seller Flex sync failed:", e.message));
+  setTimeout(amazonFlex, 200000).unref();
+  setInterval(amazonFlex, 15 * 60 * 1000).unref();
   // Flipkart: orders every 15 minutes, stock (from Shopify) every 30 minutes.
   const flipkart = () => require("./flipkart/orders").autoSyncAll().catch((e) => console.error("Flipkart sync failed:", e.message));
   setTimeout(flipkart, 60000).unref();

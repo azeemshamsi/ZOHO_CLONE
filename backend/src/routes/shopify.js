@@ -435,6 +435,8 @@ const LIST_FIELDS = {
   channel: 1,
   marketplace: 1,
   "amazon.easyShip": 1,
+  "amazon.flex.shipmentId": 1,
+  "amazon.flex.status": 1,
   "amazon.confirmedAt": 1,
   "amazon.confirmError": 1,
   "amazon.shipBy": 1,
@@ -2162,6 +2164,12 @@ router.post(
     ];
     await o.save();
     await AwbScan.create({ organization: req.storeOrg, code: String(sh.awb).toUpperCase(), at: now, by: req.user._id, byName: req.user.name || "", order: o._id, orderName: o.name, channel: o.channel || "shopify", courier: sh.courierName || "", matched: true }).catch(() => {});
+    // Seller Flex: the scan at handover tells Amazon the package left (it then shows as shipped)
+    let flexNote = "";
+    if (o.amazon?.flex?.shipmentId && !o.amazon.flex.shippedAt)
+      await require("../utils/amazon/flex")
+        .markShipped(o)
+        .catch((e) => (flexNote = ` · Amazon wasn't told it shipped: ${e.message}`));
     require("../utils/shopify/orderIndex").forget(req.storeOrg);
     const left = boxesAll.filter(
       (x) => !(o.awbScans || []).some((y) => y.awb === x.awb),
@@ -2171,7 +2179,7 @@ router.post(
       scanned: true,
       scannedAt: now,
       message:
-        `${o.name}${boxNote} scanned · ${sh.courierName || ""} ${sh.awb}${left ? ` · ${left} more box${left === 1 ? "" : "es"} to scan` : ""}`.trim(),
+        `${o.name}${boxNote} scanned · ${sh.courierName || ""} ${sh.awb}${left ? ` · ${left} more box${left === 1 ? "" : "es"} to scan` : ""}${flexNote}`.trim(),
     });
   }),
 );

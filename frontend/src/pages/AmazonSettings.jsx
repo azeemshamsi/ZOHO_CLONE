@@ -245,6 +245,144 @@ function StockToAmazon({ a, onSaved }) {
   );
 }
 
+// Seller Flex: Amazon's courier collects from your own warehouse (e.g. KNSF). One shared stock figure.
+function SellerFlex({ a, onSaved }) {
+  const f = a.flex || {};
+  const [loc, setLoc] = useState(f.locationId || "");
+  const [buffer, setBuffer] = useState(String(f.buffer ?? 0));
+  const [orders, setOrders] = useState(f.orders !== false);
+  const [stock, setStock] = useState(!!f.stock);
+  const [rows, setRows] = useState(null);
+  const [busy, setBusy] = useState("");
+  const save = async (on) => {
+    if (on && stock && !f.stock && !window.confirm("OrdexaGo will set the quantity at your Seller Flex warehouse every 15 minutes, from the same stock as your other channels. Go ahead?")) return;
+    setBusy("save");
+    try {
+      const { data } = await api.put("/amazon-orders/flex", { on, locationId: loc.trim(), orders, stock, buffer: Math.max(0, parseInt(buffer, 10) || 0) });
+      onSaved(data);
+      toast(on ? "Seller Flex is on" : f.on ? "Seller Flex is off" : "Saved");
+    } catch (err) {
+      toast(errMsg(err), "error");
+    }
+    setBusy("");
+  };
+  const preview = async () => {
+    setBusy("preview");
+    try {
+      const { data } = await api.get("/amazon-orders/flex/stock-preview");
+      setRows(data.rows);
+    } catch (err) {
+      toast(errMsg(err), "error");
+    }
+    setBusy("");
+  };
+  const run = async () => {
+    setBusy("run");
+    try {
+      const { data } = await api.post("/amazon-orders/flex/sync");
+      const o = data.orders || {};
+      const s = data.stock || {};
+      toast(`Orders: ${o.skipped ? "off" : `${o.created || 0} new, ${o.updated || 0} updated`} · Stock: ${s.skipped ? "off" : `${s.updated || 0} sent, ${s.unknown || 0} not at the warehouse, ${s.failed || 0} failed`}`);
+      if (s.errors?.length) toast(s.errors[0], "error");
+      const { data: acc } = await api.get("/amazon-orders/account");
+      onSaved(acc);
+    } catch (err) {
+      toast(errMsg(err), "error");
+    }
+    setBusy("");
+  };
+  const when = (d) => (d ? new Date(d).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }) : "never");
+  return (
+    <div className="card" style={{ marginTop: 18 }}>
+      <h4 className="section-title" style={{ marginTop: 0 }}>
+        Seller Flex {f.on ? <span className="badge badge-green">On</span> : <span className="badge">Off</span>}
+      </h4>
+      <p className="muted small" style={{ marginTop: 0 }}>
+        Seller Flex orders come into Orders with a <strong>Seller Flex</strong> badge. Pack them with <em>Pack &amp; Amazon label</em>: Amazon gives the label and tracking, and its courier collects. OrdexaGo makes the invoice in your books as for other Amazon orders. The quantity at the Flex warehouse is the same stock figure your other channels get, minus the keep-back. This needs Amazon's <em>Direct-to-Consumer Shipping (Restricted)</em> role on the app; until Amazon approves it, runs will say access was refused.
+      </p>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 12 }}>
+        <Field label="Warehouse (location) ID">
+          <input value={loc} onChange={(e) => setLoc(e.target.value)} placeholder="e.g. KNSF" />
+        </Field>
+        <Field label="Keep back (units per SKU)">
+          <input type="number" min="0" value={buffer} onChange={(e) => setBuffer(e.target.value)} />
+        </Field>
+        <Field label="Orders">
+          <label className="row" style={{ gap: 6 }}>
+            <input type="checkbox" checked={orders} onChange={(e) => setOrders(e.target.checked)} /> Bring Flex orders in
+          </label>
+        </Field>
+        <Field label="Stock">
+          <label className="row" style={{ gap: 6 }}>
+            <input type="checkbox" checked={stock} onChange={(e) => setStock(e.target.checked)} /> Send stock to the warehouse
+          </label>
+        </Field>
+      </div>
+      <div className="row" style={{ gap: 8, flexWrap: "wrap", marginTop: 8 }}>
+        {f.on ? (
+          <>
+            <button className="btn btn-primary" disabled={!!busy} onClick={() => save(true)}>
+              Save
+            </button>
+            <button className="btn" disabled={!!busy} onClick={run}>
+              {busy === "run" ? "Running…" : "Run now"}
+            </button>
+            <button className="btn btn-ghost" disabled={!!busy} onClick={() => save(false)}>
+              Turn off
+            </button>
+          </>
+        ) : (
+          <button className="btn btn-primary" disabled={!!busy || !loc.trim()} onClick={() => save(true)}>
+            Turn Seller Flex on
+          </button>
+        )}
+        <button className="btn" disabled={!!busy} onClick={preview}>
+          {busy === "preview" ? "Working…" : "Preview stock"}
+        </button>
+      </div>
+      {f.on && (
+        <p className="muted small" style={{ marginBottom: 0 }}>
+          Orders last checked: {when(f.ordersRun?.at)}
+          {f.ordersRun?.error ? ` — ${f.ordersRun.error}` : ""} · Stock last sent: {when(f.stockRun?.at)}
+          {f.stockRun ? ` (${f.stockRun.updated || 0} sent, ${f.stockRun.failed || 0} failed)` : ""} · {f.pushedCount || 0} SKUs at the warehouse
+          {f.unknownCount ? `, ${f.unknownCount} SKUs Amazon doesn't stock there (skipped)` : ""}
+        </p>
+      )}
+      {rows && (
+        <div className="table-wrap" style={{ maxHeight: 360, overflow: "auto", marginTop: 10 }}>
+          <table className="table small">
+            <thead>
+              <tr>
+                <th>SKU</th>
+                <th>Item</th>
+                <th className="num">Send</th>
+                <th>From</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.sku}>
+                  <td>{r.sku}</td>
+                  <td>{r.item}</td>
+                  <td className="num">{r.send}</td>
+                  <td className="muted">{r.from === "shopify" ? "same as Shopify" : "stock"}</td>
+                </tr>
+              ))}
+              {!rows.length && (
+                <tr>
+                  <td colSpan={4} className="muted">
+                    No items to send.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function AmazonSettings() {
   const { organization } = useAuth();
   const [a, setA] = useState(undefined);
@@ -498,6 +636,7 @@ export default function AmazonSettings() {
         </div>
       </form>
       {a?.connected && <StockToAmazon a={a} onSaved={(d) => (fill(d), setA(d))} />}
+      {a?.connected && <SellerFlex a={a} onSaved={(d) => (fill(d), setA(d))} />}
       {a?.connected && (
         <div className="card small" style={{ marginTop: 18 }}>
           <h4 className="section-title" style={{ marginTop: 0 }}>
