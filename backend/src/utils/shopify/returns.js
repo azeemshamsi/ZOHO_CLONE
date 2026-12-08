@@ -123,7 +123,7 @@ async function creditNoteFor(ctx, order, store) {
     ...(inv.branch ? { branch: String(inv.branch) } : {}),
     adjustment: inv.adjustment || 0,
     ...(inv.ledger ? { ledger: String(inv.ledger) } : {}),
-    lineItems: inv.lineItems.map((l) => ({ item: l.item && restock.has(String(l.item)) ? String(l.item) : null, name: l.name, description: l.description || "", hsnSac: l.hsnSac || "", unit: l.unit || "", quantity: l.quantity, rate: l.rate, discount: l.discount || 0, taxRate: l.taxRate || 0 })),
+    lineItems: inv.lineItems.map((l) => ({ item: l.item && restock.has(String(l.item)) ? String(l.item) : null, name: l.name, description: l.description || "", hsnSac: l.hsnSac || "", unit: l.unit || "", quantity: l.quantity, rate: l.rate, discount: l.discount || 0, taxRate: l.taxRate || 0, ...(l.account ? { account: l.account } : {}) })),
     customerNotes: `Return of ${order.channel === "amazon" ? "Amazon" : order.channel === "flipkart" ? "Flipkart" : "Shopify"} order ${order.name}${order.shipment?.awb ? ` (AWB ${order.shipment.awb})` : ""}`,
   });
   return cn;
