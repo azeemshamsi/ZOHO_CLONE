@@ -156,6 +156,10 @@ export default function NewStoreOrder() {
     reason: "",
   });
   const [payment, setPayment] = useState("cod");
+  // another channel's order (kept in OrdexaGo only, under that channel's order number)
+  const [chan, setChan] = useState({ channel: "shopify", pick: "Pepperfry", custom: "", number: "", date: "" });
+  const other = chan.channel !== "shopify";
+  const marketplace = chan.channel === "custom" ? chan.custom.trim() : chan.channel;
   const [note, setNote] = useState("");
   const [proofs, setProofs] = useState([]);
   const [proofRef, setProofRef] = useState("");
@@ -203,6 +207,8 @@ export default function NewStoreOrder() {
   const submit = async (e) => {
     e.preventDefault();
     if (!lines.length) return toast("Add at least one product", "error");
+    if (other && !marketplace) return toast("Enter the channel's name", "error");
+    if (other && !chan.number.trim()) return toast(`Enter the ${marketplace} order number`, "error");
     if (!customer.phone && !addr.phone)
       return toast("Enter the customer's phone number", "error");
     if (payment === "advance" && !(Number(advance) > 0))
@@ -246,8 +252,13 @@ export default function NewStoreOrder() {
         note,
         checkoutId: ck?.id || "",
         tags: ck ? ["Recovered checkout"] : [],
+        ...(other ? { channel: "other", marketplace, orderNumber: chan.number.trim(), orderDate: chan.date || undefined } : {}),
       });
-      if (data.order) {
+      if (data.order && other) {
+        toast(`${data.order.marketplace} order ${data.order.name} saved in OrdexaGo`);
+        for (const p of data.proofs || []) if (p.error) toast(`${p.name}: ${p.error}`, "error");
+        nav(`/shopify-orders?tab=new&q=${encodeURIComponent(data.order.name)}`);
+      } else if (data.order) {
         toast(`Order ${data.order.name} created in Shopify`);
         if (data.warning) toast(data.warning, "error");
         if (data.proofError) toast(data.proofError, "error");
@@ -326,7 +337,7 @@ export default function NewStoreOrder() {
     <>
       <PageHeader
         title="New order"
-        subtitle="Created in Shopify with the next Shopify order number, then shown in Store → Orders"
+        subtitle={other ? `A ${marketplace || "channel"} order: saved in OrdexaGo only, under its own order number — not created in Shopify` : "Created in Shopify with the next Shopify order number, then shown in Store → Orders"}
       />
       {ck && (
         <div className="alert" style={{ marginBottom: 12 }}>
@@ -342,6 +353,43 @@ export default function NewStoreOrder() {
         </div>
       )}
       <form className="form" onSubmit={submit}>
+        <div className="card" style={{ marginBottom: 16 }}>
+          <h4 className="section-title" style={{ marginTop: 0 }}>
+            Channel
+          </h4>
+          <div className="row-2">
+            <label>
+              Order from
+              <select value={chan.channel} onChange={(e) => (setChan({ ...chan, channel: e.target.value }), e.target.value !== "shopify" && payment === "link" && setPayment("cod"))}>
+                <option value="shopify">Shopify (new Shopify order)</option>
+                <option value="Pepperfry">Pepperfry</option>
+                <option value="Urban Ladder">Urban Ladder</option>
+                <option value="Flipkart">Flipkart</option>
+                <option value="Amazon">Amazon</option>
+                <option value="custom">Other / custom…</option>
+              </select>
+            </label>
+            {chan.channel === "custom" && (
+              <label>
+                Channel name
+                <input value={chan.custom} placeholder="e.g. Meesho, Instagram, Dealer" maxLength={40} onChange={(e) => setChan({ ...chan, custom: e.target.value })} />
+              </label>
+            )}
+          </div>
+          {other && (
+            <div className="row-2">
+              <label>
+                {marketplace || "Channel"} order number *
+                <input value={chan.number} maxLength={60} onChange={(e) => setChan({ ...chan, number: e.target.value })} required />
+              </label>
+              <label>
+                Order date
+                <input type="date" value={chan.date} onChange={(e) => setChan({ ...chan, date: e.target.value })} />
+              </label>
+            </div>
+          )}
+          {other && <p className="small muted" style={{ margin: "4px 0 0" }}>Not created in Shopify and never synced to it. Invoice, courier booking, label, AWB scan and returns work as for any order; find it later by its order number or with the channel filter in Store → Orders.</p>}
+        </div>
         <div className="card" style={{ marginBottom: 16 }}>
           <h4 className="section-title" style={{ marginTop: 0 }}>
             Products
@@ -687,7 +735,7 @@ export default function NewStoreOrder() {
                 ))}
               </div>
             )}
-            <label className="check">
+            <label className="check" style={other ? { display: "none" } : undefined}>
               <input
                 type="radio"
                 name="pay"
