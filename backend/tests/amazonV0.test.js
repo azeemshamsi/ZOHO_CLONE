@@ -111,3 +111,13 @@ test("v0 without the restricted role: the search still runs without buyer detail
   assert.equal(calls.find((c) => c.p === "/orders/v0/orders").tok, "Atza|tok");
   rdtAllowed = true;
 });
+
+test("Amazon.in v0: ItemPrice is before GST — the line is what the buyer paid (GST added), matched to the order total", () => {
+  const V0 = require("../src/utils/amazon/ordersV0");
+  const it = [{ OrderItemId: "1", SellerSKU: "AFR7069", QuantityOrdered: 2, ItemPrice: { Amount: "3998.10", CurrencyCode: "INR" }, ItemTax: { Amount: "199.90", CurrencyCode: "INR" } }];
+  const a = V0.toV2026({ AmazonOrderId: "405-1", OrderTotal: { Amount: "4198.00" }, OrderStatus: "Unshipped", FulfillmentChannel: "MFN" }, it);
+  assert.equal(a.orderItems[0].proceeds.proceedsTotal.amount, "4198");
+  assert.equal(a.orderItems[0].product.price.unitPrice.amount, "2099");
+  const b = V0.toV2026({ AmazonOrderId: "405-2", OrderTotal: { Amount: "3998.10" }, OrderStatus: "Unshipped", FulfillmentChannel: "MFN" }, it);
+  assert.equal(b.orderItems[0].proceeds.proceedsTotal.amount, "3998.1", "a total without GST keeps the price as given");
+});

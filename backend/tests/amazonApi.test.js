@@ -118,6 +118,9 @@ Customer.create = async (d) => {
 };
 Organization.findById = async () => ({ _id: acc.organization, state: "09", gstin: "09ADVFS0745G1ZL" });
 Account.findOne = async () => ({ _id: "amz-sales" });
+// the company's "Invoice Sale @ x%" ledgers (utils/storeLedgers): 18% unregistered, outside the state
+const SL = require(B + "utils/storeLedgers");
+SL.ledgerMap = async () => ({ map: new Map([[SL.key(18, false, true), { account: "inv-18-ex-unreg", name: "Invoice Sale @ 18% Ex UP (Un Reg.)" }]]), ambiguous: [], accounts: [] });
 const invoices = [];
 require(B + "routes/invoices").createInvoice = async (ctx, body) => {
   const { computeTotals } = require(B + "utils/gst");
@@ -261,4 +264,6 @@ test("consumer invoices under ₹50,000 carry no buyer name, phone or street", (
   const inv = invoices.find((i) => customers.find((c) => String(c._id) === i.body.customer)?.displayName === "Amazon B2C" && i.total === 950);
   assert.deepEqual([inv.body.shipTo.name, inv.body.shipTo.phone, inv.body.shipTo.street, inv.body.shipTo.pincode], ["", "", "", "411001"]);
   assert.ok(!/Ravi/.test(inv.body.customerNotes));
+  // its lines go to the sales ledger for 18%, unregistered, outside the state
+  assert.ok(inv.body.lineItems.filter((l) => l.taxRate === 18).every((l) => l.account === "inv-18-ex-unreg"), JSON.stringify(inv.body.lineItems.map((l) => [l.taxRate, l.account])));
 });

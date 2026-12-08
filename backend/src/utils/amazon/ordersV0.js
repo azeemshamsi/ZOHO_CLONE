@@ -37,10 +37,12 @@ function address(a) {
   };
 }
 
-function itemOf(it) {
-  const item = num(it.ItemPrice);
-  const ship = num(it.ShippingPrice) + num(it.GiftWrapPrice) + num(it.CODFee);
-  const disc = Math.abs(num(it.PromotionDiscount)) + Math.abs(num(it.ShippingDiscount)) + Math.abs(num(it.CODFeeDiscount));
+// withTax: Amazon.in gives ItemPrice without GST (ItemTax apart) — OrdexaGo's lines are what the buyer paid, GST included.
+function itemOf(it, withTax = true) {
+  const t = (p, x) => num(p) + (withTax ? num(x) : 0);
+  const item = t(it.ItemPrice, it.ItemTax);
+  const ship = t(it.ShippingPrice, it.ShippingTax) + t(it.GiftWrapPrice, it.GiftWrapTax) + num(it.CODFee);
+  const disc = Math.abs(t(it.PromotionDiscount, it.PromotionDiscountTax)) + Math.abs(t(it.ShippingDiscount, it.ShippingDiscountTax)) + Math.abs(num(it.CODFeeDiscount));
   const cur = it.ItemPrice?.CurrencyCode || "INR";
   const m = (a) => ({ amount: String(Math.round(a * 100) / 100), currencyCode: cur });
   const qty = Number(it.QuantityOrdered) || 0;
@@ -50,6 +52,14 @@ function itemOf(it) {
     product: { asin: it.ASIN || "", title: it.Title || "", sellerSku: it.SellerSKU || "", price: { unitPrice: m(qty ? item / qty : 0) } },
     proceeds: item || ship || disc ? { proceedsTotal: m(item + ship - disc), breakdowns: [{ type: "ITEM", subtotal: m(item) }, { type: "SHIPPING", subtotal: m(ship) }, { type: "DISCOUNT", subtotal: m(-disc) }] } : undefined,
   };
+}
+
+// Do the items add up to the order total with their GST added (Amazon.in: ItemPrice is before GST) or without?
+function taxIncluded(o, items) {
+  const total = num(o.OrderTotal);
+  const sum = (w) => items.reduce((a, it) => { const x = itemOf(it, w).proceeds; return a + (x ? Number(x.proceedsTotal.amount) : 0); }, 0);
+  if (!total) return true;
+  return Math.abs(sum(true) - total) <= Math.abs(sum(false) - total);
 }
 
 // A v0 order (+ its items) in the 2026-01-01 shape.
@@ -78,7 +88,7 @@ function toV2026(o, items) {
       deliverByWindow: o.LatestDeliveryDate ? { latestDateTime: o.LatestDeliveryDate } : undefined,
     },
     packages: [],
-    orderItems: items.map(itemOf),
+    orderItems: items.map((it) => itemOf(it, taxIncluded(o, items))),
   };
 }
 
