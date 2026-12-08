@@ -36,7 +36,7 @@ function varsOf(o, orgName = "") {
 
 // Which events a change triggers (before checking settings).
 function eventsFor(change, o, { shippedOn = "picked", now = Date.now() } = {}) {
-  if (!o || ["amazon", "other"].includes(o.channel)) return []; // marketplace buyers aren't messaged by us
+  if (!o || o.channel === "amazon") return [];
   const age = now - new Date(o.orderDate || o.createdAt || now).getTime();
   if (age > RECENT_DAYS * 86400000) return [];
   const out = [];
