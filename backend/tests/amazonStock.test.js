@@ -9,7 +9,7 @@ SV.stockView = async () => ({
   rows: [
     { _id: new Types.ObjectId(), name: "Mango board", sku: "R4269", active: true, trackInventory: true, available: 7 },
     { _id: new Types.ObjectId(), name: "Iron table", sku: "AFR7342", active: true, trackInventory: true, available: 0.5 },
-    { _id: new Types.ObjectId(), name: "Service", sku: "SVC1", active: true, trackInventory: false, available: 0 },
+    { _id: new Types.ObjectId(), name: "Service", sku: "SVC1", active: true, trackInventory: false, shopifySync: false, available: 0 },
   ],
 });
 const INV = require("../src/utils/amazon/inventory");
@@ -60,7 +60,7 @@ test.after(() => srv.close());
 
 test("preview: only self-ship listings with a stock-tracked item get a quantity (minus the buffer)", async () => {
   const { rows, items } = await INV.preview(acct());
-  assert.equal(items.length, 2, "linkable items: active and stock-tracked");
+  assert.equal(items.length, 3, "every active item can be linked");
   const by = Object.fromEntries(rows.map((r) => [r.sku, r]));
   assert.equal(by.R4269.send, 6);
   assert.equal(by.AFR7342.send, 0);
@@ -91,5 +91,17 @@ test("an Amazon SKU linked by hand to an item gets that item's stock", async () 
   assert.equal(r.send, 3);
   assert.equal(r.item, "Sofa");
   assert.ok(r.linked);
+  SV.stockView = orig;
+});
+
+test("an item that syncs to Shopify gets what Shopify gets, tracked or not (made-to-order: its virtual stock)", async () => {
+  const orig = SV.stockView;
+  SV.stockView = async () => ({ rows: [{ _id: new Types.ObjectId(), name: "Couch", sku: "AFR3896", active: true, trackInventory: false, shopifySync: true, shopify: 7, available: 0 }, { _id: new Types.ObjectId(), name: "Board", sku: "R4269", active: true, trackInventory: true, shopifySync: true, shopify: 9, available: 4 }] });
+  const a = acct();
+  a.stockSync.buffer = 0;
+  const { rows } = await INV.preview(a);
+  const by = Object.fromEntries(rows.map((r) => [r.sku, r]));
+  assert.equal(by.R4269.send, 9);
+  assert.equal(by.R4269.from, "shopify");
   SV.stockView = orig;
 });

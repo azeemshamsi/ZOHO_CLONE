@@ -110,7 +110,7 @@ function StockToAmazon({ a, onSaved }) {
   const skipped = rows?.filter((r) => r.skip) || [];
   const reasons = skipped.reduce((m, r) => ((m[r.skip] = (m[r.skip] || 0) + 1), m), {});
   const shown = !rows ? [] : filter === "send" ? send : filter === "all" ? rows : rows.filter((r) => r.skip === filter);
-  const itemOptions = items.map((i) => ({ value: i._id, label: i.name, sub: `${i.sku || "no SKU"} · available ${i.available}`, search: i.sku }));
+  const itemOptions = items.map((i) => ({ value: i._id, label: i.name, sub: `${i.sku || "no SKU"} · ${i.sync ? `Shopify gets ${i.available}` : i.tracked ? `available ${i.available}` : "no stock tracking, no Shopify sync — won't get stock"}`, search: i.sku }));
   return (
     <div className="card" style={{ marginTop: 18 }}>
       <h4 className="section-title" style={{ marginTop: 0 }}>
@@ -118,7 +118,7 @@ function StockToAmazon({ a, onSaved }) {
         <span className={`pill ${st.on ? "pill-green" : ""}`}>{st.on ? "On — every 15 min" : "Off"}</span>
       </h4>
       <p className="small muted" style={{ marginTop: 0 }}>
-        Sends this company's available stock (on hand − reserved − the item's buffer − the buffer below) to each self-ship Amazon listing with the same SKU. FBA listings, SKUs with no OrdexaGo item and items that don't track stock are never changed. Needs the Seller ID (Merchant Token) above.
+        Sends each self-ship Amazon listing the same quantity OrdexaGo sends to Shopify for its item (items with Shopify sync on — stock, or virtual stock for made-to-order items), or the item's available stock if it doesn't sync to Shopify; less the number below. FBA listings, SKUs with no OrdexaGo item and items with neither stock tracking nor Shopify sync are never changed. Needs the Seller ID (Merchant Token) above.
       </p>
       <div style={{ display: "flex", gap: 10, alignItems: "end", flexWrap: "wrap" }}>
         <Field label="Keep back (pieces per SKU)">
@@ -178,7 +178,7 @@ function StockToAmazon({ a, onSaved }) {
                 <tr>
                   <th>Amazon SKU</th>
                   <th>OrdexaGo item</th>
-                  <th className="num">Available</th>
+                  <th className="num">OrdexaGo qty</th>
                   <th className="num">Will send</th>
                   <th className="num">Amazon now</th>
                 </tr>
@@ -227,7 +227,10 @@ function StockToAmazon({ a, onSaved }) {
                         </>
                       )}
                     </td>
-                    <td className="num">{r.skip ? "" : r.available}</td>
+                    <td className="num">
+                      {r.skip ? "" : r.available}
+                      {!r.skip && <div className="muted">{r.from === "shopify" ? "same as Shopify" : "stock"}</div>}
+                    </td>
                     <td className="num">{r.skip ? <span className="muted">{r.skip}</span> : <strong className={r.send !== r.amazonQty ? "text-blue" : ""}>{r.send}</strong>}</td>
                     <td className="num">{r.amazonQty ?? "—"}</td>
                   </tr>

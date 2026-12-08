@@ -1,6 +1,8 @@
 /**
  * Stock to Amazon: every 15 minutes, each self-ship (MFN) Amazon listing whose SKU matches an OrdexaGo item of the
- * Amazon account's company gets that item's available stock (on hand − reserved − the item's buffer − the Amazon
+ * Amazon account's company gets the same quantity OrdexaGo sends to Shopify for that item (items with Shopify sync on,
+ * stock-tracked or not: stock + virtual stock − reserved), else — a stock-tracked item without Shopify sync — its
+ * available stock (on hand − reserved − the item's buffer); then less the Amazon
  * buffer). FBA listings, SKUs without a matching item and items that don't track stock are never touched.
  * The list of Amazon listings (SKU, product type, Amazon's quantity) is read once a day with the Listings Items
  * API; only quantities that differ from the last one sent are sent. Nothing is sent while the sync is off; the
@@ -46,14 +48,18 @@ async function plan(acc, listings, { withItems = false } = {}) {
     const row = { sku, title: l?.title || "", amazonQty: l?.amazonQty ?? null, item: it ? it.name : "", itemId: it ? String(it._id) : "", itemSku: it ? it.sku : "", linked, mfn: !!l?.mfn };
     if (!l?.mfn) out.push({ ...row, skip: "FBA (Amazon ships it)" });
     else if (!it) out.push({ ...row, skip: "No OrdexaGo item with this SKU" });
-    else if (!it.trackInventory) out.push({ ...row, skip: "Item doesn't track stock" });
+    else if (!it.trackInventory && !it.shopifySync) out.push({ ...row, skip: "Item doesn't track stock (and doesn't sync to Shopify)" });
     else if (!l.productType) out.push({ ...row, skip: "Amazon gave no product type" });
-    else out.push({ ...row, available: it.available, send: Math.max(0, Math.floor(it.available - buffer)) });
+    else {
+      // what Shopify gets (same as the website), else the stock available
+      const base = it.shopifySync ? it.shopify ?? 0 : it.available;
+      out.push({ ...row, available: base, from: it.shopifySync ? "shopify" : "stock", send: Math.max(0, Math.floor(base - buffer)) });
+    }
   }
   out.sort((a, b) => (a.skip ? 1 : 0) - (b.skip ? 1 : 0) || a.sku.localeCompare(b.sku));
   if (!withItems) return out;
   // items that can be linked to an Amazon SKU (active, stock-tracked)
-  const items = rows.filter((r) => r.active && r.trackInventory).map((r) => ({ _id: String(r._id), name: r.name, sku: r.sku || "", available: r.available }));
+  const items = rows.filter((r) => r.active).map((r) => ({ _id: String(r._id), name: r.name, sku: r.sku || "", available: r.shopifySync ? r.shopify ?? 0 : r.trackInventory ? r.available : null, sync: r.shopifySync, tracked: r.trackInventory }));
   return { rows: out, items };
 }
 
