@@ -81,7 +81,10 @@ async function listTemplates(i) {
       const body = comps.find((c) => c.type === "BODY");
       const header = comps.find((c) => c.type === "HEADER");
       const btns = comps.find((c) => c.type === "BUTTONS");
-      out.push({ externalId: t.id, name: t.name, language: t.language, status: t.status, category: t.category, components: comps, bodyParams: countVars(body?.text), headerParams: header?.format === "TEXT" ? countVars(header.text) : 0, headerFormat: header?.format || "", buttons: (btns?.buttons || []).map((b) => ({ type: b.type, text: b.text, url: b.url || "" })) });
+      // Keep only what OrdexaGo uses (type, format, text): Meta's examples hold arrays inside arrays, which the
+      // Oracle database's MongoDB API refuses to store.
+      const slim = comps.map((c) => ({ type: c.type, ...(c.format ? { format: c.format } : {}), ...(c.text ? { text: String(c.text) } : {}) }));
+      out.push({ externalId: t.id, name: t.name, language: t.language, status: t.status, category: t.category, components: slim, bodyParams: countVars(body?.text), headerParams: header?.format === "TEXT" ? countVars(header.text) : 0, headerFormat: header?.format || "", buttons: (btns?.buttons || []).map((b) => ({ type: String(b.type || ""), text: String(b.text || ""), url: String(b.url || "") })) });
     }
     after = j.paging?.cursors?.after;
     if (!j.paging?.next || !after) break;

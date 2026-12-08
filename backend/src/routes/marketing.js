@@ -81,12 +81,24 @@ router.post(
     if (!i?.meta?.token || !i.meta.wabaId) throw new HttpError(400, "Add the System User token and WABA ID in Marketing → Integrations first");
     const list = await require("../utils/marketing/whatsapp").listTemplates(i);
     const seen = new Set();
+    const failed = [];
     for (const t of list) {
       seen.add(`${t.name}|${t.language}`);
-      await WaTemplate.updateOne({ organization: req.org, name: t.name, language: t.language }, { $set: { ...t, syncedAt: new Date() } }, { upsert: true });
+      try {
+        const doc = (await WaTemplate.findOne({ organization: req.org, name: t.name, language: t.language })) || new WaTemplate({ organization: req.org, name: t.name, language: t.language });
+        Object.assign(doc, t, { syncedAt: new Date() });
+        doc.markModified("components");
+        doc.markModified("buttons");
+        await doc.save();
+      } catch (e) {
+        console.error("Template sync failed:", t.name, t.language, e.message);
+        failed.push(`${t.name} (${t.language}): ${e.message}`);
+      }
     }
     for (const t of await WaTemplate.find({ organization: req.org }, { name: 1, language: 1 }).lean()) if (!seen.has(`${t.name}|${t.language}`)) await WaTemplate.deleteOne({ _id: t._id });
-    res.send((await WaTemplate.find({ organization: req.org }).lean()).sort((a, b) => a.name.localeCompare(b.name)));
+    const rows = (await WaTemplate.find({ organization: req.org }).lean()).sort((a, b) => String(a.name).localeCompare(String(b.name)));
+    if (failed.length) res.set("X-Sync-Failed", encodeURIComponent(failed.slice(0, 5).join(" | ").slice(0, 900)));
+    res.send(rows);
   })
 );
 
