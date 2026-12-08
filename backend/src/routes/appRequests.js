@@ -38,6 +38,7 @@ router.get(
   "/returns-board",
   ah(async (req, res) => {
     const q = req.query;
+    await require("../utils/returns/refundInstead").sweep(storeOrg(req)).catch(() => {});
     res.send(await ST().list(storeOrg(req), { tab: String(q.tab || "requested"), q: String(q.q || "").slice(0, 80), type: ["return", "replacement", "exchange", "refund_only"].includes(q.type) ? q.type : "", source: String(q.source || "").slice(0, 20) }));
   })
 );
@@ -289,11 +290,8 @@ router.post(
     if (action === "pickup_booked") set.pickup = { courier: d.courier || "", awb: d.awb || "", trackingUrl: d.trackingUrl || "" };
     r.markModified("decision");
     try {
+      // "closed" = received at the warehouse; the quality check (R4) completes it and puts the stock back
       await RS.move(r, ACTION_STAGE[action], { by: who(req), note: d.note, set });
-      if (action === "closed") {
-        await RS.move(r, "qc_completed", { by: who(req), silent: true, note: "no separate QC yet" });
-        await RS.move(r, "completed", { by: who(req), silent: true });
-      }
     } catch (e) {
       throw new HttpError(e.status || 409, e.message);
     }
@@ -308,11 +306,16 @@ router.post(
     const r = await AppReturn.findOne({ _id: oid(req.params.id), organization: storeOrg(req) });
     if (!r) throw new HttpError(404, "Request not found");
     if (!r.decision?.refundMethod || r.decision.refundMethod === "none") throw new HttpError(409, "No refund was decided for this request");
+    // "Refund instead": never paid while the replacement is still with the customer
+    if (!d.undo && r.stage === "refund_waiting") throw new HttpError(409, `The refund can be issued once ${r.waitsFor?.orderName || "the replacement"} is ${r.waitsFor?.kind === "cancel" ? "cancelled in Shopify" : "received back through QC"}`);
+    if (!d.undo && ["received"].includes(r.stage)) throw new HttpError(409, "Finish the quality check first — the refund follows it");
     r.decision.refundIssued = !d.undo;
     r.decision.refundRef = d.undo ? "" : d.ref;
     r.history.push({ status: r.status, at: new Date(), by: who(req), note: d.undo ? "refund mark removed" : `refund issued${d.ref ? ` (${d.ref})` : ""}` });
     r.markModified("decision");
-    await r.save();
+    if (!d.undo && r.stage === "refund_pending") {
+      await require("../utils/returns/service").move(r, "refunded", { by: who(req), silent: true, note: d.ref ? `ref ${d.ref}` : "" });
+    } else await r.save();
     audit.log(req, "app_return_refund_issued", { organization: storeOrg(req), target: r.number, meta: { undo: d.undo, amount: r.decision.refundAmount } });
     res.send(r);
   })
@@ -334,6 +337,156 @@ router.get(
     if (!m) throw new HttpError(404, "File not found");
     const l = require("../utils/integration/core").signLink("media", m.id, 30);
     res.json({ url: new URL(l.url).pathname, kind: m.kind, size: m.size, expires_at: l.expires_at });
+  })
+);
+
+/* ---------- R4: inwarding, quality check, damaged stock, claims, refund instead ---------- */
+const QC = () => require("../utils/returns/qc");
+const sheetOut = async (sh) => {
+  const rs = await AppReturn.find({ _id: { $in: sh.entries.map((e) => e.return) } }, { number: 1, stage: 1, status: 1, qc: 1, items: 1, type: 1 }).lean();
+  const by = new Map(rs.map((x) => [String(x._id), x]));
+  return { ...(sh.toObject ? sh.toObject() : sh), entries: sh.entries.map((e) => { const x = by.get(String(e.return)) || {}; return { ...(e.toObject ? e.toObject() : e), stage: x.stage, type: x.type, qcState: x.qc?.state || "", items: (x.items || []).map((i) => `${i.quantity} × ${i.sku || i.title}`).join(", ") }; }) };
+};
+router.get(
+  "/inward-sheets",
+  ah(async (req, res) => {
+    const { AppInward } = require("../models/Integration_App");
+    res.send(await AppInward.find({ organization: storeOrg(req) }, { entries: 0 }).sort({ createdAt: -1 }).limit(50).lean());
+  })
+);
+router.post(
+  "/inward-sheets",
+  ah(async (req, res) => {
+    const { AppInward } = require("../models/Integration_App");
+    const open = await AppInward.findOne({ organization: storeOrg(req), status: "open" }).sort({ createdAt: -1 });
+    const sh = open || (await QC().openSheet(storeOrg(req), { by: who(req) }));
+    res.send(await sheetOut(sh));
+  })
+);
+const sheetOf = async (req) => {
+  const { AppInward } = require("../models/Integration_App");
+  const sh = await AppInward.findOne({ _id: oid(req.params.id), organization: storeOrg(req) });
+  if (!sh) throw new HttpError(404, "Inwarding sheet not found");
+  return sh;
+};
+router.get("/inward-sheets/:id", ah(async (req, res) => res.send(await sheetOut(await sheetOf(req)))));
+router.post(
+  "/inward-sheets/:id/add",
+  ah(async (req, res) => {
+    const d = validate(Joi.object({ ref: Joi.string().trim().max(80).required() }), req.body);
+    try {
+      const out = await QC().addToSheet(await sheetOf(req), d.ref, { by: who(req) });
+      res.send({ sheet: await sheetOut(out.sheet), added: out.ret.number, already: !!out.already });
+    } catch (e) {
+      throw asHttp(e);
+    }
+  })
+);
+router.post(
+  "/inward-sheets/:id/close",
+  ah(async (req, res) => res.send(await sheetOut(await QC().closeSheet(await sheetOf(req), { by: who(req) }))))
+);
+router.get(
+  "/returns/:id/qc",
+  ah(async (req, res) => {
+    const r = await AppReturn.findOne({ _id: oid(req.params.id), organization: storeOrg(req) });
+    if (!r) throw new HttpError(404, "Request not found");
+    res.send({ number: r.number, stage: r.stage, type: r.type, state: r.qc?.state || "", message: r.qc?.message || "", results: r.qc?.results || null, lines: QC().qcLines(r), hints: await QC().rackHints(r), media: r.media || [] });
+  })
+);
+router.put(
+  "/returns/:id/qc",
+  ah(async (req, res) => {
+    const d = validate(
+      Joi.object({
+        complete: Joi.boolean().default(false),
+        lines: Joi.array()
+          .items(Joi.object({ lineId: Joi.string().max(100).required(), good: Joi.number().integer().min(0).max(10000).required(), damaged: Joi.number().integer().min(0).max(10000).required(), missing: Joi.number().integer().min(0).max(10000).required(), rack: Joi.string().allow("").max(24), note: Joi.string().allow("").max(1000), photos: Joi.array().items(Joi.string().hex().length(24)).max(10) }).unknown(true))
+          .min(1)
+          .max(50)
+          .required(),
+      }),
+      req.body
+    );
+    const r = await AppReturn.findOne({ _id: oid(req.params.id), organization: storeOrg(req) });
+    if (!r) throw new HttpError(404, "Request not found");
+    try {
+      const out = await QC().saveQc(r, d.lines, { by: who(req), complete: d.complete });
+      if (d.complete) audit.log(req, "app_return_qc", { organization: storeOrg(req), target: r.number, meta: { lines: out.qc?.lines?.map((l) => ({ sku: l.sku, good: l.good, damaged: l.damaged, missing: l.missing })), creditNote: out.qc?.results?.creditNote?.number || "", claim: out.qc?.results?.claim?.number || "" } });
+      res.send(out);
+    } catch (e) {
+      throw asHttp(e);
+    }
+  })
+);
+// Staff photo (QC): the image bytes as the request body.
+router.post(
+  "/media",
+  ah(async (req, res) => {
+    if (!/^image\//.test(String(req.headers["content-type"] || ""))) throw new HttpError(400, "Send a photo (image/jpeg, image/png …)");
+    try {
+      res.send(await M.saveStream(storeOrg(req), null, req, await R.policyOf(storeOrg(req))));
+    } catch (e) {
+      throw asHttp(e);
+    }
+  })
+);
+// Damaged stock of the company you're in (its own stock).
+router.get("/damaged-stock", ah(async (req, res) => res.send(await QC().damagedStock(req.org))));
+router.post(
+  "/damaged-stock/:item",
+  ah(async (req, res) => {
+    const d = validate(Joi.object({ action: Joi.string().valid("write_off", "restock").required(), qty: Joi.number().integer().min(1).max(100000).required(), note: Joi.string().allow("").max(300).default("") }), req.body);
+    if (d.action === "write_off" && !d.note.trim()) throw new HttpError(400, "Say why it is written off");
+    try {
+      const out = await QC().damagedAction(req.org, { item: oid(req.params.item), action: d.action, qty: d.qty, note: d.note, by: who(req) });
+      audit.log(req, "damaged_stock", { target: String(req.params.item), meta: { ...d, ...out } });
+      res.send(out);
+    } catch (e) {
+      throw asHttp(e);
+    }
+  })
+);
+router.get(
+  "/claims",
+  ah(async (req, res) => {
+    const { AppClaim } = require("../models/Integration_App");
+    const f = { organization: storeOrg(req) };
+    if (["open", "filed", "settled", "rejected"].includes(req.query.status)) f.status = req.query.status;
+    res.send(await AppClaim.find(f).sort({ createdAt: -1 }).limit(300).lean());
+  })
+);
+router.put(
+  "/claims/:id",
+  ah(async (req, res) => {
+    const d = validate(Joi.object({ status: Joi.string().valid("open", "filed", "settled", "rejected"), ref: Joi.string().allow("").max(100), settledAmount: Joi.number().min(0).max(10000000), note: Joi.string().allow("").max(500).default("") }), req.body);
+    const { AppClaim } = require("../models/Integration_App");
+    const c = await AppClaim.findOne({ _id: oid(req.params.id), organization: storeOrg(req) });
+    if (!c) throw new HttpError(404, "Claim not found");
+    try {
+      const out = await QC().updateClaim(c, { ...d, by: who(req) });
+      audit.log(req, "return_claim", { organization: storeOrg(req), target: c.number, meta: d });
+      res.send(out);
+    } catch (e) {
+      throw asHttp(e);
+    }
+  })
+);
+// "Refund instead" of a failed replacement — admins only (REPORT_R3 §5, approved 7 Dec 2026).
+router.post(
+  "/returns/:id/refund-instead",
+  ah(async (req, res) => {
+    if (!(req.user?.superadmin || req.role === "admin" || req.membership?.role === "admin")) throw new HttpError(403, "Only admins can give a refund instead of a replacement");
+    const d = validate(Joi.object({ note: Joi.string().trim().min(3).max(1000).required(), method: Joi.string().valid("store_credit", "bank").required() }), req.body);
+    const r = await AppReturn.findOne({ _id: oid(req.params.id), organization: storeOrg(req) });
+    if (!r) throw new HttpError(404, "Request not found");
+    try {
+      const out = await require("../utils/returns/refundInstead").convert(r, { note: d.note, method: d.method, by: who(req), policy: await R.policyOf(storeOrg(req)) });
+      audit.log(req, "app_return_refund_instead", { organization: storeOrg(req), target: r.number, meta: { refund: out.refund.number, amount: out.refund.decision?.refundAmount, method: d.method, note: d.note, waits: out.waits, kind: out.kind } });
+      res.send(out);
+    } catch (e) {
+      throw asHttp(e);
+    }
   })
 );
 

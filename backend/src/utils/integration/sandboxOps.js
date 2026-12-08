@@ -28,6 +28,7 @@ async function advance(o, to, { daysAgo = 0 } = {}) {
     return o;
   }
   if (to === "packed") o.status = "packed";
+  if (to === "cancelled") o.status = "cancelled"; // as the sync records an order cancelled in Shopify
   if (to === "ready_to_ship") o.status = "ready_to_ship";
   if (to === "shipped") (o.status = "shipped"), (sh.trackStatus = "in_transit"), ev("Picked up");
   if (to === "out_for_delivery") (o.status = "shipped"), (sh.trackStatus = "out_for_delivery"), ev("Out for delivery");

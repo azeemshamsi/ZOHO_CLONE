@@ -227,6 +227,60 @@ const AppReturn = mongoose.model(
       createdByKey: { type: ObjectId, ref: "AppKey" },
       // R2: the replacement parcel sent for this return (a Shopify order at 100 % discount, tag "replacement").
       replacementOrder: { order: { type: ObjectId, ref: "ShopifyOrder" }, name: String, label: String, at: Date, by: String, challan: { type: ObjectId, ref: "AppChallan" } },
+      // R4: the inwarding sheet it was checked in on, and the quality check per line
+      // qc: { state: draft | processing | done | error, lines: [{ lineId, sku, title, expected, good, damaged, missing, rack, note, photos }],
+      //       by, at, startedAt, doneAt, message, results: { stock, putAway, claim, creditNote, warnings } }
+      inward: { sheet: { type: ObjectId, ref: "AppInward" }, number: String, at: Date, by: String },
+      qc: { type: mongoose.Schema.Types.Mixed, default: undefined },
+      // "Refund instead" (REPORT_R3 §5): the replacement return converted into a linked refund return
+      converted: { type: mongoose.Schema.Types.Mixed, default: undefined }, // { state, to, number, at, by, note }
+      convertedFrom: { return: { type: ObjectId, ref: "AppReturn" }, number: String },
+      // the refund return waits for: kind "cancel" (replacement cancelled in Shopify) or "qc" (replacement received through QC)
+      waitsFor: { type: mongoose.Schema.Types.Mixed, default: undefined },
+      // the credit note this return made on its own: { id, number, org, lines: [{ sku, quantity }], at }
+      credit: { type: mongoose.Schema.Types.Mixed, default: undefined },
+    },
+    { timestamps: true }
+  )
+);
+
+// R4: an inwarding sheet (RIM-0001) — the returned parcels checked in at the warehouse in one sitting.
+const AppInward = mongoose.model(
+  "AppInward",
+  new mongoose.Schema(
+    {
+      organization: { type: ObjectId, ref: "Organization", required: true, index: true },
+      number: { type: String, required: true },
+      status: { type: String, enum: ["open", "closed"], default: "open" },
+      entries: { type: [{ _id: false, return: { type: ObjectId, ref: "AppReturn" }, number: String, orderName: String, awb: String, at: Date, by: String }], default: [] },
+      createdBy: String,
+      closedAt: Date,
+      closedBy: String,
+    },
+    { timestamps: true }
+  )
+);
+
+// R4: a missing-stock claim (CLM-00001) — items the quality check found missing from a returned parcel.
+const AppClaim = mongoose.model(
+  "AppClaim",
+  new mongoose.Schema(
+    {
+      organization: { type: ObjectId, ref: "Organization", required: true, index: true },
+      number: { type: String, required: true },
+      return: { type: ObjectId, ref: "AppReturn" },
+      returnNumber: String,
+      order: { type: ObjectId, ref: "ShopifyOrder" },
+      orderName: String,
+      courier: { type: String, default: "" },
+      awb: { type: String, default: "" },
+      lines: { type: [{ _id: false, sku: String, title: String, quantity: Number, value: Number }], default: [] },
+      amount: { type: Number, default: 0 },
+      status: { type: String, enum: ["open", "filed", "settled", "rejected"], default: "open" },
+      ref: { type: String, default: "" }, // the courier's claim / ticket number
+      settledAmount: { type: Number, default: 0 },
+      note: { type: String, default: "" },
+      history: { type: [historyItem], default: [] },
     },
     { timestamps: true }
   )
@@ -328,4 +382,4 @@ const AppChallan = mongoose.model(
   )
 );
 
-module.exports = { AppKey, AppIdem, AppWebhook, AppWebhookDelivery, AppPolicy, AppReturn, AppReview, AppCancel, AppMedia, AppChallan };
+module.exports = { AppKey, AppIdem, AppWebhook, AppWebhookDelivery, AppPolicy, AppReturn, AppReview, AppCancel, AppMedia, AppChallan, AppInward, AppClaim };

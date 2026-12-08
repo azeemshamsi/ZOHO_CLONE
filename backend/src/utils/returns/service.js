@@ -23,9 +23,10 @@ async function nextNumber(org) {
 // Quantities already used per line by returns that weren't rejected / cancelled (also completed and imported ones:
 // an item returned, replaced or refunded once can't be asked for again).
 async function usedQty(orderId, { except } = {}) {
-  const list = await AppReturn.find({ order: orderId, ...(except ? { _id: { $ne: except } } : {}) }, { items: 1, stage: 1, status: 1 }).lean();
+  const list = await AppReturn.find({ order: orderId, ...(except ? { _id: { $ne: except } } : {}) }, { items: 1, stage: 1, status: 1, converted: 1 }).lean();
   const used = {};
-  for (const x of list) if (E.BLOCKING.includes(E.stageOf(x))) for (const i of x.items || []) used[i.lineId] = (used[i.lineId] || 0) + (i.quantity || 0);
+  // a return converted by "Refund instead" stops counting: its linked refund return counts instead
+  for (const x of list) if (E.BLOCKING.includes(E.stageOf(x)) && !x.converted?.to) for (const i of x.items || []) used[i.lineId] = (used[i.lineId] || 0) + (i.quantity || 0);
   return used;
 }
 

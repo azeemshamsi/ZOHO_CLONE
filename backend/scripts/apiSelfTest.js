@@ -259,7 +259,7 @@ async function main() {
     await expect("payment shows the decided refund", "GET", `/orders/${dlv.id}/payment`, 200, {}, (r) => (r.body.data.refunds.some((x) => x.method === "store_credit" && x.amount === 8999) ? true : "no refund row"));
 
     /* ---- R1: one return record, stages, rules, money, Store → Returns, Opswarex import ---- */
-    await expect("R1: return shows its stage (completed) and stage history", "GET", `/returns/${rr.body.data.id}`, 200, {}, (r) => (r.body.data.stage === "completed" && r.body.data.status === "closed" && r.body.data.history.some((h) => h.stage === "received") && r.body.data.source === "app" ? true : JSON.stringify({ st: r.body.data.stage, s: r.body.data.status })));
+    await expect("R1/R4: closed = received; it waits for the quality check (stage history kept)", "GET", `/returns/${rr.body.data.id}`, 200, {}, (r) => (r.body.data.stage === "received" && r.body.data.status === "closed" && r.body.data.history.some((h) => h.stage === "received") && r.body.data.source === "app" ? true : JSON.stringify({ st: r.body.data.stage, s: r.body.data.status })));
     await expect("R1: a returned item can't be requested again → 409", "POST", `/orders/${dlv.id}/returns`, 409, { body: { phone: PH(5), type: "replacement", reason: "defective", items: [{ line_id: l1.line_id, quantity: 1 }], media_ids: [] } }, (r) => (["quantity_too_high", "not_eligible"].includes(r.body.error.code) ? true : r.body.error.code));
     // The test changes the policy: put it back whatever happens (and clear what a crashed earlier run left).
     const restorePolicy = () => staff("PUT", "/policy", { returns: { reasonPolicies: [], rules: [], replacementPosting: "challan" } });
@@ -281,7 +281,7 @@ async function main() {
     const want = Math.round((Math.max(0, iv - Math.round(iv * 10) / 100 - 100) * 1.05) * 100) / 100;
     check("R1: approve → refund = value − 10% fee − ₹100 charges + 5% store-credit bonus", a5.status === 200 && Math.abs((a5.body.money?.refund || 0) - want) < 0.02 && a5.body.stage === "accepted", `HTTP ${a5.status} got ${a5.body.money?.refund} want ${want}`);
     const bad5 = await staff("POST", `/returns/${rr5.body.data.id}/closed`, {});
-    check("R1: closed straight from accepted is allowed (received → completed)", bad5.status === 200 && bad5.body.stage === "completed", `HTTP ${bad5.status} ${bad5.body.stage}`);
+    check("R1/R4: closed straight from accepted → received (QC follows)", bad5.status === 200 && bad5.body.stage === "received", `HTTP ${bad5.status} ${bad5.body.stage}`);
     const lamp = await expect("R1: excluded product → not offered, with the rule's message", "GET", "/orders/%23900104/returns/eligibility?phone=9000000002", 200, {}, (r) => (r.body.data.lines[0].allowed_reasons.length === 0 && /test rule/.test(r.body.data.lines[0].note) ? true : JSON.stringify(r.body.data.lines[0])));
     // Store → Returns (whole order) on the same return list
     const so = await mk(PH(7), "cod_tagged", [{ sku: "TEST-SHELF-03", price: 1999 }], 3 * 24 * 60);
@@ -523,6 +523,116 @@ async function main() {
       const ro2 = await staff("POST", "/returns", { ref: oP.name, type: "refund_only", reason: "other", items: [{ line_id: lP, quantity: 1 }], exception: "refund without pickup" });
       const np = await staff("POST", `/returns/${ro2.body._id}/pickup`, { accountId: String(ca._id), pkg, manual: { awb: "RPX123456" } });
       check("R3: refund only → no pickup", np.status === 409, `HTTP ${np.status}`);
+    }
+    /* ---- R4: inwarding sheet, quality check, damaged stock, missing claim, credit note after QC, refund instead ---- */
+    await sleep(61000);
+    {
+      const ShopifyOrder = require("../src/models/ShopifyOrder");
+      const Item = require("../src/models/Item");
+      const CreditNote = require("../src/models/CreditNote");
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const it = await Item.findOne({ organization: org._id, sku: "TEST-REPL-07" });
+      const { stockView } = require("../src/utils/stockview");
+      const sv = async () => (await stockView(org._id, { itemIds: [it._id] })).rows[0] || {};
+      const oQ = await mk(PH(14), "prepaid_cashfree", [{ sku: "TEST-REPL-07", price: 1999, quantity: 3 }], 3 * 1440);
+      for (const to of ["shipped", "delivered"]) await call("POST", `/sandbox/orders/${oQ.id}/advance`, { body: { to, days_ago: 1 } });
+      const ivQ = await api2("POST", "/shopify/orders/invoice", { ids: [oQ.id] });
+      check("R4 guard: the made-up order is invoiced", !!ivQ.body.results?.[0]?.invoiceId, JSON.stringify(ivQ.body.results?.[0] || ivQ.body).slice(0, 200));
+      const ofQ = await staff("GET", `/order-offer?ref=${encodeURIComponent(oQ.name)}`);
+      const lQ = ofQ.body.eligibility.lines[0].line_id;
+      const rq = await staff("POST", "/returns", { ref: oQ.name, type: "return", reason: "other", items: [{ line_id: lQ, quantity: 3 }], refundMethod: "store_credit" });
+      check("R4 guard: a refund return for 3 units", rq.status === 201, `HTTP ${rq.status} ${rq.body.message || ""}`);
+      if (rq.body.stage === "requested") await staff("POST", `/returns/${rq.body._id}/approve`, { refundMethod: "store_credit" });
+      const sh = await staff("POST", "/inward-sheets", {});
+      check("R4: inwarding sheet opened (RIM-…)", sh.status === 200 && /^RIM-\d{4}$/.test(sh.body.number) && sh.body.status === "open", `HTTP ${sh.status} ${sh.body.number}`);
+      const ad = await staff("POST", `/inward-sheets/${sh.body._id}/add`, { ref: rq.body.number });
+      const got = await staff("GET", `/returns/${rq.body._id}`);
+      check("R4: adding a return to the sheet marks it received", ad.status === 200 && ad.body.added === rq.body.number && got.body.stage === "received" && got.body.inward?.number === sh.body.number, `HTTP ${ad.status} ${ad.body.message || ""} · ${got.body.stage}`);
+      const ad2 = await staff("POST", `/inward-sheets/${sh.body._id}/add`, { ref: rq.body.number });
+      check("R4: adding it again → already on this sheet", ad2.status === 200 && ad2.body.already === true, `HTTP ${ad2.status}`);
+      const ad3 = await staff("POST", `/inward-sheets/${sh.body._id}/add`, { ref: `RR-99${runId.replace(/\D/g, "").slice(0, 4)}9` });
+      check("R4: unknown return → 404", ad3.status === 404, `HTTP ${ad3.status}`);
+      const q0 = await staff("GET", `/returns/${rq.body._id}/qc`);
+      check("R4: QC lines (expected 3) with rack hints", q0.status === 200 && q0.body.lines[0]?.expected === 3 && Array.isArray(q0.body.hints?.lines), `HTTP ${q0.status} ${JSON.stringify(q0.body.lines?.[0])}`);
+      const before = await sv();
+      const base = { lineId: q0.body.lines[0].lineId, good: 1, damaged: 1, missing: 1 };
+      const bad1 = await staff("PUT", `/returns/${rq.body._id}/qc`, { complete: true, lines: [{ ...base, good: 2 }] });
+      check("R4: good + damaged + missing must add up → 400", bad1.status === 400 && /must be 3/.test(bad1.body.message || ""), `HTTP ${bad1.status} ${bad1.body.message || ""}`);
+      const bad2 = await staff("PUT", `/returns/${rq.body._id}/qc`, { complete: true, lines: [base] });
+      check("R4: missing / damaged need a note → 400", bad2.status === 400, `HTTP ${bad2.status} ${bad2.body.message || ""}`);
+      const done = await staff("PUT", `/returns/${rq.body._id}/qc`, { complete: true, lines: [{ ...base, note: "1 leg broken; 1 stool not in the box" }] });
+      const after = await sv();
+      check("R4: QC complete → refund to issue", done.status === 200 && done.body.stage === "refund_pending" && done.body.qc?.state === "done", `HTTP ${done.status} ${done.body.message || ""} · ${done.body.stage}`);
+      check("R4: the good unit is back for sale, the damaged one in Damaged stock (not for sale)", after.onHand === before.onHand + 1 && after.damaged === (before.damaged || 0) + 1, `onHand ${before.onHand} → ${after.onHand} · damaged ${before.damaged} → ${after.damaged}`);
+      const cnQ = done.body.qc?.results?.creditNote ? await CreditNote.findById(done.body.qc.results.creditNote.id).lean() : null;
+      check("R4: credit note for the received units only (good + damaged = 2)", !!cnQ && cnQ.lineItems.length === 1 && cnQ.lineItems[0].quantity === 2 && !cnQ.lineItems[0].item, JSON.stringify(cnQ?.lineItems?.map((l) => [l.name, l.quantity, !!l.item])));
+      check("R4: missing unit → claim CLM-… for ₹1,999", /^CLM-\d{5}$/.test(done.body.qc?.results?.claim?.number || "") && done.body.qc.results.claim.amount === 1999, JSON.stringify(done.body.qc?.results?.claim));
+      const again = await staff("PUT", `/returns/${rq.body._id}/qc`, { complete: true, lines: [{ ...base, note: "x" }] });
+      check("R4: QC can't be completed twice → 409", again.status === 409, `HTTP ${again.status}`);
+      const s2 = await sv();
+      check("R4: … and stock didn't move again", s2.onHand === after.onHand && s2.damaged === after.damaged, `${after.onHand}/${after.damaged} → ${s2.onHand}/${s2.damaged}`);
+      // order-level close later must not credit these units again
+      const plan = await require("../src/utils/shopify/returns").creditPlan(await ShopifyOrder.findById(oQ.id).lean(), await require("../src/models/Invoice").findById(ivQ.body.results[0].invoiceId).lean());
+      check("R4: a later whole-order credit leaves out what the QC credited", plan.plan.filter((p) => !p.shipping).reduce((a, p) => a + p.qty, 0) === 1, JSON.stringify(plan.plan.map((p) => [p.line.name, p.qty])));
+      // claims
+      const cl = await staff("GET", "/claims");
+      const c0 = cl.body.find((c) => c.number === done.body.qc.results.claim.number);
+      check("R4: claim listed with the return and AWB fields", !!c0 && c0.returnNumber === rq.body.number && c0.status === "open", JSON.stringify(c0 && [c0.returnNumber, c0.status]));
+      const cs = await staff("PUT", `/claims/${c0._id}`, { status: "settled" });
+      check("R4: an open claim can't jump to settled → 409", cs.status === 409, `HTTP ${cs.status}`);
+      const cf = await staff("PUT", `/claims/${c0._id}`, { status: "filed", ref: "TKT-1" });
+      const cs2 = await staff("PUT", `/claims/${c0._id}`, { status: "settled", settledAmount: 1500 });
+      check("R4: claim filed (ref) → settled (amount)", cf.status === 200 && cs2.status === 200 && cs2.body.status === "settled" && cs2.body.settledAmount === 1500, `HTTP ${cf.status}/${cs2.status}`);
+      // damaged stock
+      const ds = await staff("GET", "/damaged-stock");
+      check("R4: damaged stock lists the item", ds.status === 200 && ds.body.some((x) => x.sku === "TEST-REPL-07" && x.qty >= 1), JSON.stringify(ds.body).slice(0, 200));
+      const wo = await staff("POST", `/damaged-stock/${it._id}`, { action: "write_off", qty: 1 });
+      check("R4: write-off needs a reason → 400", wo.status === 400, `HTTP ${wo.status}`);
+      const s3 = await sv();
+      const rs = await staff("POST", `/damaged-stock/${it._id}`, { action: "restock", qty: 1, note: "repaired" });
+      const s4 = await sv();
+      check("R4: repaired → back for sale", rs.status === 200 && s4.onHand === s3.onHand + 1 && s4.damaged === s3.damaged - 1, `HTTP ${rs.status} ${rs.body.message || ""} · ${s3.onHand}/${s3.damaged} → ${s4.onHand}/${s4.damaged}`);
+      // refund issued → refunded
+      const ri = await staff("POST", `/returns/${rq.body._id}/refund-issued`, { ref: "SC-1" });
+      check("R4: refund issued → refunded", ri.status === 200 && ri.body.stage === "refunded", `HTTP ${ri.status} ${ri.body.stage}`);
+      const cls = await staff("POST", `/inward-sheets/${sh.body._id}/close`, {});
+      check("R4: sheet closed; adding to it refused", cls.status === 200 && cls.body.status === "closed" && (await staff("POST", `/inward-sheets/${sh.body._id}/add`, { ref: rq.body.number })).status === 409, `HTTP ${cls.status}`);
+      const bs = await staff("GET", `/returns-board?tab=all&q=${encodeURIComponent(rq.body.number)}`);
+      check("R4: board search finds by return number (no database regex)", bs.status === 200 && bs.body.list.some((x) => x.number === rq.body.number), `HTTP ${bs.status} ${bs.body.list?.length}`);
+
+      /* refund instead, case (a): replacement not shipped → hold, refund waits until it's cancelled in Shopify */
+      await sleep(61000);
+      const oR = await mk(PH(15), "prepaid_cashfree", [{ sku: "TEST-REPL-07", price: 1999 }], 3 * 1440);
+      for (const to of ["shipped", "delivered"]) await call("POST", `/sandbox/orders/${oR.id}/advance`, { body: { to, days_ago: 1 } });
+      const ivR = await api2("POST", "/shopify/orders/invoice", { ids: [oR.id] });
+      const ofR = await staff("GET", `/order-offer?ref=${encodeURIComponent(oR.name)}`);
+      const lR = ofR.body.eligibility.lines[0].line_id;
+      const rr7 = await staff("POST", "/returns", { ref: oR.name, type: "replacement", reason: "defective", items: [{ line_id: lR, quantity: 1 }] });
+      const ro7 = await staff("POST", `/returns/${rr7.body._id}/replacement-order`, {});
+      check("R4 guard: replacement return with its (unshipped) replacement order", !!ivR.body.results?.[0]?.invoiceId && rr7.status === 201 && !!ro7.body.order?.id, `HTTP ${rr7.status} ${ro7.status} ${ro7.body.message || ""}`);
+      const n0 = await staff("POST", `/returns/${rr7.body._id}/refund-instead`, { method: "store_credit" });
+      check("refund instead: a note is required → 400", n0.status === 400, `HTTP ${n0.status}`);
+      const cv = await staff("POST", `/returns/${rr7.body._id}/refund-instead`, { method: "store_credit", note: "customer doesn't want another one" });
+      check("refund instead: linked refund return made, waiting (replacement still out)", cv.status === 200 && cv.body.waits === true && cv.body.refund?.stage === "refund_waiting" && cv.body.refund.convertedFrom?.number === rr7.body.number, `HTTP ${cv.status} ${cv.body.message || ""} · ${cv.body.refund?.stage}`);
+      const ro7doc = await ShopifyOrder.findById(ro7.body.order.id).lean();
+      check("refund instead: the replacement order is put on hold", !!ro7doc.replacement?.hold, JSON.stringify(ro7doc.replacement?.hold || null));
+      const pay0 = await staff("POST", `/returns/${cv.body.refund?._id}/refund-issued`, { ref: "x" });
+      check("refund instead: can't be paid while the replacement isn't cancelled → 409", pay0.status === 409, `HTTP ${pay0.status}`);
+      const cv2 = await staff("POST", `/returns/${rr7.body._id}/refund-instead`, { method: "store_credit", note: "again" });
+      check("refund instead: never twice on one return → 409", cv2.status === 409, `HTTP ${cv2.status}`);
+      const third = await staff("POST", "/returns", { ref: oR.name, type: "return", reason: "defective", items: [{ line_id: lR, quantity: 1 }], exception: "self-test" });
+      check("refund instead: the item can't be requested a third time → 409", third.status === 409, `HTTP ${third.status} ${third.body.message || ""}`);
+      await call("POST", `/sandbox/orders/${ro7.body.order.id}/advance`, { body: { to: "cancelled" } });
+      let w7 = null;
+      for (let i = 0; i < 8; i++) {
+        await wait(1500);
+        w7 = (await staff("GET", `/returns/${cv.body.refund._id}`)).body;
+        if (w7.stage !== "refund_waiting") break;
+      }
+      const cn7 = w7?.credit?.id ? await CreditNote.findById(w7.credit.id).lean() : null;
+      check("refund instead: replacement cancelled → refund to issue, credit note for that item", w7?.stage === "refund_pending" && !!cn7 && cn7.lineItems.length === 1 && cn7.lineItems[0].quantity === 1, `${w7?.stage} · ${JSON.stringify(w7?.credit || null)}`);
+      const pay1 = await staff("POST", `/returns/${cv.body.refund._id}/refund-issued`, { ref: "SC-7" });
+      check("refund instead: now it can be paid → refunded", pay1.status === 200 && pay1.body.stage === "refunded", `HTTP ${pay1.status} ${pay1.body.message || ""}`);
     }
     /* ---- Connect with Amazon (OAuth): addresses, and a callback with a wrong state is refused ---- */
     {

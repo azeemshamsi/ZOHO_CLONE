@@ -330,6 +330,13 @@ shopifyOrderSchema.pre("save", function () {
   };
 });
 shopifyOrderSchema.post("save", function (doc) {
+  // "Refund instead" (R4): a free replacement cancelled → refunds waiting for that make their credit note and become payable.
+  if (doc.replacement && doc.status === "cancelled")
+    setImmediate(() =>
+      require("../utils/returns/refundInstead")
+        .onReplacementCancelled(doc._id)
+        .catch((e) => console.error(`[refund instead] ${doc.name}: ${e.message}`)),
+    );
   // A free replacement that has just shipped: its items leave OrdexaGo's stock once (utils/returns/replacementStock).
   if (doc.replacement && !doc.replacement.stockOut && doc.status !== "cancelled")
     setImmediate(() =>

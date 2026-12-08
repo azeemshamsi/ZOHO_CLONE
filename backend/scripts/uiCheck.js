@@ -126,7 +126,7 @@ async function main() {
 
   await page.goto(`${APP}/customer-app`, { waitUntil: "networkidle" });
   check("Customer App page opens", await page.getByText("Customer App").first().isVisible(), page.url());
-  const tabs = ["Return requests", "Cancellations", "Reviews", "Rules", "API keys", "Webhooks"];
+  const tabs = ["Return requests", "Inwarding & QC", "Damaged stock", "Missing claims", "Cancellations", "Reviews", "Rules", "API keys", "Webhooks"];
   for (const t of tabs) check(`tab "${t}" shown to admin`, await page.getByRole("button", { name: t, exact: true }).isVisible());
 
   /* Return requests: open, media, approve → pickup → picked up → close, refund issued */
@@ -168,10 +168,17 @@ async function main() {
   await modal.getByRole("button", { name: "Picked up", exact: true }).click();
   await modal.getByRole("button", { name: "Save", exact: true }).click();
   await toastOk();
-  await modal.getByRole("button", { name: "Close (received / replaced)…" }).click();
+  await modal.getByRole("button", { name: "Received at the warehouse…" }).click();
   await modal.getByRole("button", { name: "Save", exact: true }).click();
   await toastOk();
-  check("closed (completed)", await modal.getByText("Completed").first().isVisible());
+  check("R4: received → waits for QC (refund not payable yet)", (await modal.getByRole("button", { name: "Quality check…" }).isVisible()) && (await modal.getByText("after the quality check").isVisible()));
+  await modal.getByRole("button", { name: "Quality check…" }).click();
+  await page.waitForTimeout(1200);
+  check("R4: QC panel shows the line with good / damaged / missing", (await modal.getByText(/expected \d+/).first().isVisible()) && (await modal.getByRole("button", { name: "Complete QC" }).isVisible()));
+  await shot("qc-panel");
+  await modal.getByRole("button", { name: "Complete QC" }).click();
+  await page.waitForTimeout(1500);
+  check("R4: QC done → refund to issue", await modal.getByText(/QC done/).first().isVisible());
   await modal.getByRole("button", { name: "I've issued it in Shopify / Cashfree" }).click();
   await toastOk();
   check("refund marked issued", await modal.getByText(/issued/).first().isVisible());
@@ -189,7 +196,7 @@ async function main() {
   await toastOk();
   check("rejected", await modal.getByText("Rejected").first().isVisible());
   await closeModal();
-  const STAGE_TABS = ["Accepted", "Pickup scheduled", "On the way back", "Received", "Refund to issue", "Completed", "Rejected", "Cancelled", "All", "Waiting for you"];
+  const STAGE_TABS = ["Accepted", "Pickup scheduled", "On the way back", "Received — QC to do", "Refund waits", "Refund to issue", "Completed", "Rejected", "Cancelled", "All", "Waiting for you"];
   for (const s of STAGE_TABS) {
     await page.getByRole("button", { name: new RegExp(`^${s}( \\d+)?$`) }).first().click();
     await page.waitForTimeout(500);
@@ -285,6 +292,18 @@ async function main() {
   await page.getByRole("button", { name: "Approved", exact: true }).click();
   await page.waitForTimeout(800);
   check("review approved", await page.locator(".card .card", { hasText: `UI check review ${run}` }).isVisible());
+
+  /* R4: inwarding, damaged stock and claims screens open */
+  await tab("Inwarding & QC");
+  await page.getByRole("button", { name: "Open / continue today's sheet" }).click();
+  await page.waitForTimeout(1000);
+  check("R4: inwarding sheet opens with the scan box", (await page.getByText(/^RIM-\d{4}/).first().isVisible()) && (await page.getByPlaceholder(/Scan or type/).isVisible()));
+  await shot("inwarding");
+  await tab("Damaged stock");
+  check("R4: damaged stock screen", await page.getByText(/never offered for sale/).isVisible());
+  await tab("Missing claims");
+  check("R4: claims screen", await page.getByRole("button", { name: "Filed", exact: true }).isVisible());
+  check("R4: screens load without API errors", !apiFails.some((x) => /inward-sheets|damaged-stock|claims/.test(x)), apiFails.filter((x) => /inward-sheets|damaged-stock|claims/.test(x)).join("; "));
 
   /* Rules: change and put back */
   await tab("Rules");

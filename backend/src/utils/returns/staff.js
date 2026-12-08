@@ -20,7 +20,6 @@ const E = require("./engine");
 const S = require("./service");
 
 const err = S.err;
-const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const r2 = (n) => Math.round((Number(n) + Number.EPSILON) * 100) / 100;
 const EDITABLE = ["requested", "accepted", "pickup_scheduled"];
 // Stage groups shown as tabs (each tab = one or more stages).
@@ -30,6 +29,7 @@ const TABS = {
   pickup_scheduled: ["pickup_scheduled"],
   in_transit: ["picked_up", "in_transit", "rto_in_transit"],
   received: ["received", "qc_completed"],
+  refund_waiting: ["refund_waiting"],
   refund_pending: ["refund_pending"],
   completed: ["refunded", "completed"],
   rejected: ["rejected"],
@@ -41,32 +41,33 @@ async function list(org, { tab = "requested", q = "", type = "", source = "", li
   const base = { organization: org };
   if (type) base.type = type;
   if (source) base.source = source;
-  const f = { ...base };
   const s = String(q || "").trim();
+  // Searched here, not in the database (the live database doesn't run regular expressions): the newest returns
+  // of the company with their orders' customer name and AWB.
+  let all = await AppReturn.find(base).sort({ createdAt: -1 }).limit(s ? 5000 : 20000).lean();
   if (s) {
-    const rx = new RegExp(esc(s.replace(/^#/, "")), "i");
+    const needle = s.replace(/^#/, "").toLowerCase();
     const digits = s.replace(/\D/g, "");
-    // customer name / order AWB live on the order
-    const orders = await ShopifyOrder.find({ organization: org, $or: [{ "customer.name": rx }, { "shipment.awb": s }, { name: rx }] }, { _id: 1 })
-      .limit(200)
-      .lean();
-    f.$or = [{ number: rx }, { orderName: rx }, { "pickup.awb": s }, { order: { $in: orders.map((o) => o._id) } }, ...(digits.length >= 6 ? [{ phoneNorm: new RegExp(esc(digits.slice(-10))) }] : [])];
+    const orders = new Map((await ShopifyOrder.find({ _id: { $in: [...new Set(all.map((r) => String(r.order)))] } }, { "customer.name": 1, "shipment.awb": 1, name: 1 }).lean()).map((o) => [String(o._id), o]));
+    all = all.filter((r) => {
+      const o = orders.get(String(r.order)) || {};
+      return (
+        String(r.number || "").toLowerCase().includes(needle) ||
+        String(r.orderName || "").toLowerCase().replace(/^#/, "").includes(needle) ||
+        String(r.pickup?.awb || "").toLowerCase() === s.toLowerCase() ||
+        String(o.shipment?.awb || "").toLowerCase() === s.toLowerCase() ||
+        String(o.customer?.name || "").toLowerCase().includes(needle) ||
+        (digits.length >= 6 && String(r.phoneNorm || "").includes(digits.slice(-10)))
+      );
+    });
   }
-  // tab filter (old records without a stage count by their status)
-  const stagesOf = (t) => TABS[t] || [];
-  const stageFilter = (t) => ({ $or: [{ stage: { $in: stagesOf(t) } }, { stage: { $exists: false }, status: { $in: [...new Set(stagesOf(t).map(E.statusOfStage))] } }] });
-  const where = tab && tab !== "all" ? { $and: [f, stageFilter(tab)] } : f;
-  const rows = await AppReturn.find(where).sort({ createdAt: -1 }).limit(Math.min(500, limit)).lean();
-  // counts per tab (with the type / source filter and the search)
-  const agg = await AppReturn.aggregate([{ $match: f }, { $group: { _id: { stage: "$stage", status: "$status" }, n: { $sum: 1 } } }]);
   const counts = Object.fromEntries(Object.keys(TABS).map((t) => [t, 0]));
-  counts.all = 0;
-  for (const a of agg) {
-    const st = E.stageOf(a._id);
-    const t = Object.keys(TABS).find((k) => TABS[k].includes(st));
-    if (t) counts[t] += a.n;
-    counts.all += a.n;
+  counts.all = all.length;
+  for (const r of all) {
+    const t = Object.keys(TABS).find((k) => TABS[k].includes(E.stageOf(r)));
+    if (t) counts[t] += 1;
   }
+  const rows = (tab && tab !== "all" ? all.filter((r) => (TABS[tab] || []).includes(E.stageOf(r))) : all).slice(0, Math.min(500, limit));
   return { list: rows.map((r) => ({ ...r, stage: E.stageOf(r), stageLabel: E.STAGES[E.stageOf(r)]?.label })), counts, tabs: Object.keys(TABS) };
 }
 

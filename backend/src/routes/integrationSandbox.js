@@ -50,7 +50,7 @@ router.post(
 router.post(
   "/orders/:ref/advance",
   ah(async (req, res) => {
-    const d = check(Joi.object({ to: Joi.string().valid("packed", "ready_to_ship", "shipped", "out_for_delivery", "delivered", "rto", "cod_paid").required(), days_ago: Joi.number().min(0).max(60).default(0) }), req.body);
+    const d = check(Joi.object({ to: Joi.string().valid("packed", "ready_to_ship", "shipped", "out_for_delivery", "delivered", "rto", "cod_paid", "cancelled").required(), days_ago: Joi.number().min(0).max(60).default(0) }), req.body);
     const o = await require("./integrationApi").findOrder(req.org, req.params.ref);
     await require("../utils/integration/sandboxOps").advance(o, d.to, { daysAgo: d.days_ago });
     res.locals.changed = { sandboxOrder: o.name, to: d.to };

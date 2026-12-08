@@ -105,7 +105,8 @@ const TABS = [
   ["accepted", "Accepted"],
   ["pickup_scheduled", "Pickup scheduled"],
   ["in_transit", "On the way back"],
-  ["received", "Received"],
+  ["received", "Received — QC to do"],
+  ["refund_waiting", "Refund waits"],
   ["refund_pending", "Refund to issue"],
   ["completed", "Completed"],
   ["rejected", "Rejected"],
@@ -125,6 +126,8 @@ const STAGE_CLS = {
   refunded: "pill-green",
   rejected: "pill-red",
   refund_pending: "pill-amber",
+  refund_waiting: "pill-amber",
+  received: "pill-amber",
 };
 const typeLabel = (t) => (TYPES.find((x) => x[0] === t) || [t, t])[1];
 const SOURCE = {
@@ -403,7 +406,498 @@ function PickupPanel({ ret, onDone, onBack }) {
   );
 }
 
+/* ---------------- R4: quality check, inwarding, damaged stock, claims ---------------- */
+// Upload one staff photo (raw image body) → its media id.
+async function uploadPhoto(file) {
+  const r = await api.post("/app-requests/media", file, { headers: { "Content-Type": file.type || "image/jpeg" } });
+  return r.data.id;
+}
+// QC of one received return: per line good / damaged / missing, rack for the good units, note, photos.
+function QcPanel({ id, onDone, onBack }) {
+  const [d, setD] = useState(null);
+  const [lines, setLines] = useState([]);
+  const [busy, setBusy] = useState("");
+  const load = () =>
+    api
+      .get(`/app-requests/returns/${id}/qc`)
+      .then((r) => {
+        setD(r.data);
+        setLines(r.data.lines.map((l) => ({ ...l, rack: l.rack || r.data.hints?.lines?.find((h) => h.lineId === l.lineId)?.suggested || "" })));
+      })
+      .catch((e) => toast(errMsg(e), "error"));
+  useEffect(() => {
+    load();
+  }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!d) return <Spinner />;
+  const set = (i, k, v) => setLines(lines.map((l, j) => (j === i ? { ...l, [k]: v } : l)));
+  const num = (v) => Math.max(0, parseInt(v, 10) || 0);
+  const save = async (complete) => {
+    setBusy(complete ? "complete" : "save");
+    try {
+      const body = { complete, lines: lines.map((l) => ({ lineId: l.lineId, good: num(l.good), damaged: num(l.damaged), missing: num(l.missing), rack: l.rack || "", note: l.note || "", photos: l.photos || [] })) };
+      const r = await api.put(`/app-requests/returns/${id}/qc`, body);
+      toast(complete ? `QC done — ${r.data.stageLabel || r.data.stage?.replace(/_/g, " ")}` : "Saved");
+      if (complete) onDone(r.data);
+      else load();
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+    setBusy("");
+  };
+  const addPhoto = async (i, files) => {
+    setBusy(`photo${i}`);
+    try {
+      const ids = [];
+      for (const f of files) ids.push(await uploadPhoto(f));
+      set(i, "photos", [...(lines[i].photos || []), ...ids].slice(0, 10));
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+    setBusy("");
+  };
+  const done = d.state === "done";
+  return (
+    <div className="card" style={{ marginTop: 8 }}>
+      <h4 style={{ marginTop: 0 }}>Quality check — {d.number}</h4>
+      {d.state === "error" && <p className="text-red small">Last try stopped: {d.message}. What was done is kept — complete it again.</p>}
+      {d.media?.length > 0 && (
+        <div className="small" style={{ marginBottom: 8 }}>
+          <div className="muted">The customer's photos / video:</div>
+          <Media list={d.media} />
+        </div>
+      )}
+      {lines.map((l, i) => {
+        const h = d.hints?.lines?.find((x) => x.lineId === l.lineId) || {};
+        const total = num(l.good) + num(l.damaged) + num(l.missing);
+        return (
+          <div key={l.lineId} className="card" style={{ marginBottom: 8, background: "#fafafa" }}>
+            <strong>
+              {l.sku} — {l.title}
+            </strong>{" "}
+            <span className="muted small">expected {l.expected}{h.item ? ` · OrdexaGo item: ${h.item}` : " · no OrdexaGo item for this SKU"}{h.item && !h.tracked ? " (doesn't track stock)" : ""}</span>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 6, alignItems: "end" }}>
+              {[["good", "Good"], ["damaged", "Damaged"], ["missing", "Missing"]].map(([k, lab]) => (
+                <Field key={k} label={lab}>
+                  <input type="number" min="0" style={{ width: 80 }} disabled={done} value={l[k]} onChange={(e) => set(i, k, e.target.value)} />
+                </Field>
+              ))}
+              <Field label="Rack for the good units">
+                <select value={l.rack} disabled={done || !num(l.good)} onChange={(e) => set(i, "rack", e.target.value)}>
+                  <option value="">Unassigned</option>
+                  {(h.racks || []).map((x) => (
+                    <option key={x.id} value={x.id}>
+                      {x.code} (has {x.qty})
+                    </option>
+                  ))}
+                  {(d.hints?.racks || [])
+                    .filter((x) => !(h.racks || []).some((y) => y.id === x.id))
+                    .map((x) => (
+                      <option key={x.id} value={x.id}>
+                        {x.code}
+                      </option>
+                    ))}
+                </select>
+              </Field>
+              <span className={`small ${total === l.expected ? "muted" : "text-red"}`}>
+                {total} of {l.expected}
+              </span>
+            </div>
+            <Field label={num(l.damaged) || num(l.missing) ? "Note (needed: what is damaged / missing)" : "Note"}>
+              <input value={l.note} disabled={done} onChange={(e) => set(i, "note", e.target.value)} />
+            </Field>
+            <div className="small" style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+              {(l.photos || []).length > 0 && <Media list={l.photos.map((x) => ({ id: x, kind: "image" }))} />}
+              {!done && (
+                <label className="btn btn-sm">
+                  {busy === `photo${i}` ? "Uploading…" : "Add photo"}
+                  <input type="file" accept="image/*" capture="environment" multiple hidden onChange={(e) => e.target.files?.length && addPhoto(i, [...e.target.files])} />
+                </label>
+              )}
+            </div>
+          </div>
+        );
+      })}
+      {done ? (
+        <QcResult r={{ qc: { state: d.state, results: d.results } }} />
+      ) : (
+        <>
+          <p className="small muted">
+            Completing puts the good units back for sale (on the rack chosen), the damaged ones into “Damaged stock”, makes a claim for anything missing and — for a refund return — the credit note for the received units. It can't be undone.
+          </p>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button className="btn btn-primary" disabled={!!busy} onClick={() => save(true)}>
+              {busy === "complete" ? "Completing…" : "Complete QC"}
+            </button>
+            <button className="btn" disabled={!!busy} onClick={() => save(false)}>
+              Save draft
+            </button>
+            <button className="btn" onClick={onBack}>
+              Back
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+function QcResult({ r }) {
+  const x = r.qc?.results;
+  if (!x) return null;
+  return (
+    <div className="small" style={{ margin: "6px 0" }}>
+      <strong>QC {r.qc.state === "done" ? "done" : r.qc.state}:</strong>{" "}
+      {[x.stock?.good && `stock back ${x.stock.good}`, x.stock?.damaged && `damaged ${x.stock.damaged}`, (x.putAway || []).length && `put away ${x.putAway.map((p) => `${p.qty} × ${p.sku} → ${p.rack}`).join(", ")}`, x.creditNote && `credit note ${x.creditNote.number}`, x.claim && `claim ${x.claim.number} (${money(x.claim.amount)})`].filter(Boolean).join(" · ") || "nothing to move"}
+      {(x.warnings || []).map((w) => (
+        <div key={w} className="text-red">
+          {w}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// Inwarding: one sheet per sitting; scan / type return no., pickup AWB or order no.; QC from the list.
+function Inwarding() {
+  const [sheet, setSheet] = useState(null);
+  const [past, setPast] = useState([]);
+  const [ref, setRef] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [qc, setQc] = useState(null);
+  const loadPast = () => api.get("/app-requests/inward-sheets").then((r) => setPast(r.data)).catch(() => {});
+  useEffect(() => {
+    loadPast();
+  }, []);
+  const openSheet = async () => {
+    try {
+      setSheet((await api.post("/app-requests/inward-sheets", {})).data);
+      loadPast();
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+  };
+  const view = async (id) => {
+    try {
+      setSheet((await api.get(`/app-requests/inward-sheets/${id}`)).data);
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+  };
+  const add = async (e) => {
+    e.preventDefault();
+    if (!ref.trim()) return;
+    setBusy(true);
+    try {
+      const r = await api.post(`/app-requests/inward-sheets/${sheet._id}/add`, { ref: ref.trim() });
+      setSheet(r.data.sheet);
+      toast(r.data.already ? `${r.data.added} is already on this sheet` : `${r.data.added} checked in`);
+      setRef("");
+    } catch (er) {
+      toast(errMsg(er), "error");
+    }
+    setBusy(false);
+  };
+  const closeSheet = async () => {
+    try {
+      setSheet((await api.post(`/app-requests/inward-sheets/${sheet._id}/close`, {})).data);
+      loadPast();
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+  };
+  return (
+    <div className="card">
+      {!sheet ? (
+        <>
+          <p className="small muted">Returned parcels are checked in on a sheet, then each gets its quality check. Stock comes back only through the QC.</p>
+          <button className="btn btn-primary" onClick={openSheet}>
+            Open / continue today's sheet
+          </button>
+          {past.length > 0 && (
+            <table className="table small" style={{ marginTop: 12 }}>
+              <thead>
+                <tr>
+                  <th>Sheet</th>
+                  <th>Opened</th>
+                  <th>By</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {past.map((x) => (
+                  <tr key={x._id} className="clickable" onClick={() => view(x._id)}>
+                    <td>{x.number}</td>
+                    <td>{when(x.createdAt)}</td>
+                    <td>{x.createdBy}</td>
+                    <td>{x.status}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </>
+      ) : (
+        <>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+            <h4 style={{ margin: 0 }}>
+              {sheet.number} <span className="pill">{sheet.status}</span>
+            </h4>
+            <div style={{ display: "flex", gap: 8 }}>
+              {sheet.status === "open" && (
+                <button className="btn" onClick={closeSheet}>
+                  Close sheet
+                </button>
+              )}
+              <button className="btn" onClick={() => (setSheet(null), loadPast())}>
+                All sheets
+              </button>
+            </div>
+          </div>
+          {sheet.status === "open" && (
+            <form onSubmit={add} style={{ display: "flex", gap: 8, margin: "10px 0" }}>
+              <input autoFocus placeholder="Scan or type: return no. (RR-…), pickup AWB or order no." value={ref} onChange={(e) => setRef(e.target.value)} style={{ flex: 1 }} />
+              <button className="btn btn-primary" disabled={busy}>
+                Check in
+              </button>
+            </form>
+          )}
+          <table className="table small">
+            <thead>
+              <tr>
+                <th>Return</th>
+                <th>Order</th>
+                <th>AWB</th>
+                <th>Items</th>
+                <th>Stage</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {sheet.entries.map((x) => (
+                <tr key={x.number}>
+                  <td>{x.number}</td>
+                  <td>{x.orderName}</td>
+                  <td>{x.awb || "—"}</td>
+                  <td>{x.items}</td>
+                  <td>
+                    <span className={`pill ${STAGE_CLS[x.stage] || ""}`}>{String(x.stage || "").replace(/_/g, " ")}</span>
+                  </td>
+                  <td>
+                    {x.stage === "received" && (
+                      <button className="btn btn-sm btn-primary" onClick={() => setQc(x.return)}>
+                        {x.qcState === "error" ? "Finish QC" : "QC…"}
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+              {!sheet.entries.length && (
+                <tr>
+                  <td colSpan={6} className="muted">
+                    Nothing checked in yet.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </>
+      )}
+      <Modal open={!!qc} wide title="Quality check" onClose={() => setQc(null)}>
+        {qc && <QcPanel id={qc} onBack={() => setQc(null)} onDone={() => (setQc(null), view(sheet._id))} />}
+      </Modal>
+    </div>
+  );
+}
+
+// Damaged stock (this company's): write off or put back for sale after repair.
+function DamagedStock() {
+  const [rows, setRows] = useState(null);
+  const [act, setAct] = useState(null); // { row, action, qty, note }
+  const [busy, setBusy] = useState(false);
+  const load = () => api.get("/app-requests/damaged-stock").then((r) => setRows(r.data)).catch((e) => toast(errMsg(e), "error"));
+  useEffect(() => {
+    load();
+  }, []);
+  if (!rows) return <Spinner />;
+  const go = async () => {
+    setBusy(true);
+    try {
+      await api.post(`/app-requests/damaged-stock/${act.row.item}`, { action: act.action, qty: parseInt(act.qty, 10) || 0, note: act.note || "" });
+      toast(act.action === "write_off" ? "Written off" : "Back for sale");
+      setAct(null);
+      load();
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+    setBusy(false);
+  };
+  return (
+    <div className="card">
+      <p className="small muted">Damaged units from returns' QC. They stay in the books (warehouse “Damaged stock”) but are never offered for sale on Shopify, Amazon or Flipkart.</p>
+      <table className="table small">
+        <thead>
+          <tr>
+            <th>SKU</th>
+            <th>Item</th>
+            <th className="num">Damaged</th>
+            <th />
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((x) => (
+            <tr key={x.item}>
+              <td>{x.sku}</td>
+              <td>{x.name}</td>
+              <td className="num">{x.qty}</td>
+              <td>
+                <button className="btn btn-sm" onClick={() => setAct({ row: x, action: "restock", qty: x.qty, note: "" })}>
+                  Repaired — back for sale
+                </button>{" "}
+                <button className="btn btn-sm btn-danger" onClick={() => setAct({ row: x, action: "write_off", qty: x.qty, note: "" })}>
+                  Write off
+                </button>
+              </td>
+            </tr>
+          ))}
+          {!rows.length && (
+            <tr>
+              <td colSpan={4} className="muted">
+                No damaged stock.
+              </td>
+            </tr>
+          )}
+        </tbody>
+      </table>
+      <Modal open={!!act} title={act ? `${act.action === "write_off" ? "Write off" : "Back for sale"}: ${act.row.sku}` : ""} onClose={() => setAct(null)}>
+        {act && (
+          <div className="form">
+            <Field label={`Quantity (up to ${act.row.qty})`}>
+              <input type="number" min="1" max={act.row.qty} value={act.qty} onChange={(e) => setAct({ ...act, qty: e.target.value })} />
+            </Field>
+            <Field label={act.action === "write_off" ? "Why (needed)" : "Note"}>
+              <input value={act.note} onChange={(e) => setAct({ ...act, note: e.target.value })} />
+            </Field>
+            <button className={`btn ${act.action === "write_off" ? "btn-danger" : "btn-primary"}`} disabled={busy || (act.action === "write_off" && !act.note.trim())} onClick={go}>
+              {act.action === "write_off" ? "Write off" : "Put back for sale"}
+            </button>
+          </div>
+        )}
+      </Modal>
+    </div>
+  );
+}
+
+// Missing-stock claims from QC: file with the courier (ref), settled (amount) or rejected.
+function Claims() {
+  const [rows, setRows] = useState(null);
+  const [status, setStatus] = useState("");
+  const [act, setAct] = useState(null); // { c, status, ref, settledAmount, note }
+  const load = () => api.get("/app-requests/claims", { params: { status } }).then((r) => setRows(r.data)).catch((e) => toast(errMsg(e), "error"));
+  useEffect(() => {
+    load();
+  }, [status]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!rows) return <Spinner />;
+  const go = async () => {
+    try {
+      const body = { status: act.status, note: act.note || "" };
+      if (act.status === "filed") body.ref = act.ref || "";
+      if (act.status === "settled") body.settledAmount = Number(act.settledAmount);
+      await api.put(`/app-requests/claims/${act.c._id}`, body);
+      toast("Saved");
+      setAct(null);
+      load();
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+  };
+  const NEXT = { open: [["filed", "Filed with the courier"], ["rejected", "Rejected"]], filed: [["settled", "Settled"], ["rejected", "Rejected"], ["open", "Back to open"]], rejected: [["open", "Reopen"]], settled: [] };
+  return (
+    <div className="card">
+      <div style={{ display: "flex", gap: 6, marginBottom: 10 }}>
+        {[["", "All"], ["open", "Open"], ["filed", "Filed"], ["settled", "Settled"], ["rejected", "Rejected"]].map(([k, l]) => (
+          <button key={k} className={`btn btn-sm${status === k ? " btn-primary" : ""}`} onClick={() => setStatus(k)}>
+            {l}
+          </button>
+        ))}
+      </div>
+      <table className="table small">
+        <thead>
+          <tr>
+            <th>Claim</th>
+            <th>Return / order</th>
+            <th>Courier · AWB</th>
+            <th>Missing</th>
+            <th className="num">Value</th>
+            <th>Status</th>
+            <th />
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((c) => (
+            <tr key={c._id}>
+              <td>
+                {c.number}
+                <div className="muted">{when(c.createdAt)}</div>
+              </td>
+              <td>
+                {c.returnNumber} · {c.orderName}
+              </td>
+              <td>
+                {c.courier || "—"} {c.awb}
+              </td>
+              <td>{c.lines.map((l) => `${l.quantity} × ${l.sku}`).join(", ")}</td>
+              <td className="num">{money(c.amount)}</td>
+              <td>
+                {c.status}
+                {c.ref ? ` (${c.ref})` : ""}
+                {c.status === "settled" ? ` ${money(c.settledAmount)}` : ""}
+              </td>
+              <td>
+                {NEXT[c.status].map(([k, l]) => (
+                  <button key={k} className="btn btn-sm" onClick={() => setAct({ c, status: k, ref: c.ref || "", settledAmount: "", note: "" })}>
+                    {l}
+                  </button>
+                ))}
+              </td>
+            </tr>
+          ))}
+          {!rows.length && (
+            <tr>
+              <td colSpan={7} className="muted">
+                No claims.
+              </td>
+            </tr>
+          )}
+        </tbody>
+      </table>
+      <Modal open={!!act} title={act ? `${act.c.number}: ${act.status}` : ""} onClose={() => setAct(null)}>
+        {act && (
+          <div className="form">
+            {act.status === "filed" && (
+              <Field label="Courier's claim / ticket number">
+                <input value={act.ref} onChange={(e) => setAct({ ...act, ref: e.target.value })} />
+              </Field>
+            )}
+            {act.status === "settled" && (
+              <Field label="Amount the courier paid (₹)">
+                <input type="number" min="0" value={act.settledAmount} onChange={(e) => setAct({ ...act, settledAmount: e.target.value })} />
+              </Field>
+            )}
+            <Field label="Note">
+              <input value={act.note} onChange={(e) => setAct({ ...act, note: e.target.value })} />
+            </Field>
+            <button className="btn btn-primary" disabled={act.status === "settled" && act.settledAmount === ""} onClick={go}>
+              Save
+            </button>
+          </div>
+        )}
+      </Modal>
+    </div>
+  );
+}
+
 function Requests() {
+  const { user } = useAuth();
+  const admin = !!(user?.superadmin || user?.role === "admin");
   const [params, setParams] = useSearchParams();
   const [tab, setTab] = useState("requested");
   const [q, setQ] = useState("");
@@ -751,6 +1245,25 @@ function Requests() {
                 {open.challan ? ` · delivery challan ${open.challan.number} (₹0${open.challan.status === "cancelled" ? ", cancelled" : ""})` : ""}
               </p>
             )}
+            {open.converted?.number && (
+              <p className="small">
+                <span className="pill pill-amber">Converted</span> refund instead → <strong>{open.converted.number}</strong> ({open.converted.by}, {when(open.converted.at)}: {open.converted.note})
+              </p>
+            )}
+            {open.convertedFrom?.number && (
+              <p className="small">
+                Refund instead of <strong>{open.convertedFrom.number}</strong>
+                {st === "refund_waiting" && open.waitsFor && (
+                  <span className="text-red">
+                    {" "}
+                    — waits until {open.waitsFor.orderName} is {open.waitsFor.kind === "cancel" ? "cancelled in Shopify" : `back and through QC (${open.waitsFor.returnNumber || "its return"})`}
+                  </span>
+                )}
+              </p>
+            )}
+            {open.inward?.number && <p className="small muted">Checked in on {open.inward.number} ({when(open.inward.at)}, {open.inward.by})</p>}
+            {open.qc?.results && <QcResult r={open} />}
+            {open.credit?.number && !open.qc?.results?.creditNote && <p className="small">Credit note {open.credit.number}</p>}
             {open.decision?.refundMethod && (
               <p className="small">
                 Refund decided:{" "}
@@ -770,6 +1283,10 @@ function Requests() {
                       undo
                     </button>
                   </>
+                ) : open.decision.refundMethod !== "none" && st === "refund_waiting" ? (
+                  <span className="muted">not payable yet</span>
+                ) : open.decision.refundMethod !== "none" && st === "received" ? (
+                  <span className="muted">after the quality check</span>
                 ) : open.decision.refundMethod !== "none" ? (
                   <button className="link-btn small" onClick={() => refunded(false)}>
                     I've issued it in Shopify / Cashfree
@@ -787,6 +1304,37 @@ function Requests() {
             </div>
             {mode === "pickup" ? (
               <PickupPanel ret={open} onBack={() => setMode(null)} onDone={() => (setMode(null), show(open._id), load())} />
+            ) : mode === "qc" ? (
+              <QcPanel id={open._id} onBack={() => setMode(null)} onDone={() => (setMode(null), show(open._id), load())} />
+            ) : mode === "refund_instead" ? (
+              <div className="card" style={{ marginTop: 8 }}>
+                <p className="small">
+                  The customer gets their money back instead of the replacement. {open.number} is kept (marked converted) and a linked refund return is made for {open.items.map((i) => `${i.quantity} × ${i.sku}`).join(", ")}. The refund can be issued only once {open.replacementOrder?.label} is cancelled in Shopify, or — if it was delivered — once it comes back and passes QC.
+                </p>
+                <div className="row-2">
+                  <Field label="Refund method">
+                    <select value={act?.method || "store_credit"} onChange={(e) => setAct({ ...(act || {}), method: e.target.value })}>
+                      <option value="store_credit">Store credit (wallet)</option>
+                      <option value="bank">Bank (deduction per policy)</option>
+                    </select>
+                  </Field>
+                  <Field label="Why (needed — in the history and the audit log)" required>
+                    <input value={act?.note || ""} onChange={(e) => setAct({ ...(act || {}), note: e.target.value })} />
+                  </Field>
+                </div>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <button
+                    className="btn btn-primary"
+                    disabled={saving || !act?.note?.trim()}
+                    onClick={() => run(() => api.post(`/app-requests/returns/${open._id}/refund-instead`, { note: act.note, method: act.method || "store_credit" }), "Refund return made")}
+                  >
+                    Make the refund return
+                  </button>
+                  <button className="btn" onClick={() => (setMode(null), setAct(null))}>
+                    Back
+                  </button>
+                </div>
+              </div>
             ) : mode === "edit" ? null : mode ? (
               <div className="card" style={{ marginTop: 8 }}>
                 {mode === "replace" ? (
@@ -853,9 +1401,19 @@ function Requests() {
                     Picked up
                   </button>
                 )}
-                {["approved", "pickup_booked", "picked_up"].includes(open.status) && (
+                {["approved", "pickup_booked", "picked_up"].includes(open.status) && st !== "refund_waiting" && (
                   <button className="btn" onClick={() => setAct({ action: "closed", note: "", refundMethod: open.decision?.refundMethod || "" })}>
-                    Close (received / replaced)…
+                    Received at the warehouse…
+                  </button>
+                )}
+                {st === "received" && (
+                  <button className="btn btn-primary" onClick={() => setMode("qc")}>
+                    Quality check…
+                  </button>
+                )}
+                {admin && ["replacement", "exchange"].includes(open.type) && open.replacementOrder?.label && !open.converted && !["rejected", "cancelled"].includes(st) && (
+                  <button className="btn" onClick={() => (setMode("refund_instead"), setAct({ note: "", method: "store_credit" }))}>
+                    Refund instead…
                   </button>
                 )}
                 {["replacement", "exchange"].includes(open.type) && !open.replacementOrder?.label && !["requested", "rejected", "cancelled"].includes(st) && (
@@ -1822,6 +2380,9 @@ export default function CustomerApp() {
   const admin = !!(user?.superadmin || user?.role === "admin");
   const tabs = [
     ["requests", "Return requests"],
+    ["inward", "Inwarding & QC"],
+    ["damaged", "Damaged stock"],
+    ["claims", "Missing claims"],
     ["cancels", "Cancellations"],
     ["reviews", "Reviews"],
     ["policy", "Rules"],
@@ -1853,6 +2414,9 @@ export default function CustomerApp() {
         ))}
       </div>
       {tab === "requests" && <Requests />}
+      {tab === "inward" && <Inwarding />}
+      {tab === "damaged" && <DamagedStock />}
+      {tab === "claims" && <Claims />}
       {tab === "cancels" && <Cancels />}
       {tab === "reviews" && <Reviews />}
       {tab === "policy" && <Policy admin={admin} />}

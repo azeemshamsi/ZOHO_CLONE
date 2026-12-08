@@ -20,6 +20,8 @@ const STAGES = {
   received: { label: "Received at the warehouse", status: "closed", next: ["qc_completed"] },
   qc_completed: { label: "Checked (QC done)", status: "closed", next: ["refund_pending", "completed"] },
   refund_pending: { label: "Refund to issue", status: "closed", next: ["refunded"] },
+  // "Refund instead": the refund return waits until the replacement is cancelled in Shopify or comes back through QC
+  refund_waiting: { label: "Refund waits (replacement still with the customer)", status: "approved", next: ["refund_pending", "cancelled"] },
   refunded: { label: "Refund issued", status: "closed", next: ["completed"] },
   completed: { label: "Completed", status: "closed", next: [] },
   rejected: { label: "Rejected", status: "rejected", next: [] },
@@ -27,7 +29,7 @@ const STAGES = {
 };
 // Staff-only moves that undo a decision (with a reason, logged).
 const REOPEN = { rejected: "requested", cancelled: "requested", completed: "accepted" };
-const OPEN_STAGES = ["requested", "accepted", "pickup_scheduled", "picked_up", "in_transit", "rto_in_transit", "received", "qc_completed", "refund_pending", "refunded"];
+const OPEN_STAGES = ["requested", "accepted", "pickup_scheduled", "picked_up", "in_transit", "rto_in_transit", "received", "qc_completed", "refund_waiting", "refund_pending", "refunded"];
 // Stages that use up an item: it can't be requested again (everything but rejected / cancelled).
 const BLOCKING = [...OPEN_STAGES, "completed"];
 // The status the old records had → their stage.
