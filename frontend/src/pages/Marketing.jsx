@@ -1044,3 +1044,217 @@ function OptOuts({ writable }) {
     </>
   );
 }
+
+/* ====================================================================================================
+ * Abandoned carts (Cashfree One Click Checkout → WhatsApp reminders)
+ * ================================================================================================== */
+const AB_STATE = { waiting: ["Reminders due", "pill-amber"], recovered: ["Recovered", "pill-green"], stopped: ["Stopped", ""], done: ["All sent", ""] };
+const afterText = (m) => (m % 1440 === 0 ? `${m / 1440} day${m === 1440 ? "" : "s"}` : m % 60 === 0 ? `${m / 60} hour${m === 60 ? "" : "s"}` : `${m} minutes`);
+
+export function AbandonedCarts() {
+  const { user } = useAuth();
+  const writable = can(user, "marketing", "full");
+  const [d, setD] = useState(null);
+  const [s, setS] = useState(null);
+  const [tpls, setTpls] = useState([]);
+  const [secret, setSecret] = useState("");
+  const [carts, setCarts] = useState(null);
+  const [state, setState] = useState("");
+  const [busy, setBusy] = useState("");
+  const [test, setTest] = useState(null);
+  const loadCarts = (st = state) => api.get("/marketing/abandoned/carts", { params: st ? { state: st } : {} }).then((r) => setCarts(r.data)).catch((e) => toast(errMsg(e), "error"));
+  useEffect(() => {
+    Promise.all([api.get("/marketing/abandoned"), api.get("/marketing/templates")])
+      .then(([a, b]) => (setD(a.data), setS(a.data.settings), setTpls(b.data)))
+      .catch((e) => toast(errMsg(e), "error"));
+    loadCarts("");
+  }, []);
+  if (!d || !s) return <Spinner />;
+  const approved = tpls.filter((t) => t.status === "APPROVED");
+  const varOpts = Object.entries(d.vars);
+  const setStep = (n, patch) => setS({ ...s, steps: s.steps.map((x, i) => (i === n ? { ...x, ...patch } : x)) });
+  const save = async (extra = {}) => {
+    setBusy("save");
+    try {
+      const r = await api.put("/marketing/abandoned", { enabled: s.enabled, quiet: s.quiet, steps: s.steps.map((x) => ({ enabled: !!x.enabled, afterMin: Number(x.afterMin) || 60, template: x.template || "", language: x.language || "en", params: x.params || [], headerParam: x.headerParam || "", urlButtonParam: x.urlButtonParam || "" })), ...(secret ? { secret } : {}), ...extra });
+      setD(r.data);
+      setS(r.data.settings);
+      setSecret("");
+      toast("Saved");
+      return true;
+    } catch (e) {
+      toast(errMsg(e), "error");
+      return false;
+    } finally {
+      setBusy("");
+    }
+  };
+  return (
+    <>
+      <PageHeader title="Abandoned carts" subtitle="WhatsApp reminders for checkouts left in Cashfree's One Click Checkout — stopped as soon as the buyer orders, never to numbers that sent STOP.">
+        {writable && <button className="btn btn-primary" disabled={!!busy} onClick={() => save()}>{busy === "save" ? "Saving…" : "Save"}</button>}
+      </PageHeader>
+
+      <div className="card">
+        <div className="card-head">
+          <h3>1. Connect Cashfree</h3>
+          {d.cashfree.hasSecret ? <span className="pill pill-green">Secret saved</span> : <span className="pill">Not connected</span>}
+        </div>
+        <ol className="guide-steps small">
+          <li>Cashfree Merchant Dashboard → <b>Payment Gateway → Developers → Webhooks → Configuration → Payment Gateway</b> → <b>Add Webhook Endpoint</b>.</li>
+          <li>Endpoint URL: the link below. Webhook version <b>2025-01-01</b>. Event: <b>abandoned checkout</b>. Keep the default retries.</li>
+          <li>On the Summary step press <b>Update Secret Key</b> → Update, copy the key, paste it here and press Save. Then Save in Cashfree.</li>
+        </ol>
+        <div className="alert alert-info">
+          <div><strong>Endpoint URL:</strong> <code>{d.webhookUrl}</code> <button className="link-btn" onClick={() => copy(d.webhookUrl)}>Copy</button></div>
+          <div className="small">Keep this link private: it identifies your company.</div>
+        </div>
+        {writable && (
+          <Field label="Cashfree secret key" hint={d.cashfree.hasSecret ? "Saved — leave empty to keep it" : "From the Summary step in Cashfree (Update Secret Key)"}>
+            <input type="password" autoComplete="new-password" value={secret} onChange={(e) => setSecret(e.target.value)} placeholder={d.cashfree.hasSecret ? "••••••••" : ""} />
+          </Field>
+        )}
+        <p className="muted small" style={{ marginBottom: 0 }}>
+          Last webhook: {when(d.cashfree.lastAt)}
+          {d.cashfree.lastError ? <span className="text-red"> — {d.cashfree.lastError}</span> : d.cashfree.lastAt ? " — OK" : ""}
+        </p>
+      </div>
+
+      <div className="card" style={{ marginTop: 14 }}>
+        <div className="card-head">
+          <h3>2. Reminders</h3>
+          <Toggle checked={s.enabled} disabled={!writable} onChange={(v) => setS({ ...s, enabled: v })} label={<strong>{s.enabled ? "On" : "Off"}</strong>} />
+        </div>
+        {!d.whatsapp && <div className="alert alert-warn">Connect WhatsApp in Marketing → Integrations first.</div>}
+        <Toggle checked={s.quiet} disabled={!writable} onChange={(v) => setS({ ...s, quiet: v })} label="Only send between 9 am and 9 pm (India time) — later ones wait for the morning" />
+        <p className="muted small">Cashfree sends a cart 30 minutes after the buyer leaves. Each reminder below is counted from then. Carts without a phone number (buyer didn't log in) or older than 3 days get no reminders. Use your approved templates (e.g. abandon_1, abandon_2, abandon_3); a button link must not point to another app.</p>
+        {s.steps.map((st, n) => {
+          const t = approved.find((x) => x.name === st.template && x.language === (st.language || "en")) || approved.find((x) => x.name === st.template);
+          const count = t?.bodyParams ?? (st.params || []).length;
+          const url = (t?.buttons || []).find((b) => b.type === "URL");
+          const dyn = url && /\{\{1\}\}/.test(url.url || "");
+          const foreign = url && /opswarex/i.test(url.url || "");
+          return (
+            <div key={n} className="card" style={{ marginTop: 12, background: "var(--bg-subtle, #fafbfc)" }}>
+              <div className="card-head">
+                <Toggle checked={!!st.enabled} disabled={!writable} onChange={(v) => setStep(n, { enabled: v })} label={<strong>Reminder {n + 1}</strong>} />
+                {writable && st.template && <button className="btn btn-sm" onClick={() => setTest({ step: n, to: "" })}>Test</button>}
+              </div>
+              <div className="form-grid">
+                <Field label="Send after">
+                  <select value={st.afterMin} onChange={(e) => setStep(n, { afterMin: Number(e.target.value) })}>
+                    {[30, 60, 120, 180, 360, 720, 1440, 2160, 2880, 4320].map((m) => <option key={m} value={m}>{afterText(m)}</option>)}
+                  </select>
+                </Field>
+                <Field label="Template">
+                  <select
+                    value={st.template ? `${st.template}|${st.language || "en"}` : ""}
+                    onChange={(x) => {
+                      const [name, language] = x.target.value.split("|");
+                      const tt = approved.find((y) => y.name === name && y.language === language);
+                      setStep(n, { template: name || "", language: language || "en", params: Array.from({ length: tt?.bodyParams || 0 }, (_, i) => (st.params || [])[i] || ""), headerParam: "", urlButtonParam: "" });
+                    }}
+                  >
+                    <option value="">Choose an approved template</option>
+                    {approved.map((x) => <option key={x._id} value={`${x.name}|${x.language}`}>{x.name} ({x.language}, {x.category?.toLowerCase()})</option>)}
+                  </select>
+                </Field>
+              </div>
+              {t && <div className="tpl-preview small">{t.components?.find((c) => c.type === "BODY")?.text}</div>}
+              {foreign && <div className="alert alert-warn">This template's button opens {url.url} — another app's link. Change the button in WhatsApp Manager or pick another template.</div>}
+              {(count > 0 || t?.headerParams > 0 || dyn) && (
+                <div className="param-grid">
+                  {Array.from({ length: count }, (_, i) => (
+                    <Field key={i} label={`{{${i + 1}}}`}>
+                      <select value={(st.params || [])[i] || ""} onChange={(x) => setStep(n, { params: Array.from({ length: count }, (_, j) => (j === i ? x.target.value : (st.params || [])[j] || "")) })}>
+                        <option value="">Choose…</option>
+                        {varOpts.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+                      </select>
+                    </Field>
+                  ))}
+                  {t?.headerParams > 0 && (
+                    <Field label="Header {{1}}">
+                      <select value={st.headerParam || ""} onChange={(x) => setStep(n, { headerParam: x.target.value })}>
+                        <option value="">Choose…</option>
+                        {varOpts.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+                      </select>
+                    </Field>
+                  )}
+                  {dyn && (
+                    <Field label={`Button link {{1}} (${url.url})`}>
+                      <select value={st.urlButtonParam || ""} onChange={(x) => setStep(n, { urlButtonParam: x.target.value })}>
+                        <option value="">Choose…</option>
+                        {varOpts.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+                      </select>
+                    </Field>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="card flush" style={{ marginTop: 18 }}>
+        <div className="card-head pad">
+          <h3>Carts</h3>
+          {carts?.stats && (
+            <span className="muted small">
+              Last 30 days: {carts.stats.carts} carts · {carts.stats.reminded} reminded · {carts.stats.recovered} recovered (₹{Math.round(carts.stats.recoveredValue).toLocaleString("en-IN")})
+            </span>
+          )}
+          <select value={state} onChange={(e) => (setState(e.target.value), loadCarts(e.target.value))} style={{ maxWidth: 180 }}>
+            <option value="">All</option>
+            {Object.entries(AB_STATE).map(([k, [l]]) => <option key={k} value={k}>{l}</option>)}
+          </select>
+        </div>
+        <table className="table">
+          <thead><tr><th>Left at</th><th>Buyer</th><th>Items</th><th className="num">Total</th><th>Reminders</th><th>Status</th></tr></thead>
+          <tbody>
+            {!carts && <tr><td colSpan={6}><Spinner /></td></tr>}
+            {carts && !carts.rows.length && <tr><td colSpan={6} className="muted">No abandoned carts yet. They appear here once Cashfree's webhook is connected.</td></tr>}
+            {carts?.rows.map((c) => (
+              <tr key={c._id}>
+                <td className="small">{when(c.at)}</td>
+                <td>{c.name || <span className="muted">—</span>}<div className="muted small">{c.phone || "no phone"}{c.city ? ` · ${c.city}` : ""}</div></td>
+                <td className="small">{(c.items || []).map((i) => `${i.quantity}× ${i.name}`).join(", ")}{c.url && <div><a href={c.url} target="_blank" rel="noopener noreferrer">checkout link</a></div>}</td>
+                <td className="num">₹{Math.round(c.total || 0).toLocaleString("en-IN")}</td>
+                <td className="small">{(c.sent || []).map((x) => <div key={x.step + String(x.at)} className={x.status === "failed" ? "text-red" : ""} title={x.error || ""}>{x.step + 1}: {x.status} {when(x.at)}</div>)}</td>
+                <td>
+                  <span className={`pill ${AB_STATE[c.state]?.[1] || ""}`}>{AB_STATE[c.state]?.[0] || c.state}</span>
+                  {c.recoveredOrder && <div className="small">{c.recoveredOrder}</div>}
+                  {c.reason && <div className="muted small">{c.reason}</div>}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <Modal
+        open={!!test}
+        title={`Test reminder ${(test?.step ?? 0) + 1}`}
+        onClose={() => setTest(null)}
+        footer={
+          <>
+            <button className="btn" onClick={() => setTest(null)}>Close</button>
+            <button className="btn btn-primary" disabled={busy === "test"} onClick={async () => {
+              if (!(await save())) return;
+              setBusy("test");
+              try {
+                const r = await api.post("/marketing/abandoned/test", test);
+                toast(`Sent${r.data.sample ? " (sample cart)" : " (latest real cart)"}: ${r.data.preview.join(" · ")}`);
+              } catch (e) {
+                toast(errMsg(e), "error");
+              }
+              setBusy("");
+            }}>{busy === "test" ? "Sending…" : "Send test"}</button>
+          </>
+        }
+      >
+        <p className="muted small">Sends this reminder with the latest real cart (or a sample cart if there's none yet) to the number you enter — not to the buyer. Settings are saved first.</p>
+        <Field label="Send to WhatsApp number"><input value={test?.to || ""} onChange={(e) => setTest({ ...test, to: e.target.value })} placeholder="98765 43210" /></Field>
+      </Modal>
+    </>
+  );
+}

@@ -37,6 +37,9 @@ const configSchema = new mongoose.Schema(
     stopKeywords: { type: [String], default: ["STOP", "UNSUBSCRIBE"] },
     retention: { messagesDays: { type: Number, default: 730 }, mediaDays: { type: Number, default: 180 } },
     campaignRatePerMinute: { type: Number, default: 60 },
+    // Abandoned-cart reminders (utils/marketing/abandoned.js): { enabled, quiet (09:00–21:00 IST only),
+    //   steps: [{ enabled, afterMin, template, language, params: [var], headerParam, urlButtonParam }] }
+    abandoned: { type: mongoose.Schema.Types.Mixed, default: () => ({ enabled: false, quiet: true, steps: [] }) },
   },
   { timestamps: true, minimize: false }
 );

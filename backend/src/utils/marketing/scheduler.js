@@ -37,6 +37,7 @@ function start() {
   setTimeout(gmail, 30000).unref();
   setInterval(gmail, 2 * 60 * 1000).unref();
   setInterval(() => require("./campaigns").tick().catch((e) => console.error("Campaigns failed:", e.message)), 30 * 1000).unref();
+  setInterval(() => require("./abandoned").tick().catch((e) => console.error("Abandoned carts failed:", e.message)), 60 * 1000).unref();
   const consent = () => require("./audience").syncAllConsent().catch((e) => console.error("Consent sync failed:", e.message));
   setTimeout(consent, 90 * 1000).unref();
   setInterval(consent, 60 * 60 * 1000).unref();

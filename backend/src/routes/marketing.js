@@ -72,6 +72,97 @@ router.put(
   })
 );
 
+/* ---------- abandoned carts (Cashfree) ---------- */
+const AB = () => require("../utils/marketing/abandoned");
+const AbandonedCart = require("../models/AbandonedCart");
+async function abandonedView(req) {
+  const cfg = await configOf(req.org);
+  const i = await integrationOf(req.org, { create: true });
+  const key = await AB().keyOf(req.org);
+  const base = (process.env.PUBLIC_URL || process.env.APP_URL || "https://ordexago.com").replace(/\/+$/, "");
+  const a = cfg.abandoned || {};
+  return {
+    settings: { enabled: !!a.enabled, quiet: a.quiet !== false, steps: [0, 1, 2].map((n) => ({ enabled: false, afterMin: [60, 1440, 2880][n], template: "", language: "en", params: [], headerParam: "", urlButtonParam: "", ...((a.steps || [])[n] || {}) })) },
+    webhookUrl: `${base}/api/webhooks/cashfree/${key}`,
+    cashfree: { hasSecret: !!i.cashfree?.secret, lastAt: i.cashfree?.lastAt || null, lastError: i.cashfree?.lastError || "" },
+    whatsapp: canWhatsApp(i),
+    vars: AB().VARS,
+  };
+}
+router.get("/abandoned", ah(async (req, res) => res.send(await abandonedView(req))));
+const abVar = Joi.string().allow("").valid("", ...Object.keys(require("../utils/marketing/abandoned").VARS));
+router.put(
+  "/abandoned",
+  ah(async (req, res) => {
+    const d = validate(
+      Joi.object({
+        enabled: Joi.boolean(),
+        quiet: Joi.boolean(),
+        steps: Joi.array().items(Joi.object({ enabled: Joi.boolean(), afterMin: Joi.number().integer().min(15).max(4320), template: Joi.string().allow("").max(512), language: Joi.string().allow("").max(20), params: Joi.array().items(abVar).max(10), headerParam: abVar, urlButtonParam: abVar })).max(3),
+        secret: Joi.string().allow("").max(500),
+      }),
+      req.body
+    );
+    if (d.secret) {
+      const i = await integrationOf(req.org, { create: true });
+      i.cashfree = { ...(i.cashfree?.toObject ? i.cashfree.toObject() : i.cashfree || {}), secret: d.secret.trim(), lastError: "" };
+      await i.save();
+    }
+    const cfg = await configOf(req.org);
+    const cur = cfg.abandoned || {};
+    if (d.enabled) {
+      const steps = (d.steps || cur.steps || []).filter((s) => s.enabled && s.template);
+      if (!steps.length) throw new HttpError(400, "Choose a template for at least one reminder before switching this on");
+      const i = await integrationOf(req.org);
+      if (!canWhatsApp(i)) throw new HttpError(400, "Connect WhatsApp in Marketing → Integrations first");
+      if (!i.cashfree?.secret) throw new HttpError(400, "Paste the secret key from Cashfree first");
+    }
+    cfg.abandoned = { ...cur, ...(d.enabled !== undefined ? { enabled: d.enabled } : {}), ...(d.quiet !== undefined ? { quiet: d.quiet } : {}), ...(d.steps ? { steps: d.steps } : {}) };
+    cfg.markModified("abandoned");
+    await cfg.save();
+    await audit.log(req, "abandoned_cart_settings", { target: "marketing/abandoned", meta: { enabled: cfg.abandoned.enabled, steps: (cfg.abandoned.steps || []).filter((s) => s.enabled).map((s) => `${s.template}@${s.afterMin}m`), secretChanged: !!d.secret } });
+    res.send(await abandonedView(req));
+  })
+);
+router.get(
+  "/abandoned/carts",
+  ah(async (req, res) => {
+    const q = { organization: req.org };
+    if (["waiting", "recovered", "stopped", "done"].includes(req.query.state)) q.state = req.query.state;
+    const rows = await AbandonedCart.find(q).sort({ at: -1 }).limit(200).lean();
+    const since = new Date(Date.now() - 30 * 86400000);
+    const month = await AbandonedCart.find({ organization: req.org, at: { $gte: since } }, { state: 1, sent: 1, total: 1, recoveredTotal: 1 }).lean();
+    const reminded = month.filter((c) => (c.sent || []).some((s) => s.status === "sent"));
+    const rec = reminded.filter((c) => c.state === "recovered");
+    res.send({
+      rows: rows.map((c) => ({ ...c, phone: c.phone ? `•••••${c.phone.slice(-5)}` : "" })),
+      stats: { carts: month.length, reminded: reminded.length, recovered: rec.length, recoveredValue: rec.reduce((t, c) => t + (Number(c.recoveredTotal) || 0), 0) },
+    });
+  })
+);
+router.post(
+  "/abandoned/test",
+  ah(async (req, res) => {
+    const d = validate(Joi.object({ step: Joi.number().integer().min(0).max(2).required(), to: Joi.string().required() }), req.body);
+    const cfg = await configOf(req.org);
+    const step = (cfg.abandoned?.steps || [])[d.step];
+    if (!step?.template) throw new HttpError(400, "Choose a template for this reminder and save first");
+    const i = await integrationOf(req.org);
+    if (!canWhatsApp(i)) throw new HttpError(400, "Connect WhatsApp first");
+    const { toWa } = require("../utils/marketing/phone");
+    const to = toWa(d.to);
+    if (!to) throw new HttpError(400, "Enter a valid WhatsApp number");
+    const latest = (await AbandonedCart.find({ organization: req.org }).sort({ at: -1 }).limit(20).lean()).find((c) => (c.items || []).length);
+    const cart = latest || { name: "Asha Rao", items: [{ name: "Sheesham wood coffee table", quantity: 1 }], total: 4999, url: "https://woodentwist.com/cart", coupon: "" };
+    try {
+      const r = await AB().sendStep(req.org, i, cart, { ...step, idx: d.step }, to, await AB().storeNameOf(req.org));
+      res.send({ preview: r.preview, sample: !latest });
+    } catch (e) {
+      throw new HttpError(400, e.message);
+    }
+  })
+);
+
 /* ---------- templates ---------- */
 router.get("/templates", ah(async (req, res) => res.send((await WaTemplate.find({ organization: req.org }).lean()).sort((a, b) => a.name.localeCompare(b.name)))));
 router.post(

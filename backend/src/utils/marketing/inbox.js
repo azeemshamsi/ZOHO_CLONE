@@ -319,7 +319,7 @@ async function conversationForPhone(org, waNumber, name = "") {
 // Record an automated outgoing WhatsApp message (order update, campaign) in its conversation.
 async function recordOutgoing(org, waNumber, { name, text, template, externalId, status = "sent", error = "", auto }) {
   const conv = await conversationForPhone(org, waNumber, name);
-  const msg = await Message.create({ organization: org, conversation: conv._id, direction: "out", kind: template ? "template" : "text", text, externalId, status, error, byName: auto === "campaign" ? "Campaign" : "Order update", auto, meta: template ? { template } : {}, at: new Date() });
+  const msg = await Message.create({ organization: org, conversation: conv._id, direction: "out", kind: template ? "template" : "text", text, externalId, status, error, byName: auto === "campaign" ? "Campaign" : auto === "abandoned" ? "Abandoned cart" : "Order update", auto, meta: template ? { template } : {}, at: new Date() });
   await Conversation.updateOne({ _id: conv._id }, { $set: { lastMessageAt: msg.at, lastMessagePreview: preview(msg) } });
   return msg;
 }
