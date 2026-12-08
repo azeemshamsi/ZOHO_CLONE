@@ -2820,6 +2820,17 @@ router.put(
   }),
 );
 
+// The buyer's public tracking page link (ordexago.com/t/<code>; the code is made on first use).
+router.get(
+  "/orders/:id/track-link",
+  ah(async (req, res) => {
+    const o = await ShopifyOrder.findOne({ _id: req.params.id, organization: req.storeOrg }, { trackCode: 1 });
+    if (!o) throw new HttpError(404, "Order not found");
+    const TP = require("../utils/marketing/trackPage");
+    res.send({ url: TP.linkOf(await TP.codeOf(o)) });
+  }),
+);
+
 // Labels: the courier's own label when there is one (single order), otherwise OrdexaGo's 4x6 label (any number of orders).
 router.get(
   "/orders/:id/label",

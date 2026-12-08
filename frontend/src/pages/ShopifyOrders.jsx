@@ -2622,6 +2622,28 @@ function OrderModal({ id, couriers, onClose, onChanged, onShip, readOnly: roIn, 
                     Book rest of the order
                   </button>
                 )}
+              {o.channel !== "amazon" && (
+                <button
+                  className="btn"
+                  title="The buyer's tracking page (the link WhatsApp updates send)"
+                  onClick={async () => {
+                    try {
+                      const { data } = await api.get(`/shopify/orders/${o._id}/track-link`);
+                      try {
+                        await navigator.clipboard.writeText(data.url);
+                        toast("Tracking page link copied");
+                      } catch {
+                        /* clipboard not allowed: just open it */
+                      }
+                      window.open(data.url, "_blank", "noopener");
+                    } catch (e) {
+                      toast(errMsg(e), "error");
+                    }
+                  }}
+                >
+                  Tracking page
+                </button>
+              )}
               {["new", "packed"].includes(o.status) &&
                 isEasy &&
                 !isEasyShipped && (
