@@ -171,7 +171,7 @@ async function creditNoteFor(ctx, order, store, { plan, restock: putBack = true,
 }
 
 // The part that talks to Shopify and makes the credit note (slow: several network calls).
-async function finishReturn(ctx, order, store, was, { shopifyDone = false } = {}) {
+async function finishReturn(ctx, order, store, was, { shopifyDone = false, credit = true } = {}) {
   const out = { warning: "" };
   if (!shopifyDone && (order.channel || "shopify") === "shopify" && store?.connected && was !== "ready_to_ship")
     try {
@@ -183,6 +183,10 @@ async function finishReturn(ctx, order, store, was, { shopifyDone = false } = {}
     }
   // Items that went out as a replacement / exchange are not a sale reversed: they aren't credited. The other
   // items of the order (e.g. a refund return on another line) still get their credit note (India, 5 Dec 2026).
+  if (!credit) {
+    out.warning = [out.warning, "Stock and the credit note follow the quality check (Customer App → Inwarding & QC)"].filter(Boolean).join(" · ");
+    return out;
+  }
   let plan = null;
   if (order.invoice && !order.returnCreditNote) {
     const inv = await Invoice.findById(order.invoice).lean();
@@ -228,10 +232,11 @@ async function markReturnClosed(ctx, order, store, { background = false, shopify
   if (!retry) order.returnedAt = new Date();
   order.statusChangedAt = new Date();
   await require("../returns/service")
-    .closeOrderReturn(order, { by: ctx.user?.name || "staff" })
+    .closeOrderReturn(order, { by: ctx.user?.name || "staff", was })
     .catch((e) => console.error(`[returns] close records for ${order.name}: ${e.message}`));
   const run = async () => {
-    const r = await finishReturn(ctx, order, store, was, { shopifyDone });
+    // stock and the credit note follow the quality check (R4), not the scan
+    const r = await finishReturn(ctx, order, store, was, { shopifyDone, credit: false });
     order.returnSync = { state: r.error ? "error" : "done", message: [r.warning, r.error].filter(Boolean).join(" · "), creditNoteNumber: r.creditNote || order.returnSync?.creditNoteNumber || "", at: new Date(), was };
     order.markModified("returnSync");
     await order.save();

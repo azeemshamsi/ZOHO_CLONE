@@ -290,7 +290,7 @@ async function main() {
     check("R1: Store → Returns 'return created' works", sr.status === 200, `HTTP ${sr.status}`);
     await expect("R1: … and shows in the one return list (source order, accepted)", "GET", `/returns?order=${so.id}`, 200, {}, (r) => (r.body.data.length === 1 && r.body.data[0].source === "order" && r.body.data[0].stage === "accepted" ? true : JSON.stringify(r.body.data.map((x) => [x.source, x.stage]))));
     await fetch(`http://127.0.0.1:${process.env.PORT || 8090}/api/shopify/orders/return`, { method: "POST", headers: { authorization: `Bearer ${tok}`, "content-type": "application/json", "x-org": String(org._id) }, body: JSON.stringify({ ids: [so.id], action: "close" }) });
-    await expect("R1: scanning it back completes the record", "GET", `/returns?order=${so.id}`, 200, {}, (r) => (r.body.data[0]?.stage === "completed" ? true : r.body.data[0]?.stage));
+    await expect("R1/R4: scanning it back → received (the QC finishes it)", "GET", `/returns?order=${so.id}`, 200, {}, (r) => (r.body.data[0]?.stage === "received" ? true : r.body.data[0]?.stage));
     // Opswarex import: a return already done there blocks the item here
     const IO = require("../src/utils/returns/importOpswarex");
     const row = { order: dlv.name, sku: "TEST-SALE-05", quantity: 1, type: "replacement", state: "done", ref: `OPS-${runId}`, note: "self-test" };
@@ -462,10 +462,12 @@ async function main() {
         og = await ShopifyOrder.findById(oG.id).lean();
         if (og.returnSync?.state && og.returnSync.state !== "pending") break;
       }
-      const cn = og?.returnCreditNote ? await require("../src/models/CreditNote").findById(og.returnCreditNote).lean() : null;
+      check("R4: the scan makes no credit note — it follows the quality check", sc.status === 200 && og?.returnSync?.state === "done" && !og.returnCreditNote && /quality check/.test(og.returnSync.message || ""), `scan ${sc.status} · ${og?.returnSync?.state} ${og?.returnSync?.message || ""}`);
+      const qG = await staff("GET", `/returns/${ref.body._id}/qc`);
+      const dG = await staff("PUT", `/returns/${ref.body._id}/qc`, { complete: true, lines: qG.body.lines.map((l) => ({ lineId: l.lineId, good: l.expected, damaged: 0, missing: 0 })) });
+      const cn = dG.body.qc?.results?.creditNote ? await require("../src/models/CreditNote").findById(dG.body.qc.results.creditNote.id).lean() : null;
       const names = (cn?.lineItems || []).map((l) => l.name).join(" | ");
-      check("guard: credit note made for the refunded item only (not the replaced one, not shipping)", sc.status === 200 && !!cn && cn.lineItems.length === 1 && /TEST-CHAIR-01|Chair/i.test(names), `scan ${sc.status} · ${og?.returnSync?.state} ${og?.returnSync?.message || ""} · lines: ${names}`);
-      check("guard: the warning names the replaced item and its amount", /Not credited.*1 × TEST-REPL-07 \(₹1,999\.00\)/.test(og?.returnSync?.message || ""), og?.returnSync?.message || "");
+      check("guard: after QC, credit note for the refunded item only (not the replaced one, not shipping)", dG.status === 200 && !!cn && cn.lineItems.length === 1 && /TEST-CHAIR-01|Chair/i.test(names), `HTTP ${dG.status} ${dG.body.message || ""} · lines: ${names}`);
       check("stock: the replaced item isn't put back by the scan (it comes back through QC in R4)", (await avail()) === afterShip, `${afterShip} → ${await avail()}`);
       // cancelling a return after its replacement: refused once shipped; before shipping it puts the order on hold
       const oH = await mk(PH(12), "prepaid_cashfree", [{ sku: "TEST-SHELF-03", price: 1999, quantity: 2 }], 3 * 1440);
@@ -603,6 +605,27 @@ async function main() {
       check("R4: sheet closed; adding to it refused", cls.status === 200 && cls.body.status === "closed" && (await staff("POST", `/inward-sheets/${sh.body._id}/add`, { ref: rq.body.number })).status === 409, `HTTP ${cls.status}`);
       const bs = await staff("GET", `/returns-board?tab=all&q=${encodeURIComponent(rq.body.number)}`);
       check("R4: board search finds by return number (no database regex)", bs.status === 200 && bs.body.list.some((x) => x.number === rq.body.number), `HTTP ${bs.status} ${bs.body.list?.length}`);
+
+      /* RTO through QC (India, 8 Dec): the scan only receives it; the QC puts the stock back and reverses the whole invoice */
+      const oT = await mk(PH(16), "cod_tagged", [{ sku: "TEST-QC-08", price: 1999, variantId: 970008 }], 3 * 1440);
+      const ivT = await api2("POST", "/shopify/orders/invoice", { ids: [oT.id] });
+      for (const to of ["shipped", "rto"]) await call("POST", `/sandbox/orders/${oT.id}/advance`, { body: { to, days_ago: 1 } });
+      const sT0 = await sv();
+      const scT = await api2("POST", "/shopify/returns/scan", { codes: [oT.name] });
+      let oTd = null;
+      for (let i = 0; i < 10; i++) {
+        await wait(1500);
+        oTd = await ShopifyOrder.findById(oT.id).lean();
+        if (oTd.returnSync?.state && oTd.returnSync.state !== "pending") break;
+      }
+      const rT = (await staff("GET", `/returns-board?tab=all&q=${encodeURIComponent(oT.name)}`)).body.list?.[0];
+      check("RTO: scan → order returned, one RTO return record received, no stock or credit note yet", scT.status === 200 && oTd.status === "returned" && !oTd.returnCreditNote && rT?.source === "rto" && rT.stage === "received" && (await sv()).onHand === sT0.onHand, `HTTP ${scT.status} · ${oTd?.status} · ${rT?.source}/${rT?.stage} · ${JSON.stringify(ivT.body.results?.[0]?.invoiceNumber)}`);
+      const qT = await staff("GET", `/returns/${rT._id}/qc`);
+      const dT = await staff("PUT", `/returns/${rT._id}/qc`, { complete: true, lines: qT.body.lines.map((l) => ({ lineId: l.lineId, good: l.expected, damaged: 0, missing: 0 })) });
+      const invT = await require("../src/models/Invoice").findById(ivT.body.results[0].invoiceId).lean();
+      const cnT = dT.body.qc?.results?.creditNote ? await CreditNote.findById(dT.body.qc.results.creditNote.id).lean() : null;
+      const oTd2 = await ShopifyOrder.findById(oT.id).lean();
+      check("RTO: QC → completed (no refund), stock back, the whole invoice reversed", dT.status === 200 && dT.body.stage === "completed" && (await sv()).onHand === sT0.onHand + 1 && !!cnT && Math.abs(cnT.total - invT.total) < 0.01 && String(oTd2.returnCreditNote) === String(cnT._id), `HTTP ${dT.status} ${dT.body.message || ""} · ${dT.body.stage} · CN ${cnT?.total} vs INV ${invT?.total}`);
 
       /* refund instead, case (a): replacement not shipped → hold, refund waits until it's cancelled in Shopify */
       await sleep(61000);

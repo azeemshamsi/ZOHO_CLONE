@@ -289,7 +289,9 @@ async function completeQc(r0, { by }) {
       const got = new Map();
       for (const l of lines) if (l.good + l.damaged) got.set(up(l.sku), (got.get(up(l.sku)) || 0) + l.good + l.damaged);
       if (got.size) {
-        const c = await creditReturn(r, order, got, { by, note: `return ${r.number}, after QC` });
+        // a whole-order return / RTO fully back: the whole invoice is reversed (shipping too)
+        const whole = ["order", "rto"].includes(r.source) && !missing.length;
+        const c = await creditReturn(r, order, got, { by, note: `${r.source === "rto" ? "RTO" : "return"} ${r.number}, after QC`, whole });
         if (c.warning) warnings.push(c.warning);
         if (c.creditNote) res.creditNote = c.creditNote;
         await setResults(r._id, res);
@@ -317,7 +319,7 @@ async function completeQc(r0, { by }) {
  * A credit note for some units of the order's invoice (SKU → quantity), money only (stock is moved by the QC),
  * each line in its invoice line's sales ledger. Records it on the return (r.credit) so it's never credited twice.
  */
-async function creditReturn(r, order, qtyBySku, { by, note }) {
+async function creditReturn(r, order, qtyBySku, { by, note, whole = false }) {
   const Invoice = require("../../models/Invoice");
   if (!order.invoice) return { warning: "The order has no invoice — no credit note made" };
   if (order.returnCreditNote) return { warning: "The whole order was already credited when it was returned — no credit note made" };
@@ -329,21 +331,30 @@ async function creditReturn(r, order, qtyBySku, { by, note }) {
   const left = new Map(qtyBySku);
   const plan = [];
   for (const l of inv.lineItems) {
+    if (!l.item && whole && /shipping/i.test(l.name || "")) {
+      plan.push({ line: l, qty: l.quantity, shipping: true });
+      continue;
+    }
     const sku = l.item ? skuOf.get(String(l.item)) : "";
     const q = Math.min(l.quantity, left.get(sku) || 0);
     if (q > 0) left.set(sku, left.get(sku) - q);
     plan.push({ line: l, qty: q });
   }
+  // shipping only when every item of the invoice came back (nothing replaced or kept)
+  if (plan.some((p) => !p.shipping && p.line.item && p.qty !== p.line.quantity)) for (const p of plan) if (p.shipping) p.qty = 0;
   const notFound = [...left].filter(([, q]) => q > 0);
   if (!plan.some((p) => p.qty > 0)) return { warning: `No invoice line matches ${[...qtyBySku.keys()].join(", ")} — credit by hand` };
   const ShopifyStore = require("../../models/ShopifyStore");
   const store = await ShopifyStore.findOne({ organization: order.organization }).lean();
   if (store?.returnCreditNote === false) return { warning: "Return credit notes are off in Store settings — no credit note made" };
-  const cn = await require("../shopify/returns").creditNoteFor({ org: stockOrgOf(order), user: null }, order, store, { plan: { plan, partial: true }, restock: false, note });
+  const partial = plan.some((p) => p.qty !== p.line.quantity);
+  const cn = await require("../shopify/returns").creditNoteFor({ org: stockOrgOf(order), user: null }, order, store, { plan: { plan, partial }, restock: false, note });
   if (!cn) return { warning: "No credit note made (invoice void or missing)" };
   const credit = { id: String(cn._id), number: cn.number, org: String(stockOrgOf(order)), lines: plan.filter((p) => p.qty > 0).map((p) => ({ sku: p.line.item ? skuOf.get(String(p.line.item)) : "", quantity: p.qty })), at: new Date(), by };
   await AppReturn.collection.updateOne({ _id: r._id }, { $set: { credit } });
   r.credit = credit;
+  // the whole invoice reversed: the order shows it as its return credit note (as the scan used to)
+  if (!partial) await ShopifyOrder.updateOne({ _id: order._id, returnCreditNote: null }, { $set: { returnCreditNote: cn._id, "returnSync.creditNoteNumber": cn.number } }).catch(() => {});
   return { creditNote: { id: credit.id, number: credit.number }, warning: notFound.length ? `Not on the invoice: ${notFound.map(([s, q]) => `${q} × ${s}`).join(", ")}` : "" };
 }
 

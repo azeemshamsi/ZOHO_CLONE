@@ -203,20 +203,35 @@ async function fromOrderReturn(order, { by, note } = {}) {
   if (!items.length) return null;
   return create({ org: order.organization, order, policy, source: "order", by, type: "return", reason: "other", items, note: note || "", stage: "accepted", trusted: true });
 }
-// "Return closed" (parcel scanned back in Store → Returns): its open return records are completed. Received is the
-// step the app sees (status "closed", one webhook); QC done / completed follow (QC screens come with R4).
-async function closeOrderReturn(order, { by } = {}) {
+// "Return closed" (parcel scanned back in Store → Returns, an RTO, or the return closed in Shopify): the order's open
+// return records are received, and whatever of the order no record covers (an RTO, nobody asked) gets one record,
+// received too. Nothing more happens here: the quality check (R4, India 8 Dec 2026) puts the stock back and makes the
+// credit note — "stock only through QC", for RTO and whole-order returns as well.
+async function closeOrderReturn(order, { by, was = "" } = {}) {
   const list = await AppReturn.find({ order: order._id, stage: { $in: E.OPEN_STAGES } });
   for (const r of list) {
     if (["requested", "accepted", "pickup_scheduled", "picked_up", "in_transit", "rto_in_transit"].includes(E.stageOf(r))) {
       r.stage = "received";
       r.status = "closed";
-      r.history.push({ status: "closed", stage: "received", at: new Date(), by, note: "parcel scanned back in (Store → Returns)" });
+      r.history.push({ status: "closed", stage: "received", at: new Date(), by, note: `parcel scanned back in${was === "rto" ? " (RTO)" : ""} — quality check next` });
       await r.save();
       await require("../integration/events").returnEvent(r, "return.closed").catch(() => {});
     }
-    if (E.stageOf(r) === "received") await move(r, "qc_completed", { by, silent: true, note: "closed by the scan (no separate QC yet)" });
-    if (E.stageOf(r) === "qc_completed") await move(r, "completed", { by, silent: true });
+  }
+  const used = await usedQty(order._id);
+  const items = (order.lines || [])
+    .filter((l) => l.quantity > (used[l.lineId] || 0))
+    .map((l) => {
+      const q = l.quantity - (used[l.lineId] || 0);
+      const unit = E.unitPaid(l);
+      return { lineId: l.lineId, sku: l.sku, title: l.title, quantity: q, unitPrice: unit, value: Math.round(unit * q * 100) / 100 };
+    });
+  if (items.length) {
+    const R = require("../integration/rules");
+    const policy = await R.policyOf(order.organization);
+    const rto = was === "rto";
+    // an RTO isn't the customer's request: no refund decided, no webhook to the app
+    await create({ org: order.organization, order, policy, source: rto ? "rto" : "order", by, type: "return", reason: "other", items, note: rto ? "RTO — returned by the courier" : "whole order returned", stage: "received", method: "none", trusted: true });
   }
   return list.length;
 }
