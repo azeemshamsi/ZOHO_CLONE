@@ -52,6 +52,14 @@ const integrationSchema = new mongoose.Schema(
     organization: { type: mongoose.Schema.Types.ObjectId, ref: "Organization", required: true, unique: true },
     meta: metaDef,
     google: googleDef,
+    // Cashfree One Click Checkout abandoned-cart webhook (Marketing → Abandoned carts): the URL carries `key`
+    // (which company), the body is signed with `secret` (made in Cashfree's dashboard, pasted here).
+    cashfree: {
+      key: { type: String, default: "" },
+      secret: { type: String, default: "" },
+      lastAt: Date,
+      lastError: { type: String, default: "" },
+    },
   },
   {
     timestamps: true,
@@ -68,6 +76,8 @@ const integrationSchema = new mongoose.Schema(
         delete ret.google.clientSecret;
         delete ret.google.refreshToken;
         delete ret.google.accessToken;
+        const c = ret.cashfree || {};
+        ret.cashfree = { lastAt: c.lastAt, lastError: c.lastError, hasSecret: !!c.secret, hasKey: !!c.key };
         return ret;
       },
     },
