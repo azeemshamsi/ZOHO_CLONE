@@ -8,7 +8,7 @@ const mongoose = require("mongoose");
  *   events: order_placed, cod_confirmation, shipped, out_for_delivery, delivered, rto
  *   vars:   customer_name, order_no, amount, courier, awb, tracking_url, payment_mode, cod_amount, store_name
  */
-const EVENTS = ["order_placed", "cod_confirmation", "shipped", "out_for_delivery", "delivered", "rto"];
+const EVENTS = ["order_placed", "cod_confirmation", "shipped", "out_for_delivery", "delivery_attempted", "delivered", "rto"];
 const eventSchema = new mongoose.Schema(
   {
     enabled: { type: Boolean, default: false },

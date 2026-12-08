@@ -301,11 +301,16 @@ shopifyOrderSchema.pre("save", async function () {
 
 // Status changes → utils/marketing/orderEvents (WhatsApp order updates). Listeners run after the save, in the
 // background: they can never block or fail the change itself.
+// Failed delivery attempts in the courier's scans (WhatsApp "delivery attempted" update).
+const NDR_RE = /undeliver|not delivered|delivery attempt|attempt(ed)? (fail|unsuccess)|customer (not |un)(available|reachable|contactable)|consignee (not |un)(available|reachable)|consignee refused|refused|door (locked|closed)|premises closed|address (incomplete|incorrect|not found|unlocatable)|cod (amount )?not ready|future delivery|delivery reschedul|\bndr\b/i;
+const ndrCount = (doc) => (doc.shipment?.events || []).filter((e) => NDR_RE.test(String(e?.status || "")) && !/pick ?up/i.test(String(e?.status || ""))).length;
+shopifyOrderSchema.statics.ndrCount = ndrCount;
 shopifyOrderSchema.post("init", function () {
   this.$locals.orig = {
     status: this.status,
     track: this.shipment?.trackStatus || "",
     awb: this.shipment?.awb || "",
+    ndr: ndrCount(this),
   };
 });
 shopifyOrderSchema.pre("save", function () {
@@ -317,6 +322,8 @@ shopifyOrderSchema.pre("save", function () {
     prevTrack: this.isNew ? "" : o.track || "",
     track: this.shipment?.trackStatus || "",
     awb: this.shipment?.awb || "",
+    prevNdr: this.isNew ? 0 : o.ndr || 0,
+    ndr: ndrCount(this),
   };
 });
 shopifyOrderSchema.post("save", function (doc) {
@@ -325,10 +332,11 @@ shopifyOrderSchema.post("save", function (doc) {
     status: doc.status,
     track: doc.shipment?.trackStatus || "",
     awb: doc.shipment?.awb || "",
+    ndr: ndrCount(doc),
   };
   if (
     !ch ||
-    (!ch.isNew && ch.prevStatus === ch.status && ch.prevTrack === ch.track)
+    (!ch.isNew && ch.prevStatus === ch.status && ch.prevTrack === ch.track && !(ch.ndr > ch.prevNdr))
   )
     return;
   try {
