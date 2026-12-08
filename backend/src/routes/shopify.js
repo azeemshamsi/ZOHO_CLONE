@@ -163,6 +163,39 @@ router.get(
   }),
 );
 // Save the choice for some combinations: { choices: { "18|unreg|inter": "<account id>" | "" (Sales) | null (by name) } }
+// Store return credit notes that posted to the plain Sales ledger while their invoice used Tally sales ledgers
+// (made before 8 Dec 2026). Read-only list for the accountant; nothing is changed.
+router.get(
+  "/store/credit-note-ledgers",
+  ah(async (req, res) => {
+    const CreditNote = require("../models/CreditNote");
+    const Invoice = require("../models/Invoice");
+    const cns = (await CreditNote.find({ organization: req.org, invoice: { $ne: null }, status: { $ne: "void" } }, { number: 1, date: 1, invoice: 1, total: 1, lineItems: 1, customerNotes: 1, customerName: 1, customer: 1 }).lean()).filter((c) =>
+      String(c.customerNotes || "").startsWith("Return of ")
+    );
+    const invs = new Map((await Invoice.find({ _id: { $in: cns.map((c) => c.invoice) }, organization: req.org }, { invoiceNumber: 1, lineItems: 1 }).lean()).map((i) => [String(i._id), i]));
+    const chart = await require("../utils/ledger").chartOfAccounts(req.org);
+    const nameOf = (code) => chart.find((a) => a.code === code)?.name || code;
+    const rows = [];
+    for (const c of cns) {
+      const inv = invs.get(String(c.invoice));
+      if (!inv || !(inv.lineItems || []).some((l) => l.account)) continue;
+      if ((c.lineItems || []).some((l) => l.account)) continue;
+      const m = /order (\S+)/.exec(c.customerNotes || "");
+      rows.push({
+        number: c.number,
+        date: c.date,
+        order: m ? m[1] : "",
+        invoice: inv.invoiceNumber,
+        amount: c.total,
+        ledgers: [...new Set(inv.lineItems.map((l) => (l.account ? nameOf(l.account) : "Sales")))].join(", "),
+      });
+    }
+    rows.sort((a, b) => new Date(a.date) - new Date(b.date));
+    res.send({ rows });
+  })
+);
+
 router.put(
   "/store/sales-ledgers",
   ah(async (req, res) => {
@@ -3527,6 +3560,7 @@ router.moduleOf = function (req) {
     return req.method === "GET"
       ? ["store_shipping", "store_settings"]
       : "store_settings";
+  if (p === "/store/credit-note-ledgers") return "store_settings";
   if (/^\/(store|locations|rules)/.test(p) && req.method !== "GET")
     return "store_settings";
   if (/^\/(store|locations)/.test(p))

@@ -476,6 +476,21 @@ function SalesLedgers() {
   useEffect(() => {
     load();
   }, []);
+  const cnList = async () => {
+    try {
+      const { data } = await api.get("/shopify/store/credit-note-ledgers");
+      if (!data.rows.length) return toast("No Store credit notes went to the plain Sales ledger");
+      const esc = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+      const csv = [["Credit note", "Date", "Order", "Invoice", "Amount", "Ledger it should have used"], ...data.rows.map((r) => [r.number, new Date(r.date).toLocaleDateString("en-IN"), r.order, r.invoice, r.amount, r.ledgers])].map((r) => r.map(esc).join(",")).join("\n");
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+      a.download = `credit-notes-to-correct-${d.company}.csv`;
+      a.click();
+      toast(`${data.rows.length} credit notes listed`);
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+  };
   if (!d) return <Spinner />;
   const rows = d.rows.filter((r) => all || [5, 18].includes(r.rate) || r.account);
   const valueOf = (r) => (r.key in pick ? pick[r.key] : r.saved ? r.account || "" : "__auto");
@@ -499,6 +514,12 @@ function SalesLedgers() {
         this company's state. Shipping follows its own GST rate. "Found by name" uses ledgers named like “Invoice Sale @ 18% Ex UP (Un Reg.)”. A
         combination with no ledger posts to Sales. Only new invoices use this — invoices already made stay as they are. For the other company,
         switch company at the top.
+      </p>
+      <p className="small">
+        Return credit notes made before this fix posted to Sales even when their invoice used a sales ledger.{" "}
+        <button type="button" className="link-btn small" onClick={cnList}>
+          Download the list to correct in Tally
+        </button>
       </p>
       {d.ambiguous.length > 0 && (
         <div className="alert alert-warn small">
