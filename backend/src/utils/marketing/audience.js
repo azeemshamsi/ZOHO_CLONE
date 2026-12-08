@@ -19,7 +19,7 @@ const ORDER_FIELDS = { channel: 1, status: 1, orderDate: 1, total: 1, paymentMod
 function contactsFromOrders(orders, channel) {
   const map = new Map();
   for (const o of orders) {
-    if (o.channel === "amazon" || o.channel === "other" || o.status === "cancelled") continue;
+    if (o.channel === "amazon" || o.status === "cancelled") continue;
     const key = channel === "whatsapp" ? last10(o.customer?.phone) || last10(o.shippingAddress?.phone) : cleanEmail(o.customer?.email);
     if (!key) continue;
     let c = map.get(key);
