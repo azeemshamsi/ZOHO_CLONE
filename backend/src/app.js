@@ -28,7 +28,7 @@ app.use(
 app.use(
   cors({
     origin: (o, cb) => cb(null, !o || origins.includes(o) ? o || false : false),
-    exposedHeaders: ["X-Session-Token"],
+    exposedHeaders: ["X-Session-Token", "X-Sync-Failed"],
   }),
 );
 // Security headers (OWASP ZAP baseline findings).

@@ -335,8 +335,11 @@ export function Automations() {
   const sync = async () => {
     setBusy("sync");
     try {
-      setTpls((await api.post("/marketing/templates/sync")).data);
-      toast("Templates synced from WhatsApp");
+      const r = await api.post("/marketing/templates/sync");
+      setTpls(r.data);
+      const failed = r.headers?.["x-sync-failed"];
+      if (failed) toast(`Some templates couldn't be saved: ${decodeURIComponent(failed)}`, "error");
+      else toast(`${r.data.length} templates synced from WhatsApp`);
     } catch (e) {
       toast(errMsg(e), "error");
     }
