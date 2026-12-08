@@ -29,7 +29,7 @@ router.post(
         payment: Joi.string().valid("cod", "cod_tagged", "prepaid_cashfree", "store_credit_cod", "store_credit_online").default("cod_tagged"),
         tags: Joi.array().items(Joi.string().max(40)).max(10).default([]),
         minutes_ago: Joi.number().min(0).max(60 * 24 * 60).default(0),
-        lines: Joi.array().items(Joi.object({ sku: Joi.string().max(60).required(), title: Joi.string().max(200), quantity: Joi.number().integer().min(1).max(20).default(1), price: Joi.number().min(1).max(1000000).required(), discount: Joi.number().min(0).default(0), tags: Joi.array().items(Joi.string().max(40)).default([]) })).min(1).max(10).required(),
+        lines: Joi.array().items(Joi.object({ sku: Joi.string().max(60).required(), title: Joi.string().max(200), quantity: Joi.number().integer().min(1).max(20).default(1), price: Joi.number().min(1).max(1000000).required(), variantId: Joi.number().integer().min(1).max(1e12), discount: Joi.number().min(0).default(0), tags: Joi.array().items(Joi.string().max(40)).default([]) })).min(1).max(10).required(),
         address: Joi.object({ address1: Joi.string().max(200), city: Joi.string().max(80), province: Joi.string().max(80), zip: Joi.string().pattern(/^[1-9]\d{5}$/) }).default({}),
       }),
       req.body

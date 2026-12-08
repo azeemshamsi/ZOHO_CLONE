@@ -132,12 +132,27 @@ async function itemsBySku(org, skus) {
   const want = [...new Set(skus.map(up).filter(Boolean))];
   const out = new Map();
   if (!want.length) return out;
-  const exact = await Item.find({ organization: org, sku: { $in: skus.filter(Boolean) } }, { sku: 1, name: 1, trackInventory: 1 }).lean();
-  for (const i of exact) out.set(up(i.sku), i);
+  const exact = await Item.find({ organization: org, sku: { $in: skus.filter(Boolean) } }, { sku: 1, name: 1, trackInventory: 1, active: 1, createdAt: 1 }).lean();
+  // two items with one SKU: the active, stock-tracked, oldest one
+  const rank = (i) => [i.active === false ? 1 : 0, i.trackInventory ? 0 : 1, new Date(i.createdAt || 0).getTime()];
+  exact.sort((a, b) => { const x = rank(a), y = rank(b); return x[0] - y[0] || x[1] - y[1] || x[2] - y[2]; });
+  for (const i of exact) if (!out.has(up(i.sku))) out.set(up(i.sku), i);
   if (want.some((k) => !out.has(k))) {
     const all = await Item.find({ organization: org, sku: { $nin: ["", null] } }, { sku: 1, name: 1, trackInventory: 1 }).lean();
     for (const i of all) if (want.includes(up(i.sku)) && !out.has(up(i.sku))) out.set(up(i.sku), i);
   }
+  return out;
+}
+
+// SKU → the item on the order's invoice lines (same company).
+async function invoiceItems(order) {
+  const out = new Map();
+  if (!order.invoice) return out;
+  const inv = await require("../../models/Invoice").findById(order.invoice, { lineItems: 1 }).lean();
+  const ids = (inv?.lineItems || []).filter((l) => l.item).map((l) => l.item);
+  if (!ids.length) return out;
+  const Item = require("../../models/Item");
+  for (const i of await Item.find({ _id: { $in: ids } }, { sku: 1, name: 1, trackInventory: 1 }).lean()) if (i.sku) out.set(up(i.sku), i);
   return out;
 }
 
@@ -193,6 +208,8 @@ async function completeQc(r0, { by }) {
     const org = stockOrgOf(order);
     const lines = r.qc.lines;
     const items = await itemsBySku(org, lines.map((l) => l.sku));
+    // the item on the order's invoice wins (the credit note uses the same one)
+    for (const [k, v] of await invoiceItems(order)) items.set(k, v);
     const { call } = require("../import/commit");
     // 1. stock: good back to the main warehouse, damaged into the damaged-stock warehouse
     if (!res.stock) {

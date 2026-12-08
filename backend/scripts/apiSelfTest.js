@@ -531,10 +531,14 @@ async function main() {
       const Item = require("../src/models/Item");
       const CreditNote = require("../src/models/CreditNote");
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-      const it = await Item.findOne({ organization: org._id, sku: "TEST-REPL-07" });
+      // its own SKU and Shopify variant, so the made-up order's line is this item (stock-tracked)
+      let it = await Item.findOne({ organization: org._id, sku: "TEST-QC-08" });
+      if (!it) it = await Item.create({ organization: org._id, name: "Side table for QC tests (TEST)", sku: "TEST-QC-08", type: "goods", unit: "pcs", rate: 1999, taxRate: 18, hsnSac: "940360", trackInventory: true });
       const { stockView } = require("../src/utils/stockview");
       const sv = async () => (await stockView(org._id, { itemIds: [it._id] })).rows[0] || {};
-      const oQ = await mk(PH(14), "prepaid_cashfree", [{ sku: "TEST-REPL-07", price: 1999, quantity: 3 }], 3 * 1440);
+      const { call: callR } = require("../src/utils/import/commit");
+      if (((await sv()).onHand || 0) < 5) await callR(require("../src/routes/inventoryAdjustments"), "POST", "/", { org: org._id, user: null }, { mode: "quantity", date: new Date().toISOString().slice(0, 10), reason: "Stocktaking results", reference: "self-test stock", account: "cogs", status: "adjusted", lines: [{ item: String(it._id), quantityAdjusted: 10, costPrice: 800 }] });
+      const oQ = await mk(PH(14), "prepaid_cashfree", [{ sku: "TEST-QC-08", price: 1999, quantity: 3, variantId: 970008 }], 3 * 1440);
       for (const to of ["shipped", "delivered"]) await call("POST", `/sandbox/orders/${oQ.id}/advance`, { body: { to, days_ago: 1 } });
       const ivQ = await api2("POST", "/shopify/orders/invoice", { ids: [oQ.id] });
       check("R4 guard: the made-up order is invoiced", !!ivQ.body.results?.[0]?.invoiceId, JSON.stringify(ivQ.body.results?.[0] || ivQ.body).slice(0, 200));
@@ -585,7 +589,7 @@ async function main() {
       check("R4: claim filed (ref) → settled (amount)", cf.status === 200 && cs2.status === 200 && cs2.body.status === "settled" && cs2.body.settledAmount === 1500, `HTTP ${cf.status}/${cs2.status}`);
       // damaged stock
       const ds = await staff("GET", "/damaged-stock");
-      check("R4: damaged stock lists the item", ds.status === 200 && ds.body.some((x) => x.sku === "TEST-REPL-07" && x.qty >= 1), JSON.stringify(ds.body).slice(0, 200));
+      check("R4: damaged stock lists the item", ds.status === 200 && ds.body.some((x) => x.item === String(it._id) && x.qty >= 1), JSON.stringify(ds.body).slice(0, 200));
       const wo = await staff("POST", `/damaged-stock/${it._id}`, { action: "write_off", qty: 1 });
       check("R4: write-off needs a reason → 400", wo.status === 400, `HTTP ${wo.status}`);
       const s3 = await sv();
@@ -602,7 +606,7 @@ async function main() {
 
       /* refund instead, case (a): replacement not shipped → hold, refund waits until it's cancelled in Shopify */
       await sleep(61000);
-      const oR = await mk(PH(15), "prepaid_cashfree", [{ sku: "TEST-REPL-07", price: 1999 }], 3 * 1440);
+      const oR = await mk(PH(15), "prepaid_cashfree", [{ sku: "TEST-QC-08", price: 1999, variantId: 970008 }], 3 * 1440);
       for (const to of ["shipped", "delivered"]) await call("POST", `/sandbox/orders/${oR.id}/advance`, { body: { to, days_ago: 1 } });
       const ivR = await api2("POST", "/shopify/orders/invoice", { ids: [oR.id] });
       const ofR = await staff("GET", `/order-offer?ref=${encodeURIComponent(oR.name)}`);
