@@ -2,6 +2,8 @@
 
 For the app side. **No keys in this file.** Everything below was run against the test copy with made-up data (last run 4 Dec 2026).
 
+**Version 7 (8 Dec 2026)** — returns phase **R4** on test (inwarding, quality check, damaged stock, missing claims, credit note after QC) and **"Refund instead"**. API additions only (§10). No error code changed. Report: `REPORT_R4.md`.
+
 **Version 6 (6 Dec 2026)** — returns phase **R3** on test (courier pickup on the return record, pickup slip, screens for reason settings and product rules) and the fixes from your reply of 5 Dec. API additions only (§10). **Error codes are now listed in §13**, with every change marked. Report: `REPORT_R3.md`.
 
 **Version 5 (4 Dec 2026, night)** — returns phase **R2** on test: staff screens, staff-made returns and free replacement orders. Two API additions only: `replacement_order` on a return and `replacement_for` on an order (§10). Report: `REPORT_R2.md`.
@@ -2452,6 +2454,12 @@ Make more with `POST /sandbox/orders` and move them with `POST /sandbox/orders/{
 OrdexaGo → Store → **Customer App → API keys** → **Switch off** on the key. It stops working on the next request (401 `key_disabled`). To rotate without downtime: **Replace** creates a new key (shown once) and switches the old one off at the same moment — give the new one to the app side first if you need overlap, by creating a second key, then switch the old one off. Webhooks can be switched off in the **Webhooks** tab.
 
 ## 10. What changed in the API
+
+**Version 7 (8 Dec 2026): returns R4 — additions only**
+- A return marked received (`status: "closed"`, stage `received`, webhook `return.closed` as before) now **waits for the warehouse quality check**. QC done moves it on to `refund_pending` (a refund was decided) or `completed`. No webhook for these inner stages, as before.
+- New stage **`refund_waiting`** (status `approved`): a refund that staff gave **instead of a failed replacement**. It's a new return with `type: "return"`, `source: "staff"` and the same item and quantity as the replacement return. It becomes `refund_pending` (webhook `return.closed`) once the replacement is cancelled in Shopify or comes back and passes QC. The original replacement return is unchanged for the app (`closed`). Please show `refund_waiting` like `approved` ("refund on its way once the replacement is cancelled / returned").
+- The item stays used: it can't be requested a third time (`409 quantity_too_high`), as before.
+- openapi.json lists the new stage. Nothing removed or renamed.
 
 **Version 6 (6 Dec 2026): returns R3 — additions only**
 - Return `pickup` adds `booked_at` and `tracking_status` (the courier's latest status for the pickup). The pickup is now booked by staff with a courier on the return record; `return.pickup_booked` fires as before, and courier tracking then moves the return to `picked_up` and, when it's back with us, `closed` (stage `received`).
