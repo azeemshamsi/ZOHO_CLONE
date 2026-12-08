@@ -130,6 +130,15 @@ app.use(
   express.urlencoded({ extended: false, limit: "10kb" }),
 );
 app.use("/api", require("./routes/publicMarketing"));
+// Public: the buyer's order-tracking page that WhatsApp updates link to (ordexago.com/t/<code>).
+app.get("/t/:code", limits.links, async (req, res, next) => {
+  try {
+    const { status, html } = await require("./utils/marketing/trackPage").render(req.params.code);
+    res.status(status).set({ "Cache-Control": "no-store", "X-Robots-Tag": "noindex" }).type("html").send(html);
+  } catch (e) {
+    next(e);
+  }
+});
 app.use(
   "/api/integrations",
   auth,

@@ -254,12 +254,15 @@ const shopifyOrderSchema = new mongoose.Schema(
     // COD order confirmed / cancel requested by the buyer with the WhatsApp buttons (Marketing → Automations).
     // A cancel request only flags the order for staff; it is never cancelled automatically.
     codConfirm: { state: String, at: Date, via: String },
+    // Code of the buyer's public tracking page (ordexago.com/t/<code>), made when the first WhatsApp update needs it.
+    trackCode: String,
   },
   { timestamps: true },
 );
 shopifyOrderSchema.index({ organization: 1, shopifyId: 1 }, { unique: true });
 shopifyOrderSchema.index({ organization: 1, status: 1, orderDate: -1 });
 shopifyOrderSchema.index({ organization: 1, orderDate: -1 });
+shopifyOrderSchema.index({ trackCode: 1 });
 shopifyOrderSchema.index({ organization: 1, "shipment.awb": 1 });
 shopifyOrderSchema.index({ organization: 1, "extraShipments.awb": 1 });
 shopifyOrderSchema.index({ organization: 1, "incentive.status": 1 });
