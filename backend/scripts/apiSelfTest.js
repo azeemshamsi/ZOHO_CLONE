@@ -98,6 +98,8 @@ async function main() {
   const echoUrl = `${PUBLIC}/sandbox/webhook-echo`;
   await expect("webhook: http URL refused → 400", "POST", "/webhooks", 400, { body: { url: "http://example.com/hook", events: ["*"] } });
   await expect("webhook: private address refused → 400", "POST", "/webhooks", 400, { body: { url: "https://127.0.0.1/hook", events: ["*"] } });
+  // a run that was stopped part-way leaves its echo webhook on: switch those off (each would deliver every event again)
+  for (const h of ((await call("GET", "/webhooks")).body.data || []).filter((x) => x.active && x.url === echoUrl)) await call("DELETE", `/webhooks/${h.id}`);
   const wh = await call("POST", "/webhooks", { body: { url: echoUrl, events: ["*"] } });
   check("register webhook (secret shown once)", wh.status === 201 && /^whsec_/.test(wh.body.data?.secret || ""), `HTTP ${wh.status}${wh.body.error ? ` ${wh.body.error.message}` : ""}`);
   if (wh.status === 201) {
