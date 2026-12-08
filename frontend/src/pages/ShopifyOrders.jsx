@@ -1431,7 +1431,7 @@ function ShipModal({ ids, couriers, onClose, onDone }) {
 const AmazonBadge = ({ o }) =>
   o.channel === "amazon" ? (
     <span className="status status-sent" title="Amazon order">
-      {o.amazon?.easyShip ? "Amazon · Easy Ship" : "Amazon"}
+      {o.amazon?.flex?.shipmentId ? "Amazon · Seller Flex" : o.amazon?.easyShip ? "Amazon · Easy Ship" : "Amazon"}
     </span>
   ) : o.channel === "flipkart" ? (
     <span className="status status-sent" title="Flipkart order">
@@ -1535,6 +1535,70 @@ function FlipkartPackModal({ order, onClose, onDone }) {
           />
         </Field>
       </div>
+    </Modal>
+  );
+}
+
+// Seller Flex: the box → Amazon confirms, packs, (invoices) and gives its label + tracking.
+function FlexPackModal({ order, onClose, onDone }) {
+  const [packages, setPackages] = useState([]);
+  const [mode, setMode] = useState("auto");
+  const [manualPkg, setManualPkg] = useState({ weight: "", length: "", breadth: "", height: "" });
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    api.get("/shopify/package-types").then((r) => setPackages(r.data)).catch(() => {});
+  }, []);
+  const go = async () => {
+    setBusy(true);
+    try {
+      const { data } = await api.post(`/amazon-orders/orders/${order._id}/flex/pack`, { pkg: mode === "auto" ? {} : mode === "manual" ? manualPkg : { packageType: mode } });
+      toast(`Amazon label ready${data.awb ? ` — ${data.courier || ""} ${data.awb}` : ""}`);
+      if (data.warning) toast(data.warning, "error");
+      onDone();
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+    setBusy(false);
+  };
+  return (
+    <Modal
+      open
+      title={`Seller Flex — ${order.name}`}
+      onClose={onClose}
+      footer={
+        <>
+          <button className="btn" onClick={onClose}>
+            Cancel
+          </button>
+          <button className="btn btn-primary" disabled={busy} onClick={go}>
+            {busy ? "Asking Amazon…" : "Pack & get Amazon label"}
+          </button>
+        </>
+      }
+    >
+      <p className="muted small" style={{ marginTop: 0 }}>
+        Amazon confirms the shipment, records the box, makes its invoice if it needs one, and gives the shipping label and tracking number. Print the label from the order; scanning its AWB at handover tells Amazon it left.
+      </p>
+      <Field label="Box">
+        <select value={mode} onChange={(e) => setMode(e.target.value)}>
+          <option value="auto">From the products' package types</option>
+          {packages.map((p) => (
+            <option key={p._id} value={p._id}>
+              {p.name} — {p.weight} kg · {p.length}×{p.breadth}×{p.height} cm
+            </option>
+          ))}
+          <option value="manual">Enter weight and size</option>
+        </select>
+      </Field>
+      {mode === "manual" && (
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(110px, 1fr))", gap: 10 }}>
+          {[["weight", "Weight (kg)"], ["length", "Length (cm)"], ["breadth", "Breadth (cm)"], ["height", "Height (cm)"]].map(([k, l]) => (
+            <Field key={k} label={l}>
+              <input type="number" min="0" step="0.01" value={manualPkg[k]} onChange={(e) => setManualPkg({ ...manualPkg, [k]: e.target.value })} />
+            </Field>
+          ))}
+        </div>
+      )}
     </Modal>
   );
 }
@@ -2426,6 +2490,7 @@ function OrderModal({ id, couriers, onClose, onChanged, onShip, readOnly: roIn, 
   const [reverseOpen, setReverseOpen] = useState(false);
   const [remarks, setRemarks] = useState("");
   const [easyShip, setEasyShip] = useState(false);
+  const [flexPack, setFlexPack] = useState(false);
   const { user } = useAuth();
   const [packOpen, setPackOpen] = useState(false);
   const load = () =>
@@ -2460,7 +2525,8 @@ function OrderModal({ id, couriers, onClose, onChanged, onShip, readOnly: roIn, 
   const sh = o.shipment || {};
   const accName = couriers.find((c) => c._id === sh.account)?.name;
   const amz = o.channel === "amazon" ? o.amazon || {} : null;
-  const isEasy = !!amz?.easyShip;
+  const isFlex = !!amz?.flex?.shipmentId;
+  const isEasy = !!amz?.easyShip || isFlex;
   const isEasyShipped = sh.carrier === "amazon_easyship";
   const fk = o.channel === "flipkart" ? o.flipkart || {} : null;
   const fkEkart = fk && fk.selfShip === false;
@@ -2474,6 +2540,7 @@ function OrderModal({ id, couriers, onClose, onChanged, onShip, readOnly: roIn, 
           onDone={() => (setReverseOpen(false), load(), onChanged())}
         />
       )}
+      {flexPack && <FlexPackModal order={o} onClose={() => setFlexPack(false)} onDone={() => (setFlexPack(false), load(), onChanged())} />}
       {easyShip && (
         <EasyShipModal
           order={o}
@@ -2622,8 +2689,19 @@ function OrderModal({ id, couriers, onClose, onChanged, onShip, readOnly: roIn, 
                     Book rest of the order
                   </button>
                 )}
+              {["new", "packed"].includes(o.status) && isFlex && !sh.awb && (
+                <button className="btn btn-primary" disabled={busy} onClick={() => setFlexPack(true)}>
+                  Pack & Amazon label
+                </button>
+              )}
+              {isFlex && amz.flex.invoiceRequired && (
+                <button className="btn" onClick={() => openPdf(`/amazon-orders/orders/${o._id}/flex/invoice`)}>
+                  Amazon invoice
+                </button>
+              )}
               {["new", "packed"].includes(o.status) &&
                 isEasy &&
+                !isFlex &&
                 !isEasyShipped && (
                   <button
                     className="btn"
@@ -3938,6 +4016,7 @@ export function ShopifyOrders() {
                   <option value="amazon">Amazon (all)</option>
                   <option value="amazon_self">Amazon self-ship</option>
                   <option value="amazon_easyship">Amazon Easy Ship</option>
+                  <option value="amazon_flex">Amazon Seller Flex</option>
                 </>
               )}
               {flipkart?.connected && (
@@ -4474,7 +4553,7 @@ export function ShopifyOrders() {
                     >
                       {canAct &&
                         ["new", "packed"].includes(o.status) &&
-                        !(o.channel === "amazon" && o.amazon?.easyShip) &&
+                        !(o.channel === "amazon" && (o.amazon?.easyShip || o.amazon?.flex?.shipmentId)) &&
                         !(
                           o.channel === "flipkart" &&
                           o.flipkart?.selfShip === false
