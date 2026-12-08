@@ -38,7 +38,7 @@ async function ordersFor(org, contact, { limit = 20 } = {}) {
   const docs = [];
   for (let i = 0; i < ids.length && i < 2000; i += 200) docs.push(...(await ShopifyOrder.find({ _id: { $in: ids.slice(i, i + 200) } }, ORDER_FIELDS).lean()));
   return docs
-    .filter((o) => o.channel !== "amazon" && orderMatches(o, { phone: p, email: e }))
+    .filter((o) => o.channel !== "amazon" && o.channel !== "other" && orderMatches(o, { phone: p, email: e }))
     .sort((a, b) => new Date(b.orderDate || 0) - new Date(a.orderDate || 0))
     .slice(0, limit);
 }
