@@ -71,7 +71,7 @@ import SellerPortal from "./pages/SellerPortal";
 import Security from "./pages/Security";
 import Account from "./pages/Account";
 import Inbox from "./pages/Inbox";
-import { Integrations, Automations, Campaigns, AutoReplies } from "./pages/Marketing";
+import { Integrations, Automations, Campaigns, AutoReplies, AbandonedCarts } from "./pages/Marketing";
 
 function Private({ children }) {
   const { loading, user } = useAuth();
@@ -250,6 +250,7 @@ export default function App() {
           <Route path="marketing/automations" element={<Automations />} />
           <Route path="marketing/campaigns" element={<Campaigns />} />
           <Route path="marketing/auto-replies" element={<AutoReplies />} />
+          <Route path="marketing/abandoned-carts" element={<AbandonedCarts />} />
           {SOON.map((p) => (
             <Route key={p} path={p.slice(1)} element={<ComingSoon />} />
           ))}

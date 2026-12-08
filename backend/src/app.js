@@ -75,6 +75,15 @@ app.use(
   express.raw({ type: "*/*", limit: "5mb" }),
   require("./routes/metaWebhook"),
 );
+// Cashfree One Click Checkout abandoned-cart webhook (signed body; the key in the URL says which company).
+app.post("/api/webhooks/cashfree/:key", express.raw({ type: "*/*", limit: "2mb" }), async (req, res) => {
+  try {
+    res.sendStatus(await require("./utils/marketing/abandoned").handleWebhook(req.params.key, req.body, req.headers));
+  } catch (e) {
+    console.error("Cashfree webhook failed:", e.message);
+    res.sendStatus(500);
+  }
+});
 app.use("/api/inbox/conversations", express.json({ limit: "25mb" }));
 app.use("/api/import", express.json({ limit: "80mb" }));
 app.use("/api/shopify/new-order", express.json({ limit: "40mb" }));
