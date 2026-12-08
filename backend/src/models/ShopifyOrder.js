@@ -53,9 +53,12 @@ const shopifyOrderSchema = new mongoose.Schema(
     shopifyId: { type: String, required: true }, // gid://shopify/Order/123, or "amazon:<order id>" for Amazon orders
     channel: {
       type: String,
-      enum: ["shopify", "amazon", "flipkart"],
+      enum: ["shopify", "amazon", "flipkart", "other"],
       default: "shopify",
     },
+    // channel "other": an order taken in OrdexaGo for another marketplace / channel (Pepperfry, Urban Ladder, a
+    // custom one…), with that channel's own order number as `name`. It isn't in Shopify. shopifyId = "manual:…".
+    marketplace: { type: String, default: "" },
     // Amazon order details: { account, orderId, marketplaceId, easyShip, programs, fulfillmentStatus, serviceLevel,
     // shipBy, deliverBy, gstin, buyerCompany, items [{orderItemId, sku, quantity}], confirmedAt, confirmError,
     // packageStatus, slot {slotId, start, end, method}, scheduledAt, label {feedId, state, error, at} }

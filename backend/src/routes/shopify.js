@@ -433,6 +433,7 @@ const LIST_FIELDS = {
   returnStatus: 1,
   "b2b.gstin": 1,
   channel: 1,
+  marketplace: 1,
   "amazon.easyShip": 1,
   "amazon.confirmedAt": 1,
   "amazon.confirmError": 1,
@@ -961,6 +962,14 @@ async function connectedStore(req) {
     throw new HttpError(400, "Connect the Shopify store first");
   return store;
 }
+// Channels of orders entered for other marketplaces (channel filter in Store → Orders).
+router.get(
+  "/orders/other-channels",
+  ah(async (req, res) => {
+    const list = await ShopifyOrder.find({ organization: req.storeOrg, channel: "other" }, { marketplace: 1 }).sort({ orderDate: -1 }).limit(20000).lean();
+    res.send([...new Set(list.map((o) => o.marketplace).filter(Boolean))].sort());
+  })
+);
 router.get(
   "/new-order/products",
   ah(async (req, res) => {
@@ -1039,6 +1048,11 @@ const newOrderSchema = Joi.object({
     .default([]),
   proofReference: Joi.string().allow("").max(100).default(""),
   checkoutId: Joi.string().allow("").max(40).default(""),
+  // another channel's order (Pepperfry, Urban Ladder…): kept in OrdexaGo only, under that channel's order number
+  channel: Joi.string().valid("shopify", "other").default("shopify"),
+  marketplace: Joi.string().trim().allow("").max(40).default(""),
+  orderNumber: Joi.string().trim().allow("").max(60).default(""),
+  orderDate: Joi.date().allow(null, ""),
   note: Joi.string().allow("").default(""),
   tags: Joi.array().items(Joi.string().allow("")).default([]),
 });
@@ -1052,6 +1066,25 @@ router.post(
       body.proofs = [];
     const store = await connectedStore(req);
     let r;
+    if (body.channel === "other") {
+      if (body.payment === "link") throw new HttpError(400, "A payment link is for Shopify orders — choose COD, paid or advance");
+      try {
+        r = await require("../utils/shopify/manualOrder").createManual(store, body, { user: req.user });
+      } catch (e) {
+        throw e.status ? new HttpError(e.status, e.message) : e;
+      }
+      const o = await ShopifyOrder.findById(r.order.id);
+      r.proofs = [];
+      for (const f of body.proofs) {
+        try {
+          r.proofs.push(proofOut(await addProof(req, o, { ...f, reference: body.proofReference })));
+        } catch (e) {
+          r.proofs.push({ name: f.name, error: e.message });
+        }
+      }
+      await audit.log(req, "store_order_manual", { target: `${r.order.marketplace} ${r.order.name}`, meta: { total: r.order.total } });
+      return res.send(r);
+    }
     try {
       r = await CO.createOrder(
         store,
@@ -2547,6 +2580,7 @@ const proofScopeErr = (msg) =>
     ? "Saved in OrdexaGo, but the Shopify app can't add files yet — add the write_files, read_files and write_orders scopes, release and reinstall the app, then click Retry"
     : msg;
 async function proofToShopify(req, o, p) {
+  if (!String(o.shopifyId || "").startsWith("gid://shopify/Order/")) return; // an order that isn't in Shopify: kept here only
   const store = await ShopifyStore.findOne({ organization: req.storeOrg });
   if (!store?.connected) return (p.error = "Shopify store not connected");
   const chunks = [];

@@ -49,7 +49,7 @@ async function createInShopify(store, order, note) {
 // the order's "Return AWB" metafield (courier + AWB) for searching later. Updated if the AWB changes.
 async function returnTrackingToShopify(store, order) {
   const rv = order.reverse || {};
-  if (!rv.awb || !order.shopifyId) return { skipped: true };
+  if (!rv.awb || !String(order.shopifyId || "").startsWith("gid://shopify/Order/")) return { skipped: true }; // not a Shopify order
   const tracking = { number: String(rv.awb), ...(/^https?:\/\//.test(rv.trackingUrl || "") ? { url: rv.trackingUrl } : {}) };
   const errs = [];
   if (order.shopifyReturnId) {

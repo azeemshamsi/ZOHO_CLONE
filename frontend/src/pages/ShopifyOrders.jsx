@@ -1437,6 +1437,10 @@ const AmazonBadge = ({ o }) =>
     <span className="status status-sent" title="Flipkart order">
       {o.flipkart?.selfShip ? "Flipkart · Self-ship" : "Flipkart"}
     </span>
+  ) : o.channel === "other" ? (
+    <span className="status status-sent" title={`${o.marketplace || "Other channel"} order — in OrdexaGo only, not in Shopify`}>
+      {o.marketplace || "Other channel"}
+    </span>
   ) : null;
 const slotText = (s) =>
   s?.start
@@ -3536,6 +3540,11 @@ export function ShopifyOrders() {
   const [data, setData] = useState(null);
   const [store, setStore] = useState(null);
   const [amazon, setAmazon] = useState(null);
+  // channels of orders entered for other marketplaces (Pepperfry, Urban Ladder…), for the channel filter
+  const [otherChannels, setOtherChannels] = useState([]);
+  useEffect(() => {
+    api.get("/shopify/orders/other-channels").then((r) => setOtherChannels(r.data || [])).catch(() => {});
+  }, []);
   const [flipkart, setFlipkart] = useState(null);
   const [returnedInShopify, setReturnedInShopify] = useState([]);
   const [easyShipFor, setEasyShipFor] = useState(null);
@@ -3920,7 +3929,7 @@ export function ShopifyOrders() {
             onChange={setF("to")}
             title="To"
           />
-          {(amazon?.connected || flipkart?.connected) && (
+          {(amazon?.connected || flipkart?.connected || otherChannels.length > 0) && (
             <select value={filters.channel} onChange={setF("channel")}>
               <option value="">All channels</option>
               <option value="shopify">Shopify</option>
@@ -3936,6 +3945,16 @@ export function ShopifyOrders() {
                   <option value="flipkart">Flipkart (all)</option>
                   <option value="flipkart_ekart">Flipkart logistics</option>
                   <option value="flipkart_self">Flipkart self-ship</option>
+                </>
+              )}
+              {otherChannels.length > 0 && (
+                <>
+                  <option value="other">Other channels (all)</option>
+                  {otherChannels.map((m) => (
+                    <option key={m} value={`other:${m.toLowerCase()}`}>
+                      {m}
+                    </option>
+                  ))}
                 </>
               )}
             </select>
