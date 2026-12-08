@@ -304,6 +304,7 @@ const EVENT_HELP = {
   shipped: "When the order ships — at booking or at the courier's pickup scan (below).",
   out_for_delivery: "When the courier marks it out for delivery.",
   delivered: "When it's delivered.",
+  delivery_attempted: "When the courier reports a failed delivery attempt (customer not available, refused, address problem…) — once per attempt, at most 3. “Delivery attempt reason” gives the courier's words.",
   rto: "When the courier starts returning it to you (RTO).",
 };
 

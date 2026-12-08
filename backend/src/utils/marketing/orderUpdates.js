@@ -14,11 +14,18 @@ const { integrationOf, canWhatsApp } = require("./integration");
 const peekConfig = (org) => MarketingConfig.findOne({ organization: org });
 const { toWa } = require("./phone");
 
-const EVENTS = { order_placed: "Order placed / confirmed", cod_confirmation: "COD confirmation request", shipped: "Shipped", out_for_delivery: "Out for delivery", delivered: "Delivered", rto: "RTO initiated" };
-const VARS = { customer_name: "Customer name", order_no: "Order number", amount: "Order amount", courier: "Courier", awb: "AWB number", tracking_url: "Tracking link", payment_mode: "Payment mode", cod_amount: "COD amount to pay", store_name: "Company name", track_code: "Tracking page code (for a button link ordexago.com/t/{{1}})", track_page: "Tracking page link" };
+const EVENTS = { order_placed: "Order placed / confirmed", cod_confirmation: "COD confirmation request", shipped: "Shipped", out_for_delivery: "Out for delivery", delivery_attempted: "Delivery attempted (failed delivery)", delivered: "Delivered", rto: "RTO initiated" };
+const VARS = { customer_name: "Customer name", order_no: "Order number", amount: "Order amount", courier: "Courier", awb: "AWB number", tracking_url: "Tracking link", payment_mode: "Payment mode", cod_amount: "COD amount to pay", store_name: "Company name", track_code: "Tracking page code (for a button link ordexago.com/t/{{1}})", track_page: "Tracking page link", attempt_reason: "Delivery attempt reason (courier's words)" };
 const RECENT_DAYS = 30;
 
 const inr = (n) => `₹${(Number(n) || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
+// The courier's words for the latest failed delivery attempt.
+function lastNdr(o) {
+  const evs = (o.shipment?.events || []).filter((e) => ShopifyOrder.ndrCount({ shipment: { events: [e] } }) > 0);
+  evs.sort((a, b) => new Date(b.at || 0) - new Date(a.at || 0));
+  return String(evs[0]?.status || "Delivery attempted").slice(0, 120);
+}
+
 function varsOf(o, orgName = "") {
   const sh = o.shipment || {};
   return {
@@ -31,6 +38,7 @@ function varsOf(o, orgName = "") {
     payment_mode: o.paymentMode === "cod" ? "Cash on Delivery" : o.paymentMode === "partial" ? "Part paid, rest on delivery" : "Prepaid",
     cod_amount: inr(o.codAmount),
     store_name: orgName,
+    attempt_reason: lastNdr(o),
     track_code: o.trackCode || "",
     track_page: o.trackCode ? require("./trackPage").linkOf(o.trackCode) : "",
   };
@@ -58,6 +66,7 @@ function eventsFor(change, o, { shippedOn = "picked", now = Date.now() } = {}) {
     if (status === "rto") out.push("rto");
   }
   if (prevTrack !== track && track === "out_for_delivery" && !["delivered", "rto", "cancelled"].includes(status)) out.push("out_for_delivery");
+  if ((change.ndr || 0) > (change.prevNdr || 0) && status === "shipped") out.push("delivery_attempted");
   return out;
 }
 
@@ -91,7 +100,9 @@ async function dispatch(o, event, { force = false } = {}) {
   const { org, ev, i } = s;
   const log = (fields) => OrderMessage.create({ organization: org, order: o._id, orderName: o.name, event, template: ev.template, ...fields });
   const prior = (await OrderMessage.find({ order: o._id, event }, { status: 1 }).lean()).filter((x) => x.status !== "failed" && x.status !== "skipped");
-  if (prior.length && !force) return { skipped: "already sent" };
+  // Once per order and event; a failed delivery once per attempt (at most 3).
+  const allowed = event === "delivery_attempted" ? Math.min(3, Math.max(1, ShopifyOrder.ndrCount(o))) : 1;
+  if (prior.length >= allowed && !force) return { skipped: "already sent" };
   const to = toWa(o.customer?.phone) || toWa(o.shippingAddress?.phone);
   if (!to) return (await log({ status: "skipped", error: "No phone number on the order" }), { skipped: "no phone" });
   const { isOptedOut } = require("./optout");
