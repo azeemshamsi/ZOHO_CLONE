@@ -15,7 +15,7 @@ const peekConfig = (org) => MarketingConfig.findOne({ organization: org });
 const { toWa } = require("./phone");
 
 const EVENTS = { order_placed: "Order placed / confirmed", cod_confirmation: "COD confirmation request", shipped: "Shipped", out_for_delivery: "Out for delivery", delivered: "Delivered", rto: "RTO initiated" };
-const VARS = { customer_name: "Customer name", order_no: "Order number", amount: "Order amount", courier: "Courier", awb: "AWB number", tracking_url: "Tracking link", payment_mode: "Payment mode", cod_amount: "COD amount to pay", store_name: "Company name" };
+const VARS = { customer_name: "Customer name", order_no: "Order number", amount: "Order amount", courier: "Courier", awb: "AWB number", tracking_url: "Tracking link", payment_mode: "Payment mode", cod_amount: "COD amount to pay", store_name: "Company name", track_code: "Tracking page code (for a button link ordexago.com/t/{{1}})", track_page: "Tracking page link" };
 const RECENT_DAYS = 30;
 
 const inr = (n) => `₹${(Number(n) || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
@@ -31,6 +31,8 @@ function varsOf(o, orgName = "") {
     payment_mode: o.paymentMode === "cod" ? "Cash on Delivery" : o.paymentMode === "partial" ? "Part paid, rest on delivery" : "Prepaid",
     cod_amount: inr(o.codAmount),
     store_name: orgName,
+    track_code: o.trackCode || "",
+    track_page: o.trackCode ? require("./trackPage").linkOf(o.trackCode) : "",
   };
 }
 
@@ -96,6 +98,7 @@ async function dispatch(o, event, { force = false } = {}) {
   if (await isOptedOut(org, "whatsapp", to)) return (await log({ to, status: "skipped", error: "Opted out (STOP)" }), { skipped: "opted out" });
   const Organization = require("../../models/Organization");
   const orgName = (await Organization.findById(org, { name: 1 }).lean())?.name || "";
+  await require("./trackPage").codeOf(o).catch(() => {});
   const v = varsOf(o, orgName);
   const tpl = { name: ev.template, language: ev.language || "en", body: (ev.params || []).map((k) => v[k] ?? ""), header: ev.headerParam ? v[ev.headerParam] || "" : undefined };
   const { idx, urlIdx } = await quickReplyIndexes(org, ev.template, ev.language || "en");
