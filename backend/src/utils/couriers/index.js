@@ -304,7 +304,8 @@ const bluedart = {
     const p = acc.pickup;
     const wantPickup = this.pickupOn(acc);
     const when = this.pickupDay();
-    const area = await this.areaFor(acc);
+    // a reverse pickup starts in the customer's Blue Dart area (as on Blue Dart's portal), not ours
+    const area = s.reverse ? (await this.areaOf(acc, p.pincode)) || acc.options.originArea : await this.areaFor(acc);
     const split = (t) => [t.slice(0, 30), t.slice(30, 60), t.slice(60, 90)];
     const [c1, c2, c3] = split([s.consignee.address1, s.consignee.address2, s.consignee.city].filter(Boolean).join(", "));
     const [p1, p2, p3] = split(p.address);
@@ -379,6 +380,18 @@ const bluedart = {
   // area + customer code when saved on the seller (Store → Sellers → courier codes), else the account's.
   async areaFor(acc) {
     return acc.options.originArea;
+  },
+  // Blue Dart's area code for a pincode (its pincode finder), "" when it can't say.
+  async areaOf(acc, pincode) {
+    if (!/^\d{6}$/.test(String(pincode || ""))) return "";
+    try {
+      const tok = await this.token(acc);
+      const { data } = await request(`${this.base(acc)}/finder/v1/GetServicesforPincode`, { method: "POST", headers: { JWTToken: tok }, json: { pinCode: String(pincode), profile: this.profile(acc) }, timeout: 12000 });
+      const r = data.GetServicesforPincodeResult || data;
+      return r.IsError ? "" : String(r.AreaCode || "").trim();
+    } catch {
+      return "";
+    }
   },
   // Register the pickup of a booked waybill → { token, pickupDate }.
   async registerPickup(acc, s) {

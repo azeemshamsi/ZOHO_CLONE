@@ -7,6 +7,7 @@ const calls = [];
 http.request = async (url, opts = {}) => {
   calls.push({ url, json: opts.json, form: opts.form });
   if (url.includes("create.json")) return { status: 200, data: { packages: [{ waybill: "DL123", status: "Success" }] } };
+  if (url.includes("GetServicesforPincode")) return { status: 200, data: { GetServicesforPincodeResult: { AreaCode: "KOP", IsError: false } } };
   if (url.includes("GenerateWayBill")) return { status: 200, data: { GenerateWayBillResult: { AWBNo: "BD9", TokenNumber: "77", IsError: false } } };
   if (url.includes("orders/create/return")) return { status: 200, data: { order_id: 5, shipment_id: 6 } };
   if (url.includes("assign/awb")) return { status: 200, data: { response: { data: { awb_code: "SR1", courier_name: "Xpressbees" } } } };
@@ -37,6 +38,7 @@ test("Blue Dart: reverse flag, customer as shipper, godown as consignee", async 
   assert.strictEqual(r.Shipper.CustomerPincode, "416001");
   assert.strictEqual(r.Consignee.ConsigneePincode, "247001");
   assert.strictEqual(r.Services.CreditReferenceNo, "201265RT");
+  assert.strictEqual(r.Shipper.OriginArea, "KOP", "the customer's Blue Dart area, not ours (SRE)");
 });
 
 test("Shiprocket: return order from the customer to the godown", async () => {
