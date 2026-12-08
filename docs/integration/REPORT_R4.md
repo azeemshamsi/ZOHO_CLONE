@@ -62,7 +62,10 @@ One thing went to live separately, with the owner's written approval of 7 Dec: t
 - **Write off** needs a reason. It's an inventory adjustment out of "Damaged stock".
 - Both are in the audit log.
 
-**What still closes by the scan, as today:** an **RTO or whole-order return** scanned at Store → Close Returns. Its stock and credit note follow the scan, as on live today. The QC applies to return records received through their own pickup, the inwarding sheet, or "Received at the warehouse". We can move RTO onto QC too if you want; tell us.
+**RTO and whole-order returns go through the QC too.** This was the owner's decision on 8 Dec.
+- Scanning such a parcel at Store → Close Returns, or Shopify closing the return, marks the order returned and updates Shopify. The order's return records become **received**.
+- An RTO, which nobody asked for, gets its own return record: source `rto`, no refund, no webhook to the app.
+- **Nothing else happens at the scan.** The QC puts the stock back and makes the credit note. When everything came back, the credit note reverses **the whole invoice**, shipping included, as the scan used to.
 
 ## 3. "Refund instead"
 
@@ -90,7 +93,7 @@ This is as approved in REPORT_R3 §5.
 
 ## 4. Test results (test.ordexago.com)
 
-- **API self-test: 221 passed, 0 failed.**
+- **API self-test: 223 passed, 0 failed** (with RTO through QC: 2 more checks, plus the R2 credit-note guard now run after the QC).
   - One run on the way showed 1 failure in an older check ("product by SKU with stock"). That was test data, not code: the made-up Shopify orders give every first line the same variant id, and the first R4 run invoiced another SKU on it. The R4 checks now use their own SKU and variant, and the re-run is clean.
 - There are **35 new checks**:
   - **Inwarding:** sheet opened; adding a return receives it; added twice; unknown return; sheet closed refuses more.
@@ -127,8 +130,7 @@ This is as approved in REPORT_R3 §5.
 - **Accountant:**
   - replacement challan or nothing
   - store-credit booking
-  - **new:** how a settled courier claim and a damaged-stock write-off should be booked. Today the write-off goes to Cost of Goods Sold, and claims post nothing.
-- **RTO through QC:** should RTO and whole-order returns also wait for the QC (stock and credit note after QC), instead of closing by the scan as on live today?
+  - courier claims and write-offs: **the owner says leave them as they are**. The damaged-stock write-off goes to Cost of Goods Sold, and a settled claim posts nothing.
 - **Courier API bookings:** before returns go live, one real booking per courier you use, on a real return, with staff watching.
 - **Second company stock:** to test before live if India uses more than one company.
 
