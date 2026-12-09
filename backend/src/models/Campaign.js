@@ -11,7 +11,7 @@ const campaignSchema = new mongoose.Schema(
     name: { type: String, required: true, trim: true },
     channel: { type: String, enum: ["whatsapp", "email"], required: true },
     audience: { type: mongoose.Schema.Types.Mixed, default: {} },
-    whatsapp: { template: String, language: String, params: [String], headerParam: String, headerMediaUrl: String },
+    whatsapp: { template: String, language: String, params: [String], headerParam: String, headerMediaUrl: String, headerFormat: String },
     email: { subject: String, body: String }, // body: plain text with {{name}}; sent as text + simple HTML
     status: { type: String, enum: ["draft", "scheduled", "running", "paused", "done", "cancelled", "failed"], default: "draft" },
     scheduledAt: Date,
