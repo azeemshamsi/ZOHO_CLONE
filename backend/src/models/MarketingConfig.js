@@ -17,6 +17,7 @@ const eventSchema = new mongoose.Schema(
     params: { type: [String], default: [] }, // body {{1}}, {{2}}… in order
     headerParam: { type: String, default: "" }, // a text header's {{1}}
     urlButtonParam: { type: String, default: "" }, // a URL button's dynamic suffix (button index 0)
+    headerMediaUrl: { type: String, default: "" }, // a photo / video / document header's https link
   },
   { _id: false }
 );

@@ -42,7 +42,7 @@ router.get(
   })
 );
 
-const evJoi = Joi.object({ enabled: Joi.boolean(), template: Joi.string().allow("").max(512), language: Joi.string().allow("").max(20), params: Joi.array().items(Joi.string().valid(...Object.keys(orderUpdates.VARS))).max(10), headerParam: Joi.string().allow("").valid("", ...Object.keys(orderUpdates.VARS)), urlButtonParam: Joi.string().allow("").valid("", ...Object.keys(orderUpdates.VARS)) });
+const evJoi = Joi.object({ enabled: Joi.boolean(), template: Joi.string().allow("").max(512), language: Joi.string().allow("").max(20), params: Joi.array().items(Joi.string().valid(...Object.keys(orderUpdates.VARS))).max(10), headerParam: Joi.string().allow("").valid("", ...Object.keys(orderUpdates.VARS)), urlButtonParam: Joi.string().allow("").valid("", ...Object.keys(orderUpdates.VARS)), headerMediaUrl: Joi.string().allow("").uri({ scheme: ["https"] }).max(1000) });
 router.put(
   "/config",
   ah(async (req, res) => {
@@ -98,7 +98,7 @@ router.put(
       Joi.object({
         enabled: Joi.boolean(),
         quiet: Joi.boolean(),
-        steps: Joi.array().items(Joi.object({ enabled: Joi.boolean(), afterMin: Joi.number().integer().min(15).max(4320), template: Joi.string().allow("").max(512), language: Joi.string().allow("").max(20), params: Joi.array().items(abVar).max(10), headerParam: abVar, urlButtonParam: abVar })).max(3),
+        steps: Joi.array().items(Joi.object({ enabled: Joi.boolean(), afterMin: Joi.number().integer().min(15).max(4320), template: Joi.string().allow("").max(512), language: Joi.string().allow("").max(20), params: Joi.array().items(abVar).max(10), headerParam: abVar, urlButtonParam: abVar, headerMediaUrl: Joi.string().allow("").uri({ scheme: ["https"] }).max(1000) })).max(3),
         secret: Joi.string().allow("").max(500),
       }),
       req.body
@@ -195,7 +195,7 @@ router.put(
       Joi.object({
         enabled: Joi.boolean(),
         quiet: Joi.boolean(),
-        steps: Joi.array().items(Joi.object({ afterMin: Joi.number().integer().min(15).max(180 * 1440).required(), template: Joi.string().allow("").max(512), language: Joi.string().allow("").max(20), params: Joi.array().items(jVar).max(10), headerParam: jVar, urlButtonParam: jVar })).max(8),
+        steps: Joi.array().items(Joi.object({ afterMin: Joi.number().integer().min(15).max(180 * 1440).required(), template: Joi.string().allow("").max(512), language: Joi.string().allow("").max(20), params: Joi.array().items(jVar).max(10), headerParam: jVar, urlButtonParam: jVar, headerMediaUrl: Joi.string().allow("").uri({ scheme: ["https"] }).max(1000) })).max(8),
         includeDays: Joi.number().integer().min(0).max(120),
       }),
       req.body
@@ -297,10 +297,17 @@ router.post(
     if (!canWhatsApp(i)) throw new HttpError(400, "WhatsApp isn't connected (Marketing → Integrations)");
     const to = require("../utils/marketing/phone").toWa(d.to);
     if (!to) throw new HttpError(400, "Enter a WhatsApp number");
+    await require("../utils/marketing/trackPage").codeOf(o).catch(() => {});
     const v = orderUpdates.varsOf(o, (await require("../models/Organization").findById(req.org, { name: 1 }).lean())?.name || "");
-    const tpl = { name: ev.template, language: ev.language || "en", body: (ev.params || []).map((k) => v[k] ?? ""), header: ev.headerParam ? v[ev.headerParam] : undefined };
+    const waU = require("../utils/marketing/whatsapp");
+    const meta = await waU.templateMeta(req.org, ev.template, ev.language || "en");
+    if (["IMAGE", "VIDEO", "DOCUMENT"].includes(meta.headerFormat) && !/^https:\/\//.test(ev.headerMediaUrl || "")) throw new HttpError(400, `This template has a ${meta.headerFormat.toLowerCase()} at the top — paste its https link in “Header ${meta.headerFormat.toLowerCase()} link” and save`);
+    const tpl = { name: ev.template, language: ev.language || "en", body: (ev.params || []).map((k) => v[k] ?? ""), header: waU.mediaHeader(meta.headerFormat, ev.headerMediaUrl) || (ev.headerParam ? v[ev.headerParam] : undefined) };
     if (d.event === "cod_confirmation") tpl.quickReplies = [`COD_CONFIRM:${o._id}`, `COD_CANCEL:${o._id}`];
-    if (ev.urlButtonParam && v[ev.urlButtonParam]) tpl.urlButton = v[ev.urlButtonParam];
+    if (ev.urlButtonParam && v[ev.urlButtonParam]) {
+      tpl.urlButton = v[ev.urlButtonParam];
+      tpl.urlButtonIndex = meta.urlIdx;
+    }
     try {
       const id = await require("../utils/marketing/whatsapp").sendTemplate(i, to, tpl);
       await audit.log(req, "order_update_test_sent", { target: `order:${o.name}`, meta: { event: d.event, template: ev.template } });
@@ -371,7 +378,7 @@ const campaignJoi = Joi.object({
   name: Joi.string().trim().max(120).required(),
   channel: Joi.string().valid("whatsapp", "email").required(),
   audience: audienceJoi.default({}),
-  whatsapp: Joi.object({ template: Joi.string().allow(""), language: Joi.string().allow(""), params: Joi.array().items(Joi.string().allow("")).max(10), headerParam: Joi.string().allow(""), headerMediaUrl: Joi.string().allow("").uri({ scheme: ["https"] }) }),
+  whatsapp: Joi.object({ template: Joi.string().allow(""), language: Joi.string().allow(""), params: Joi.array().items(Joi.string().allow("")).max(10), headerParam: Joi.string().allow(""), headerMediaUrl: Joi.string().allow("").uri({ scheme: ["https"] }), headerFormat: Joi.string().allow("").valid("", "TEXT", "IMAGE", "VIDEO", "DOCUMENT") }),
   email: Joi.object({ subject: Joi.string().allow("").max(200), body: Joi.string().allow("").max(20000) }),
   ratePerMinute: Joi.number().integer().min(1).max(1000),
 });

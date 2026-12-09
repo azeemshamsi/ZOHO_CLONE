@@ -325,7 +325,7 @@ export function Automations() {
   const save = async () => {
     setBusy("save");
     try {
-      const r = await api.put("/marketing/config", { orderUpdates: Object.fromEntries(Object.keys(cfg.events).map((e) => [e, { enabled: !!cfg.orderUpdates[e]?.enabled, template: cfg.orderUpdates[e]?.template || "", language: cfg.orderUpdates[e]?.language || "en", params: cfg.orderUpdates[e]?.params || [], headerParam: cfg.orderUpdates[e]?.headerParam || "", urlButtonParam: cfg.orderUpdates[e]?.urlButtonParam || "" }])), shippedOn: cfg.shippedOn });
+      const r = await api.put("/marketing/config", { orderUpdates: Object.fromEntries(Object.keys(cfg.events).map((e) => [e, { enabled: !!cfg.orderUpdates[e]?.enabled, template: cfg.orderUpdates[e]?.template || "", language: cfg.orderUpdates[e]?.language || "en", params: cfg.orderUpdates[e]?.params || [], headerParam: cfg.orderUpdates[e]?.headerParam || "", urlButtonParam: cfg.orderUpdates[e]?.urlButtonParam || "", headerMediaUrl: cfg.orderUpdates[e]?.headerMediaUrl || "" }])), shippedOn: cfg.shippedOn });
       setCfg(r.data);
       toast("Saved");
     } catch (e) {
@@ -394,6 +394,11 @@ export function Automations() {
               </Field>
               {t && <div className="tpl-preview small">{t.components?.find((c) => c.type === "BODY")?.text}</div>}
             </div>
+            {["IMAGE", "VIDEO", "DOCUMENT"].includes(t?.headerFormat) && (
+              <Field label={`Header ${t.headerFormat.toLowerCase()} link (https)`} hint="WhatsApp needs a public link to the file with every message — e.g. upload it in Shopify → Content → Files and copy its link">
+                <input value={ev.headerMediaUrl || ""} onChange={(x) => ((p) => setEv(e, p))({ headerMediaUrl: x.target.value.trim() })} placeholder="https://cdn.shopify.com/…" />
+              </Field>
+            )}
             {e === "cod_confirmation" && t && quick < 2 && <div className="alert alert-warn">This template has {quick} quick-reply button{quick === 1 ? "" : "s"} — add two (Confirm, Cancel) so buyers can answer.</div>}
             {n > 0 && (
               <div className="param-grid">
@@ -604,7 +609,7 @@ function CampaignEditor({ initial, onClose, onSaved }) {
               <input value={v} onChange={(e) => setC({ ...c, whatsapp: { ...c.whatsapp, params: c.whatsapp.params.map((x, j) => (j === i ? e.target.value : x)) } })} />
             </Field>
           ))}
-          {t?.headerFormat === "IMAGE" && <Field label="Header image URL (https)"><input value={c.whatsapp.headerMediaUrl || ""} onChange={(e) => setC({ ...c, whatsapp: { ...c.whatsapp, headerMediaUrl: e.target.value } })} /></Field>}
+          {["IMAGE", "VIDEO", "DOCUMENT"].includes(t?.headerFormat) && <Field label={`Header ${t.headerFormat.toLowerCase()} link (https)`}><input value={c.whatsapp.headerMediaUrl || ""} onChange={(e) => setC({ ...c, whatsapp: { ...c.whatsapp, headerMediaUrl: e.target.value.trim(), headerFormat: t.headerFormat } })} /></Field>}
           {t?.headerParams > 0 && <Field label="Header {{1}}"><input value={c.whatsapp.headerParam || ""} onChange={(e) => setC({ ...c, whatsapp: { ...c.whatsapp, headerParam: e.target.value } })} /></Field>}
           {!tpls.length && <p className="muted small">No approved MARKETING templates synced. Create one in WhatsApp Manager, then Sync templates on Automations.</p>}
         </>
@@ -1076,7 +1081,7 @@ export function AbandonedCarts() {
   const save = async (extra = {}) => {
     setBusy("save");
     try {
-      const r = await api.put("/marketing/abandoned", { enabled: s.enabled, quiet: s.quiet, steps: s.steps.map((x) => ({ enabled: !!x.enabled, afterMin: Number(x.afterMin) || 60, template: x.template || "", language: x.language || "en", params: (x.params || []).map((p) => (p === "text:" ? "" : p)), headerParam: x.headerParam || "", urlButtonParam: x.urlButtonParam || "" })), ...(secret ? { secret } : {}), ...extra });
+      const r = await api.put("/marketing/abandoned", { enabled: s.enabled, quiet: s.quiet, steps: s.steps.map((x) => ({ enabled: !!x.enabled, afterMin: Number(x.afterMin) || 60, template: x.template || "", language: x.language || "en", params: (x.params || []).map((p) => (p === "text:" ? "" : p)), headerParam: x.headerParam || "", urlButtonParam: x.urlButtonParam || "", headerMediaUrl: x.headerMediaUrl || "" })), ...(secret ? { secret } : {}), ...extra });
       setD(r.data);
       setS(r.data.settings);
       setSecret("");
@@ -1162,6 +1167,12 @@ export function AbandonedCarts() {
               </div>
               {t && <div className="tpl-preview small">{t.components?.find((c) => c.type === "BODY")?.text}</div>}
               {foreign && <div className="alert alert-warn">This template's button opens {url.url} — another app's link. Change the button in WhatsApp Manager or pick another template.</div>}
+              {["IMAGE", "VIDEO", "DOCUMENT"].includes(t?.headerFormat) && (
+              <Field label={`Header ${t.headerFormat.toLowerCase()} link (https)`} hint="WhatsApp needs a public link to the file with every message — e.g. upload it in Shopify → Content → Files and copy its link">
+                <input value={st.headerMediaUrl || ""} onChange={(x) => ((p) => setStep(n, p))({ headerMediaUrl: x.target.value.trim() })} placeholder="https://cdn.shopify.com/…" />
+              </Field>
+            )}
+
               {(count > 0 || t?.headerParams > 0 || dyn) && (
                 <div className="param-grid">
                   {Array.from({ length: count }, (_, i) => {
@@ -1303,7 +1314,7 @@ function JourneyCard({ kind, approved, writable }) {
   const save = async (extra = {}) => {
     setBusy("save");
     try {
-      const r = await api.put(`/marketing/journeys/${kind}`, { enabled: s.enabled, quiet: s.quiet, steps: s.steps.map((x) => ({ afterMin: Number(x.afterMin) || 60, template: x.template || "", language: x.language || "en", params: (x.params || []).map(clean), headerParam: clean(x.headerParam), urlButtonParam: clean(x.urlButtonParam) })), ...extra });
+      const r = await api.put(`/marketing/journeys/${kind}`, { enabled: s.enabled, quiet: s.quiet, steps: s.steps.map((x) => ({ afterMin: Number(x.afterMin) || 60, template: x.template || "", language: x.language || "en", params: (x.params || []).map(clean), headerParam: clean(x.headerParam), urlButtonParam: clean(x.urlButtonParam), headerMediaUrl: x.headerMediaUrl || "" })), ...extra });
       setD(r.data);
       setS(r.data.settings);
       toast(r.data.including ? "Saved — recent buyers are being added in the background" : "Saved");
@@ -1366,6 +1377,12 @@ function JourneyCard({ kind, approved, writable }) {
             </div>
             {t && <div className="tpl-preview small">{t.components?.find((c) => c.type === "BODY")?.text}</div>}
             {foreign && <div className="alert alert-warn">This template's button opens {url.url} — another app's link. Change it in WhatsApp Manager or pick another template.</div>}
+            {["IMAGE", "VIDEO", "DOCUMENT"].includes(t?.headerFormat) && (
+              <Field label={`Header ${t.headerFormat.toLowerCase()} link (https)`} hint="WhatsApp needs a public link to the file with every message — e.g. upload it in Shopify → Content → Files and copy its link">
+                <input value={st.headerMediaUrl || ""} onChange={(x) => ((p) => setStep(n, p))({ headerMediaUrl: x.target.value.trim() })} placeholder="https://cdn.shopify.com/…" />
+              </Field>
+            )}
+
             {(count > 0 || t?.headerParams > 0 || dyn) && (
               <div className="param-grid">
                 {Array.from({ length: count }, (_, i) => (

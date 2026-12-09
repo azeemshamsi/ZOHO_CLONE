@@ -54,7 +54,7 @@ async function sendOne(c, r, { i, org }) {
   if (c.channel === "whatsapp") {
     const wa = require("./whatsapp");
     const w = c.whatsapp || {};
-    const tpl = { name: w.template, language: w.language || "en", body: (w.params || []).map((p) => fill(p, vars)), header: w.headerMediaUrl ? { image: { link: w.headerMediaUrl } } : w.headerParam ? fill(w.headerParam, vars) : undefined };
+    const tpl = { name: w.template, language: w.language || "en", body: (w.params || []).map((p) => fill(p, vars)), header: w.headerMediaUrl ? require("./whatsapp").mediaHeader(w.headerFormat || "IMAGE", w.headerMediaUrl) || { image: { link: w.headerMediaUrl } } : w.headerParam ? fill(w.headerParam, vars) : undefined };
     return wa.sendTemplate(i, r.to, tpl);
   }
   const { unsubscribeUrl } = require("./optout");

@@ -92,4 +92,18 @@ async function listTemplates(i) {
   return out;
 }
 
-module.exports = { sendText, sendMedia, sendButtons, sendTemplate, templateBody, markRead, uploadMedia, downloadMedia, listTemplates, countVars };
+// A photo / video / document header: WhatsApp needs a public https link to the file with every message.
+function mediaHeader(format, url) {
+  const k = { IMAGE: "image", VIDEO: "video", DOCUMENT: "document" }[String(format || "").toUpperCase()];
+  return k && /^https:\/\//.test(String(url || "")) ? { [k]: { link: String(url) } } : undefined;
+}
+
+// What OrdexaGo needs to know about a synced template: where its URL button is, and its header kind.
+async function templateMeta(org, name, language) {
+  const WaTemplate = require("../../models/WaTemplate");
+  const t = await WaTemplate.findOne({ organization: org, name, language: language || "en" }).lean();
+  const u = (t?.buttons || []).findIndex((b) => b.type === "URL");
+  return { urlIdx: u >= 0 ? u : 0, headerFormat: t?.headerFormat || "" };
+}
+
+module.exports = { mediaHeader, templateMeta, sendText, sendMedia, sendButtons, sendTemplate, templateBody, markRead, uploadMedia, downloadMedia, listTemplates, countVars };
