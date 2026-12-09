@@ -139,6 +139,7 @@ const NAV = [
       { to: "/marketing/campaigns", label: "Campaigns" },
       { to: "/marketing/automations", label: "Automations" },
       { to: "/marketing/abandoned-carts", label: "Abandoned carts" },
+      { to: "/marketing/journeys", label: "Journeys" },
       { to: "/marketing/auto-replies", label: "Auto-replies" },
       { to: "/marketing/integrations", label: "Integrations" },
     ],
