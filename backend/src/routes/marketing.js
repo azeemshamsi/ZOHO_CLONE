@@ -90,7 +90,7 @@ async function abandonedView(req) {
   };
 }
 router.get("/abandoned", ah(async (req, res) => res.send(await abandonedView(req))));
-const abVar = Joi.string().allow("").valid("", ...Object.keys(require("../utils/marketing/abandoned").VARS));
+const abVar = Joi.alternatives().try(Joi.string().allow("").valid("", ...Object.keys(require("../utils/marketing/abandoned").VARS)), Joi.string().pattern(/^text:[^\n]{1,60}$/));
 router.put(
   "/abandoned",
   ah(async (req, res) => {

@@ -1076,7 +1076,7 @@ export function AbandonedCarts() {
   const save = async (extra = {}) => {
     setBusy("save");
     try {
-      const r = await api.put("/marketing/abandoned", { enabled: s.enabled, quiet: s.quiet, steps: s.steps.map((x) => ({ enabled: !!x.enabled, afterMin: Number(x.afterMin) || 60, template: x.template || "", language: x.language || "en", params: x.params || [], headerParam: x.headerParam || "", urlButtonParam: x.urlButtonParam || "" })), ...(secret ? { secret } : {}), ...extra });
+      const r = await api.put("/marketing/abandoned", { enabled: s.enabled, quiet: s.quiet, steps: s.steps.map((x) => ({ enabled: !!x.enabled, afterMin: Number(x.afterMin) || 60, template: x.template || "", language: x.language || "en", params: (x.params || []).map((p) => (p === "text:" ? "" : p)), headerParam: x.headerParam || "", urlButtonParam: x.urlButtonParam || "" })), ...(secret ? { secret } : {}), ...extra });
       setD(r.data);
       setS(r.data.settings);
       setSecret("");
@@ -1164,14 +1164,21 @@ export function AbandonedCarts() {
               {foreign && <div className="alert alert-warn">This template's button opens {url.url} — another app's link. Change the button in WhatsApp Manager or pick another template.</div>}
               {(count > 0 || t?.headerParams > 0 || dyn) && (
                 <div className="param-grid">
-                  {Array.from({ length: count }, (_, i) => (
-                    <Field key={i} label={`{{${i + 1}}}`}>
-                      <select value={(st.params || [])[i] || ""} onChange={(x) => setStep(n, { params: Array.from({ length: count }, (_, j) => (j === i ? x.target.value : (st.params || [])[j] || "")) })}>
-                        <option value="">Choose…</option>
-                        {varOpts.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
-                      </select>
-                    </Field>
-                  ))}
+                  {Array.from({ length: count }, (_, i) => {
+                    const cur = (st.params || [])[i] || "";
+                    const fixed = cur.startsWith("text:");
+                    const put = (val) => setStep(n, { params: Array.from({ length: count }, (_, j) => (j === i ? val : (st.params || [])[j] || "")) });
+                    return (
+                      <Field key={i} label={`{{${i + 1}}}`}>
+                        <select value={fixed ? "text:" : cur} onChange={(x) => put(x.target.value === "text:" ? "text:" : x.target.value)}>
+                          <option value="">Choose…</option>
+                          {varOpts.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+                          <option value="text:">Fixed text…</option>
+                        </select>
+                        {fixed && <input style={{ marginTop: 6 }} maxLength={60} value={cur.slice(5)} onChange={(x) => put(`text:${x.target.value}`)} placeholder="e.g. 10% off  or  WT10" />}
+                      </Field>
+                    );
+                  })}
                   {t?.headerParams > 0 && (
                     <Field label="Header {{1}}">
                       <select value={st.headerParam || ""} onChange={(x) => setStep(n, { headerParam: x.target.value })}>
