@@ -4,7 +4,12 @@ const test = require("node:test");
 const assert = require("node:assert");
 const http = require("../src/utils/couriers/http");
 const calls = [];
+let override = null;
 http.request = async (url, opts = {}) => {
+  if (override) {
+    const o = await override(url, opts);
+    if (o) return o;
+  }
   calls.push({ url, json: opts.json, form: opts.form });
   if (url.includes("create.json")) return { status: 200, data: { packages: [{ waybill: "DL123", status: "Success" }] } };
   if (url.includes("GetServicesforPincode")) return { status: 200, data: { GetServicesforPincodeResult: { AreaCode: "KOP", IsError: false } } };
@@ -78,4 +83,23 @@ test("book and cancel on the order", async () => {
   await RV.cancelReverse(order);
   assert.strictEqual(order.reverse.cancelled[0].awb, "DL123");
   assert.ok(!order.reverse.awb);
+});
+
+test("Blue Dart reverse: customer's area refused → our area, then the waybill alone with a pickup note", async () => {
+  const tries = [];
+  override = async (url, opts = {}) => {
+    if (url.includes("GetServicesforPincode")) return { status: 200, data: { GetServicesforPincodeResult: { AreaCode: "CCU", IsError: false } } };
+    if (url.includes("GenerateWayBill")) {
+      const sv = opts.json.Request;
+      tries.push({ area: sv.Shipper.OriginArea, reg: sv.Services.RegisterPickup });
+      if (sv.Services.RegisterPickup) return { status: 400, data: { GenerateWayBillResult: { IsError: true, Status: [{ StatusInformation: "User not authorized to register pickup for specified Area Customer code" }] } } };
+      return { status: 200, data: { GenerateWayBillResult: { AWBNo: "BD10", IsError: false } } };
+    }
+    return null;
+  };
+  const out = await CARRIERS.bluedart.reverse(acc("bluedart"), s);
+  override = null;
+  assert.deepStrictEqual(tries, [{ area: "CCU", reg: true }, { area: "SRE", reg: true }, { area: "CCU", reg: false }]);
+  assert.strictEqual(out.awb, "BD10");
+  assert.match(out.refs.pickupError, /register the pickup for this AWB on Blue Dart's portal/);
 });
