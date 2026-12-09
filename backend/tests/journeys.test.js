@@ -71,3 +71,44 @@ test("included buyers skip steps already due (no grace)", () => {
   assert.equal(JR.placeRun(JR.stepsOf(winback), anchor, anchor + 30 * D + H, 0).next, 1);
   assert.equal(JR.placeRun(JR.stepsOf(winback), anchor, anchor + 20 * D, 0).next, 0);
 });
+
+test("delivered & cashback: amount fixed or % with cap; credit added once, then the message waits its delay", async () => {
+  assert.equal(JR.creditAmountOf({ type: "fixed", value: 100 }, { total: 5000 }), 100);
+  assert.equal(JR.creditAmountOf({ type: "percent", value: 5, max: 200 }, { total: 2499 }), 124.95);
+  assert.equal(JR.creditAmountOf({ type: "percent", value: 5, max: 200 }, { total: 9999 }), 200);
+  const JourneyRun = require("../src/models/JourneyRun");
+  const client = require("../src/utils/shopify/client");
+  const ShopifyStore = require("../src/models/ShopifyStore");
+  let exists = false;
+  JourneyRun.exists = async () => exists;
+  JourneyRun.prototype.save = async function () {
+    return this;
+  };
+  ShopifyStore.findOne = async () => ({ connected: true });
+  const calls = [];
+  client.gql = async (store, q, v) => (calls.push(v), /order\(id/.test(q) ? { order: { customer: { id: "gid://shopify/Customer/9" } } } : { storeCreditAccountCredit: { storeCreditAccountTransaction: { id: "tx1" }, userErrors: [] } });
+  const now = Date.now();
+  const cfg = { organization: "org", journeys: { delivered: { enabled: true, credit: { enabled: true, type: "fixed", value: 100, expiryDays: 30 }, steps: [{ afterMin: 15, template: "cashback_credited", params: ["customer_name", "credit_amount"] }] } } };
+  const doc = { _id: "o1", organization: "store", shopifyId: "gid://shopify/Order/1", name: "#2001", total: 3000, orderDate: new Date(now - 5 * D), deliveredAt: new Date(now), customer: { name: "Asha Rao", phone: "9876543210" } };
+  const run = await JR.onDelivered(cfg, doc, now);
+  assert.equal(run.credit.status, "added");
+  assert.equal(calls[1].c.creditAmount.amount, "100");
+  assert.equal(calls[1].c.creditAmount.currencyCode, "INR");
+  assert.equal(calls[1].id, "gid://shopify/Customer/9");
+  assert.equal(run.state, "active");
+  assert.equal(new Date(run.nextAt).getTime(), now + 15 * 60000);
+  assert.equal(JR.varsOf(doc, run, "WT").credit_amount, "₹100");
+  exists = true;
+  assert.equal(await JR.onDelivered(cfg, doc, now), null, "never twice for one order");
+  exists = false;
+  assert.equal(await JR.onDelivered(cfg, { ...doc, shopifyId: "manual:x" }, now), null, "Shopify orders only");
+  assert.equal(await JR.onDelivered(cfg, { ...doc, deliveredAt: new Date(now - 10 * D) }, now), null, "old deliveries ignored");
+  client.gql = async (store, q) => {
+    if (/order\(id/.test(q)) return { order: { customer: { id: "gid://shopify/Customer/9" } } };
+    throw new Error("Access denied for storeCreditAccountCredit field");
+  };
+  const r2 = await JR.onDelivered(cfg, doc, now);
+  assert.equal(r2.credit.status, "failed");
+  assert.match(r2.credit.error, /write_store_credit_account_transactions/);
+  assert.equal(r2.state, "stopped", "no cashback message without the credit");
+});

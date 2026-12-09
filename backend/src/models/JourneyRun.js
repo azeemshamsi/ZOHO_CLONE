@@ -8,7 +8,7 @@ const mongoose = require("mongoose");
 const journeyRunSchema = new mongoose.Schema(
   {
     organization: { type: mongoose.Schema.Types.ObjectId, ref: "Organization", required: true },
-    journey: { type: String, required: true }, // welcome | winback
+    journey: { type: String, required: true }, // welcome | winback | delivered
     phone: { type: String, required: true }, // last 10 digits
     name: { type: String, default: "" },
     order: { type: mongoose.Schema.Types.ObjectId, ref: "ShopifyOrder" },
@@ -19,6 +19,7 @@ const journeyRunSchema = new mongoose.Schema(
     state: { type: String, default: "active" },
     reason: { type: String, default: "" },
     sent: { type: mongoose.Schema.Types.Mixed, default: [] }, // [{ step, at, template, status, error, externalId }]
+    credit: { type: mongoose.Schema.Types.Mixed }, // delivered journey: { amount, expiresAt, status added|failed, error, txId, at }
     cameBack: { type: String, default: "" }, // order placed while in the journey
     cameBackTotal: Number,
   },

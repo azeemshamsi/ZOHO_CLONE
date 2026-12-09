@@ -180,9 +180,10 @@ async function journeyView(req, kind) {
   return {
     kind,
     ...JR().KINDS[kind],
-    settings: { enabled: !!j.enabled, quiet: j.quiet !== false, steps: (j.steps || []).map((s) => ({ language: "en", params: [], headerParam: "", urlButtonParam: "", ...s })) },
+    settings: { enabled: !!j.enabled, quiet: j.quiet !== false, steps: (j.steps || []).map((s) => ({ language: "en", params: [], headerParam: "", urlButtonParam: "", ...s })), ...(kind === "delivered" ? { credit: { enabled: false, type: "fixed", value: 100, max: 0, expiryDays: 30, ...(j.credit || {}) } } : {}) },
     vars: JR().VARS,
     runs: runs.map((r) => ({ ...r, phone: `•••••${String(r.phone).slice(-5)}` })),
+    credits: kind === "delivered" ? (await JourneyRun.find({ organization: req.org, journey: kind, createdAt: { $gte: since } }, { credit: 1 }).lean()).reduce((t, r) => (r.credit?.status === "added" ? { n: t.n + 1, amount: t.amount + (Number(r.credit.amount) || 0) } : r.credit?.status === "failed" ? { ...t, failed: t.failed + 1 } : t), { n: 0, amount: 0, failed: 0 }) : undefined,
     stats: { started: month.length, active: month.filter((r) => r.state === "active").length, messaged: month.filter((r) => (r.sent || []).some((s) => s.status === "sent")).length, cameBack: month.filter((r) => r.reason === "Ordered again" && (r.sent || []).some((s) => s.status === "sent")).length },
   };
 }
@@ -197,15 +198,17 @@ router.put(
         quiet: Joi.boolean(),
         steps: Joi.array().items(Joi.object({ afterMin: Joi.number().integer().min(15).max(180 * 1440).required(), template: Joi.string().allow("").max(512), language: Joi.string().allow("").max(20), params: Joi.array().items(jVar).max(10), headerParam: jVar, urlButtonParam: jVar, headerMediaUrl: Joi.string().allow("").uri({ scheme: ["https"] }).max(1000) })).max(8),
         includeDays: Joi.number().integer().min(0).max(120),
+        credit: Joi.object({ enabled: Joi.boolean(), type: Joi.string().valid("fixed", "percent"), value: Joi.number().min(0).max(100000), max: Joi.number().min(0).max(100000), expiryDays: Joi.number().integer().min(0).max(3650) }),
       }),
       req.body
     );
     const cfg = await configOf(req.org);
     const all = { ...(cfg.journeys || {}) };
     const cur = all[kind] || {};
-    const next = { ...cur, ...(d.enabled !== undefined ? { enabled: d.enabled } : {}), ...(d.quiet !== undefined ? { quiet: d.quiet } : {}), ...(d.steps ? { steps: d.steps } : {}) };
+    const next = { ...cur, ...(d.enabled !== undefined ? { enabled: d.enabled } : {}), ...(d.quiet !== undefined ? { quiet: d.quiet } : {}), ...(d.steps ? { steps: d.steps } : {}), ...(kind === "delivered" && d.credit ? { credit: { ...(cur.credit || {}), ...d.credit } } : {}) };
     if (next.enabled) {
-      if (!JR().stepsOf(next).length) throw new HttpError(400, "Add at least one step with a template before switching this on");
+      if (!JR().stepsOf(next).length && !(kind === "delivered" && next.credit?.enabled)) throw new HttpError(400, "Add at least one step with a template before switching this on");
+      if (kind === "delivered" && next.credit?.enabled && !(Number(next.credit.value) > 0)) throw new HttpError(400, "Enter the store credit amount");
       if (!canWhatsApp(await integrationOf(req.org))) throw new HttpError(400, "Connect WhatsApp in Marketing → Integrations first");
     }
     all[kind] = next;
@@ -216,7 +219,7 @@ router.put(
     const including = !!(next.enabled && !cur.enabled && d.includeDays);
     if (including) JR().includeRecent(req.org, kind, d.includeDays).then((n) => console.log(`[journeys] ${kind}: ${n} recent buyers included`)).catch((e) => console.error(`[journeys] include: ${e.message}`));
     else if (next.enabled) JR().prepare(req.org).catch((e) => console.error(`[journeys] contacts: ${e.message}`));
-    await audit.log(req, "journey_settings", { target: `marketing/journeys/${kind}`, meta: { enabled: !!next.enabled, steps: JR().stepsOf(next).map((s) => `${s.template}+${s.afterMin}m`), includeDays: including ? d.includeDays : 0 } });
+    await audit.log(req, "journey_settings", { target: `marketing/journeys/${kind}`, meta: { enabled: !!next.enabled, credit: kind === "delivered" ? next.credit : undefined, steps: JR().stepsOf(next).map((s) => `${s.template}+${s.afterMin}m`), includeDays: including ? d.includeDays : 0 } });
     res.send({ ...(await journeyView(req, kind)), including });
   })
 );
@@ -241,6 +244,8 @@ router.post(
       : await ShopifyOrder.findOne({ organization: storeOrg, channel: { $in: ["shopify", "other"] } }).sort({ orderDate: -1 }).lean();
     if (name && !o) throw new HttpError(404, "Order not found");
     const run = { journey: kind, name: o?.customer?.name || "", orderName: o?.name || "", anchorAt: o?.orderDate || new Date() };
+    const cr = (cfg.journeys || {}).delivered?.credit;
+    if (kind === "delivered" && cr?.enabled) run.credit = { amount: JR().creditAmountOf(cr, o || {}), expiresAt: Number(cr.expiryDays) > 0 ? new Date(Date.now() + cr.expiryDays * 86400000) : null }; // preview only: no credit is added by a test
     try {
       const r = await JR().sendStep(req.org, i, run, step, to, await require("../utils/marketing/abandoned").storeNameOf(req.org), o);
       res.send({ preview: r.preview, order: o?.name || "" });

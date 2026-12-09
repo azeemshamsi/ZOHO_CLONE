@@ -22,6 +22,7 @@ const DAY = 86400000;
 const KINDS = {
   welcome: { label: "Welcome (first order)", trigger: "A buyer's first store order" },
   winback: { label: "Winback", trigger: "Every store order — a newer order from the same buyer restarts it" },
+  delivered: { label: "Delivered & cashback", trigger: "A store order is delivered (once per order) — optionally adds Shopify store credit first" },
 };
 const VARS = {
   customer_name: "Customer first name",
@@ -30,6 +31,8 @@ const VARS = {
   product_name: "Product name (first item, “and N more”)",
   store_name: "Store name",
   days_since: "Days since the order",
+  credit_amount: "Store credit added (₹) — Delivered journey",
+  credit_expiry: "Store credit expiry date — Delivered journey",
 };
 
 const inr = (n) => `₹${(Number(n) || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
@@ -50,6 +53,8 @@ function varsOf(o, run, storeName, now = Date.now()) {
     product_name: lines.length ? `${lines[0].title}${lines.length > 1 ? ` and ${lines.length - 1} more` : ""}` : "your order",
     store_name: storeName || "",
     days_since: String(Math.max(0, Math.round((now - new Date(run?.anchorAt || o?.orderDate || now).getTime()) / DAY))),
+    credit_amount: run?.credit?.amount ? inr(run.credit.amount) : "",
+    credit_expiry: run?.credit?.expiresAt ? new Date(run.credit.expiresAt).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short", year: "numeric" }) : "",
   };
 }
 
@@ -168,12 +173,83 @@ async function startRun(org, kind, j, { phone, name, order, orderName, anchorAt 
 async function configsFor(storeOrg) {
   const { storeOrgFor } = require("./match");
   const out = [];
-  for (const c of await MarketingConfig.find({ $or: [{ "journeys.welcome.enabled": true }, { "journeys.winback.enabled": true }] }).lean())
+  for (const c of await MarketingConfig.find({ $or: [{ "journeys.welcome.enabled": true }, { "journeys.winback.enabled": true }, { "journeys.delivered.enabled": true }] }).lean())
     if (String(await storeOrgFor(c.organization)) === String(storeOrg)) out.push(c);
   return out;
 }
 
+/* ---------- delivered & cashback ---------- */
+
+// Store credit for a delivered order: a fixed amount, or a % of the order total (with a cap).
+function creditAmountOf(c, o) {
+  const v = Number(c?.value) || 0;
+  if (!(v > 0)) return 0;
+  let amt = c.type === "percent" ? (Number(o.total) || 0) * (v / 100) : v;
+  if (c.type === "percent" && Number(c.max) > 0) amt = Math.min(amt, Number(c.max));
+  return Math.round(amt * 100) / 100;
+}
+
+// Adds the credit to the buyer's Shopify account (made if missing). Needs the app's store-credit permission.
+async function addStoreCredit(storeOrg, o, amount, expiryDays) {
+  const ShopifyStore = require("../../models/ShopifyStore");
+  const { gql } = require("../shopify/client");
+  const store = await ShopifyStore.findOne({ organization: storeOrg });
+  if (!store?.connected) throw new Error("The Shopify store isn't connected");
+  const d = await gql(store, `query($id: ID!) { order(id: $id) { customer { id } } }`, { id: o.shopifyId }).catch((e) => {
+    throw new Error(/storeCredit/i.test(e.message) ? "The Shopify app can't add store credit — give it the write_store_credit_account_transactions permission and reinstall it" : e.message);
+  });
+  const customer = d.order?.customer?.id;
+  if (!customer) throw new Error("This Shopify order has no customer account to credit");
+  const expiresAt = Number(expiryDays) > 0 ? new Date(Date.now() + Number(expiryDays) * DAY) : null;
+  let r;
+  try {
+    r = await gql(store, `mutation($id: ID!, $c: StoreCreditAccountCreditInput!) { storeCreditAccountCredit(id: $id, creditInput: $c) { storeCreditAccountTransaction { id } userErrors { field message } } }`, {
+      id: customer,
+      c: { creditAmount: { amount: String(amount), currencyCode: "INR" }, ...(expiresAt ? { expiresAt: expiresAt.toISOString() } : {}), notify: false },
+    });
+  } catch (e) {
+    if (/access|scope|permission|denied/i.test(e.message)) throw new Error("The Shopify app can't add store credit — give it the write_store_credit_account_transactions permission and reinstall it");
+    throw e;
+  }
+  const errs = r.storeCreditAccountCredit?.userErrors || [];
+  if (errs.length) throw new Error(errs.map((x) => x.message).join("; "));
+  return { amount, expiresAt, txId: r.storeCreditAccountCredit?.storeCreditAccountTransaction?.id || "", at: new Date(), customer };
+}
+
+async function onDelivered(cfg, doc, now = Date.now()) {
+  const j = cfg.journeys?.delivered;
+  if (!j?.enabled) return null;
+  if (!String(doc.shopifyId || "").startsWith("gid://shopify/Order/")) return null; // Shopify orders only
+  const deliveredAt = new Date(doc.deliveredAt || now).getTime();
+  if (now - deliveredAt > 3 * DAY || now - new Date(doc.orderDate || 0).getTime() > 90 * DAY) return null; // an old order re-checked
+  if (await JourneyRun.exists({ organization: cfg.organization, journey: "delivered", order: doc._id })) return null; // once per order
+  const phone = phoneOf(doc);
+  const steps = stepsOf(j);
+  const run = new JourneyRun({ organization: cfg.organization, journey: "delivered", phone: phone || "-", name: doc.customer?.name || doc.shippingAddress?.name || "", order: doc._id, orderName: doc.name || "", anchorAt: new Date(now), next: 0, nextAt: steps.length ? new Date(now + steps[0].afterMin * MIN) : null, state: steps.length ? "active" : "done" });
+  await run.save(); // saved first: a second "delivered" event can't credit twice
+  const c = j.credit || {};
+  if (c.enabled) {
+    const amount = creditAmountOf(c, doc);
+    if (amount > 0) {
+      try {
+        run.credit = { ...(await addStoreCredit(doc.organization, doc, amount, c.expiryDays)), status: "added" };
+      } catch (e) {
+        run.credit = { amount, status: "failed", error: String(e.message).slice(0, 300), at: new Date() };
+        Object.assign(run, { state: "stopped", reason: "Store credit failed — no message sent", nextAt: null });
+      }
+      run.markModified("credit");
+    }
+  }
+  if (run.state === "active" && !phone) Object.assign(run, { state: "stopped", reason: "No phone number", nextAt: null });
+  await run.save();
+  return run;
+}
+
 async function onOrder(doc, change) {
+  if (doc && change && !change.isNew && change.prevStatus !== "delivered" && change.status === "delivered" && storeChannel(doc)) {
+    for (const c of await configsFor(doc.organization)) await onDelivered(c, doc).catch((e) => console.error(`[journeys] delivered: ${e.message}`));
+    return;
+  }
   if (!change?.isNew || !doc || !storeChannel(doc)) return;
   if (Date.now() - new Date(doc.orderDate || 0).getTime() > 2 * DAY) return; // an old order synced again
   const cfgs = await configsFor(doc.organization);
@@ -195,6 +271,7 @@ async function onOrder(doc, change) {
 
 // When switched on: include buyers whose (first / last) order is within `days`.
 async function includeRecent(org, kind, days, now = Date.now()) {
+  if (kind === "delivered") return 0; // never credits past orders
   const { storeOrgFor } = require("./match");
   const cfg = await MarketingConfig.findOne({ organization: org });
   const j = cfg?.journeys?.[kind];
@@ -279,7 +356,7 @@ async function tick(now = Date.now()) {
   running = true;
   try {
     const { storeOrgFor } = require("./match");
-    for (const c of await MarketingConfig.find({ $or: [{ "journeys.welcome.enabled": true }, { "journeys.winback.enabled": true }] }).lean()) {
+    for (const c of await MarketingConfig.find({ $or: [{ "journeys.welcome.enabled": true }, { "journeys.winback.enabled": true }, { "journeys.delivered.enabled": true }] }).lean()) {
       const org = c.organization;
       const i = await integrationOf(org);
       if (!canWhatsApp(i)) continue;
@@ -305,4 +382,4 @@ function start() {
   require("./orderEvents").bus.on("change", (doc, change) => onOrder(doc, change).catch((e) => console.error(`[journeys] order: ${e.message}`)));
 }
 
-module.exports = { prepare, KINDS, VARS, varsOf, templateOf, placeRun, startRun, onOrder, noteOrder, buildContacts, includeRecent, processRun, sendStep, tick, start, stepsOf, phoneOf };
+module.exports = { creditAmountOf, addStoreCredit, onDelivered, prepare, KINDS, VARS, varsOf, templateOf, placeRun, startRun, onOrder, noteOrder, buildContacts, includeRecent, processRun, sendStep, tick, start, stepsOf, phoneOf };
