@@ -196,11 +196,12 @@ function varsOf(cart, storeName = "") {
 const valueOf = (k, v) => (String(k || "").startsWith("text:") ? String(k).slice(5) : v[k] ?? "");
 
 function templateOf(step, v) {
+  const media = require("./whatsapp").mediaHeader(step.headerFormat, step.headerMediaUrl);
   return {
     name: step.template,
     language: step.language || "en",
     body: (step.params || []).map((k) => valueOf(k, v)),
-    header: step.headerParam ? v[step.headerParam] || "" : undefined,
+    header: media || (step.headerParam ? v[step.headerParam] || "" : undefined),
     ...(step.urlButtonParam && v[step.urlButtonParam] ? { urlButton: v[step.urlButtonParam], urlButtonIndex: step.urlButtonIndex ?? 0 } : {}),
   };
 }
@@ -233,7 +234,9 @@ async function urlButtonIndex(org, name, language) {
 async function sendStep(org, i, cart, step, to, storeName) {
   const wa = require("./whatsapp");
   const v = varsOf(cart, storeName);
-  const tpl = templateOf({ ...step, urlButtonIndex: await urlButtonIndex(org, step.template, step.language || "en") }, v);
+  const meta = await wa.templateMeta(org, step.template, step.language || "en");
+  if (["IMAGE", "VIDEO", "DOCUMENT"].includes(meta.headerFormat) && !/^https:\/\//.test(step.headerMediaUrl || "")) throw new Error(`This template has a ${meta.headerFormat.toLowerCase()} at the top — paste its https link in “Header ${meta.headerFormat.toLowerCase()} link”`);
+  const tpl = templateOf({ ...step, urlButtonIndex: meta.urlIdx, headerFormat: meta.headerFormat }, v);
   const id = await wa.sendTemplate(i, to, tpl);
   await require("./inbox")
     .recordOutgoing(org, to, { name: cart.name || "", text: `Abandoned cart reminder ${step.idx + 1} — ${tpl.name} (${tpl.body.join(" · ")})`, template: { name: tpl.name, language: tpl.language }, externalId: id, auto: "abandoned" })

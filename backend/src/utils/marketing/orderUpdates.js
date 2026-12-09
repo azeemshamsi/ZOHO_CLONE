@@ -111,7 +111,9 @@ async function dispatch(o, event, { force = false } = {}) {
   const orgName = (await Organization.findById(org, { name: 1 }).lean())?.name || "";
   await require("./trackPage").codeOf(o).catch(() => {});
   const v = varsOf(o, orgName);
-  const tpl = { name: ev.template, language: ev.language || "en", body: (ev.params || []).map((k) => v[k] ?? ""), header: ev.headerParam ? v[ev.headerParam] || "" : undefined };
+  const wa0 = require("./whatsapp");
+  const { headerFormat } = await wa0.templateMeta(org, ev.template, ev.language || "en");
+  const tpl = { name: ev.template, language: ev.language || "en", body: (ev.params || []).map((k) => v[k] ?? ""), header: wa0.mediaHeader(headerFormat, ev.headerMediaUrl) || (ev.headerParam ? v[ev.headerParam] || "" : undefined) };
   const { idx, urlIdx } = await quickReplyIndexes(org, ev.template, ev.language || "en");
   if (event === "cod_confirmation") {
     tpl.quickReplies = [`COD_CONFIRM:${o._id}`, `COD_CANCEL:${o._id}`];

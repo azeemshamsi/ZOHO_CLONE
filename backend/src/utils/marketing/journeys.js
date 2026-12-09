@@ -53,12 +53,13 @@ function varsOf(o, run, storeName, now = Date.now()) {
   };
 }
 
-function templateOf(step, v, urlButtonIndex = 0) {
+function templateOf(step, v, urlButtonIndex = 0, headerFormat = "") {
+  const media = require("./whatsapp").mediaHeader(headerFormat, step.headerMediaUrl);
   return {
     name: step.template,
     language: step.language || "en",
     body: (step.params || []).map((k) => valueOf(k, v)),
-    header: step.headerParam ? valueOf(step.headerParam, v) : undefined,
+    header: media || (step.headerParam ? valueOf(step.headerParam, v) : undefined),
     ...(step.urlButtonParam && valueOf(step.urlButtonParam, v) ? { urlButton: valueOf(step.urlButtonParam, v), urlButtonIndex } : {}),
   };
 }
@@ -231,7 +232,9 @@ async function urlButtonIndex(org, name, language) {
 async function sendStep(org, i, run, step, to, storeName, order) {
   const wa = require("./whatsapp");
   const o = order || (run.order ? await ShopifyOrder.findById(run.order, { name: 1, total: 1, lines: 1, customer: 1, shippingAddress: 1, orderDate: 1 }).lean() : null);
-  const tpl = templateOf(step, varsOf(o, run, storeName), await urlButtonIndex(org, step.template, step.language || "en"));
+  const meta = await wa.templateMeta(org, step.template, step.language || "en");
+  if (["IMAGE", "VIDEO", "DOCUMENT"].includes(meta.headerFormat) && !/^https:\/\//.test(step.headerMediaUrl || "")) throw new Error(`This template has a ${meta.headerFormat.toLowerCase()} at the top — paste its https link in “Header ${meta.headerFormat.toLowerCase()} link”`);
+  const tpl = templateOf(step, varsOf(o, run, storeName), meta.urlIdx, meta.headerFormat);
   const id = await wa.sendTemplate(i, to, tpl);
   await require("./inbox")
     .recordOutgoing(org, to, { name: run.name || "", text: `${KINDS[run.journey]?.label || run.journey} — ${tpl.name} (${tpl.body.join(" · ")})`, template: { name: tpl.name, language: tpl.language }, externalId: id, auto: "journey" })
