@@ -71,6 +71,10 @@ test("book and cancel on the order", async () => {
   assert.strictEqual(order.status, "return_created");
   assert.strictEqual(order.returnNote, "Damaged in transit");
   await assert.rejects(RV.bookReverse({ org: "o", storeOrg: "o" }, order, { accountId: "64b000000000000000000001" }), /already booked/);
+  const SO = require("../src/models/ShopifyOrder");
+  let saved = null;
+  SO.updateOne = async (q, u) => ((saved = u.$set), {});
+  SO.findById = () => ({ lean: async () => ({ reverse: saved.reverse }) });
   await RV.cancelReverse(order);
   assert.strictEqual(order.reverse.cancelled[0].awb, "DL123");
   assert.ok(!order.reverse.awb);
