@@ -765,7 +765,9 @@ function RuleModal({ rule, onClose, onSaved }) {
   const [r, setR] = useState({ name: "", active: true, channels: ["whatsapp", "messenger", "instagram"], match: "contains", keywords: "", hours: "any", reply: { kind: "text", text: "", template: "", language: "en" }, ...rule, keywords: (rule.keywords || []).join(", ") });
   const save = async () => {
     try {
-      const body = { name: r.name, active: r.active, channels: r.channels, match: r.match, keywords: toList(r.keywords), hours: r.hours, reply: r.reply, position: r.position || 0 };
+      if (!toList(r.keywords).length) return toast("Enter at least one keyword", "error");
+      if (r.reply.kind === "text" && !String(r.reply.text || "").trim()) return toast("Enter the reply text", "error");
+      const body = { name: String(r.name || "").trim() || toList(r.keywords).slice(0, 3).join(", ").slice(0, 120), active: r.active, channels: r.channels, match: r.match, keywords: toList(r.keywords), hours: r.hours, reply: r.reply, position: r.position || 0 };
       const x = r._id ? await api.put(`/marketing/rules/${r._id}`, body) : await api.post("/marketing/rules", body);
       onSaved(x.data);
     } catch (e) {
