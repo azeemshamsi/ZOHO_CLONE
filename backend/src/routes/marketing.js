@@ -163,6 +163,93 @@ router.post(
   })
 );
 
+/* ---------- journeys (welcome, winback) ---------- */
+const JR = () => require("../utils/marketing/journeys");
+const JourneyRun = require("../models/JourneyRun");
+const jVar = Joi.alternatives().try(Joi.string().allow("").valid("", ...Object.keys(require("../utils/marketing/journeys").VARS)), Joi.string().pattern(/^text:[^\n]{1,60}$/));
+const KIND = (k) => {
+  if (!JR().KINDS[k]) throw new HttpError(404, "Not found");
+  return k;
+};
+async function journeyView(req, kind) {
+  const cfg = await configOf(req.org);
+  const j = (cfg.journeys || {})[kind] || {};
+  const since = new Date(Date.now() - 30 * 86400000);
+  const runs = await JourneyRun.find({ organization: req.org, journey: kind }).sort({ createdAt: -1 }).limit(100).lean();
+  const month = await JourneyRun.find({ organization: req.org, journey: kind, createdAt: { $gte: since } }, { state: 1, reason: 1, sent: 1 }).lean();
+  return {
+    kind,
+    ...JR().KINDS[kind],
+    settings: { enabled: !!j.enabled, quiet: j.quiet !== false, steps: (j.steps || []).map((s) => ({ language: "en", params: [], headerParam: "", urlButtonParam: "", ...s })) },
+    vars: JR().VARS,
+    runs: runs.map((r) => ({ ...r, phone: `•••••${String(r.phone).slice(-5)}` })),
+    stats: { started: month.length, active: month.filter((r) => r.state === "active").length, messaged: month.filter((r) => (r.sent || []).some((s) => s.status === "sent")).length, cameBack: month.filter((r) => r.reason === "Ordered again" && (r.sent || []).some((s) => s.status === "sent")).length },
+  };
+}
+router.get("/journeys/:kind", ah(async (req, res) => res.send(await journeyView(req, KIND(req.params.kind)))));
+router.put(
+  "/journeys/:kind",
+  ah(async (req, res) => {
+    const kind = KIND(req.params.kind);
+    const d = validate(
+      Joi.object({
+        enabled: Joi.boolean(),
+        quiet: Joi.boolean(),
+        steps: Joi.array().items(Joi.object({ afterMin: Joi.number().integer().min(15).max(180 * 1440).required(), template: Joi.string().allow("").max(512), language: Joi.string().allow("").max(20), params: Joi.array().items(jVar).max(10), headerParam: jVar, urlButtonParam: jVar })).max(8),
+        includeDays: Joi.number().integer().min(0).max(120),
+      }),
+      req.body
+    );
+    const cfg = await configOf(req.org);
+    const all = { ...(cfg.journeys || {}) };
+    const cur = all[kind] || {};
+    const next = { ...cur, ...(d.enabled !== undefined ? { enabled: d.enabled } : {}), ...(d.quiet !== undefined ? { quiet: d.quiet } : {}), ...(d.steps ? { steps: d.steps } : {}) };
+    if (next.enabled) {
+      if (!JR().stepsOf(next).length) throw new HttpError(400, "Add at least one step with a template before switching this on");
+      if (!canWhatsApp(await integrationOf(req.org))) throw new HttpError(400, "Connect WhatsApp in Marketing → Integrations first");
+    }
+    all[kind] = next;
+    cfg.journeys = all;
+    cfg.markModified("journeys");
+    await cfg.save();
+    // Buyer list (built once) and recent buyers are added in the background: a big store takes a few minutes.
+    const including = !!(next.enabled && !cur.enabled && d.includeDays);
+    if (including) JR().includeRecent(req.org, kind, d.includeDays).then((n) => console.log(`[journeys] ${kind}: ${n} recent buyers included`)).catch((e) => console.error(`[journeys] include: ${e.message}`));
+    else if (next.enabled) JR().prepare(req.org).catch((e) => console.error(`[journeys] contacts: ${e.message}`));
+    await audit.log(req, "journey_settings", { target: `marketing/journeys/${kind}`, meta: { enabled: !!next.enabled, steps: JR().stepsOf(next).map((s) => `${s.template}+${s.afterMin}m`), includeDays: including ? d.includeDays : 0 } });
+    res.send({ ...(await journeyView(req, kind)), including });
+  })
+);
+router.post(
+  "/journeys/:kind/test",
+  ah(async (req, res) => {
+    const kind = KIND(req.params.kind);
+    const d = validate(Joi.object({ step: Joi.number().integer().min(0).max(7).required(), to: Joi.string().required(), order: Joi.string().allow("").max(40) }), req.body);
+    const cfg = await configOf(req.org);
+    const step = JR().stepsOf((cfg.journeys || {})[kind])[d.step];
+    if (!step) throw new HttpError(400, "Choose a template for this step and save first");
+    const i = await integrationOf(req.org);
+    if (!canWhatsApp(i)) throw new HttpError(400, "Connect WhatsApp first");
+    const { toWa } = require("../utils/marketing/phone");
+    const to = toWa(d.to);
+    if (!to) throw new HttpError(400, "Enter a valid WhatsApp number");
+    const { storeOrgFor } = require("../utils/marketing/match");
+    const storeOrg = await storeOrgFor(req.org);
+    const name = String(d.order || "").trim();
+    const o = name
+      ? await ShopifyOrder.findOne({ organization: storeOrg, name: name.startsWith("#") ? name : `#${name}` }).lean()
+      : await ShopifyOrder.findOne({ organization: storeOrg, channel: { $in: ["shopify", "other"] } }).sort({ orderDate: -1 }).lean();
+    if (name && !o) throw new HttpError(404, "Order not found");
+    const run = { journey: kind, name: o?.customer?.name || "", orderName: o?.name || "", anchorAt: o?.orderDate || new Date() };
+    try {
+      const r = await JR().sendStep(req.org, i, run, step, to, await require("../utils/marketing/abandoned").storeNameOf(req.org), o);
+      res.send({ preview: r.preview, order: o?.name || "" });
+    } catch (e) {
+      throw new HttpError(400, e.message);
+    }
+  })
+);
+
 /* ---------- templates ---------- */
 router.get("/templates", ah(async (req, res) => res.send((await WaTemplate.find({ organization: req.org }).lean()).sort((a, b) => a.name.localeCompare(b.name)))));
 router.post(
