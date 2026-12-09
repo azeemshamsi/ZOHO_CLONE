@@ -302,10 +302,10 @@ const bluedart = {
     pickupOk(acc);
     const tok = await this.token(acc);
     const p = acc.pickup;
-    const wantPickup = this.pickupOn(acc);
+    let wantPickup = this.pickupOn(acc);
     const when = this.pickupDay();
     // a reverse pickup starts in the customer's Blue Dart area (as on Blue Dart's portal), not ours
-    const area = s.reverse ? (await this.areaOf(acc, p.pincode)) || acc.options.originArea : await this.areaFor(acc);
+    let area = s.reverse ? (await this.areaOf(acc, p.pincode)) || acc.options.originArea : await this.areaFor(acc);
     const split = (t) => [t.slice(0, 30), t.slice(30, 60), t.slice(60, 90)];
     const [c1, c2, c3] = split([s.consignee.address1, s.consignee.address2, s.consignee.city].filter(Boolean).join(", "));
     const [p1, p2, p3] = split(p.address);
@@ -337,14 +337,44 @@ const bluedart = {
       },
       Profile: this.profile(acc),
     };
-    const { status, data } = await request(`${this.base(acc)}/waybill/v1/GenerateWayBill`, { method: "POST", headers: { JWTToken: tok }, json: body });
-    const r = data.GenerateWayBillResult || data;
-    if (!r.AWBNo || r.IsError) {
-      const why = (r.Status || []).map((x) => x.StatusInformation).join("; ") || data["error-response"]?.[0]?.Status?.[0]?.StatusInformation || short(data);
-      throw new Error(`Blue Dart didn't generate a waybill (${status}): ${why}`);
+    const call = async () => {
+      body.Request.Shipper.OriginArea = area;
+      body.Request.Services.RegisterPickup = wantPickup;
+      const { status, data } = await request(`${this.base(acc)}/waybill/v1/GenerateWayBill`, { method: "POST", headers: { JWTToken: tok }, json: body });
+      const r = data.GenerateWayBillResult || data;
+      if (!r.AWBNo || r.IsError) {
+        const why = (r.Status || []).map((x) => x.StatusInformation).join("; ") || data["error-response"]?.[0]?.Status?.[0]?.StatusInformation || short(data);
+        const err = new Error(`Blue Dart didn't generate a waybill (${status}): ${why}`);
+        err.areaProblem = /not authori[sz]ed to register pickup|does not belong to (the )?same region|area/i.test(why);
+        throw err;
+      }
+      return r;
+    };
+    let r;
+    let pickupNote = "";
+    try {
+      r = await call();
+    } catch (e) {
+      // Reverse pickups: Blue Dart may refuse the customer's area for this customer code. Try ours, then the
+      // waybill alone (the pickup is then arranged on Blue Dart's portal / by its team).
+      if (!s.reverse || !e.areaProblem) throw e;
+      const first = e;
+      r = null;
+      if (acc.options.originArea && area !== acc.options.originArea) {
+        area = acc.options.originArea;
+        r = await call().catch(() => null);
+      }
+      if (!r && wantPickup) {
+        area = (await this.areaOf(acc, p.pincode)) || acc.options.originArea;
+        wantPickup = false;
+        r = await call().catch(() => null);
+        if (r) pickupNote = `Blue Dart made the AWB but wouldn't register the pickup for the customer's area (${first.message.replace(/^Blue Dart didn't generate a waybill \(\d+\): /, "")}) — register the pickup for this AWB on Blue Dart's portal or ask your Blue Dart contact`;
+      }
+      if (!r) throw first;
     }
     const out = { awb: String(r.AWBNo), courierName: "Blue Dart", trackingUrl: `https://www.bluedart.com/web/guest/trackdartresultthirdparty?trackFor=0&trackNo=${r.AWBNo}`, refs: { routing: [r.DestinationArea, r.DestinationLocation].filter(Boolean).join("/"), area } };
     if (Array.isArray(r.AWBPrintContent) && r.AWBPrintContent.length) out.labelPdf = Buffer.from(r.AWBPrintContent);
+    if (pickupNote) out.refs.pickupError = pickupNote;
     // Pickup: the waybill call registers it when it can (token comes back); otherwise it's registered on its own.
     if (wantPickup) {
       if (r.TokenNumber && String(r.TokenNumber) !== "0") Object.assign(out.refs, { token: String(r.TokenNumber), pickupDate: when.day });
