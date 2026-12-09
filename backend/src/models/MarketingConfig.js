@@ -40,6 +40,10 @@ const configSchema = new mongoose.Schema(
     // Abandoned-cart reminders (utils/marketing/abandoned.js): { enabled, quiet (09:00–21:00 IST only),
     //   steps: [{ enabled, afterMin, template, language, params: [var], headerParam, urlButtonParam }] }
     abandoned: { type: mongoose.Schema.Types.Mixed, default: () => ({ enabled: false, quiet: true, steps: [] }) },
+    // WhatsApp journeys (utils/marketing/journeys.js): { welcome: { enabled, quiet, steps: [{ afterMin (after the
+    //   previous step), template, language, params, headerParam, urlButtonParam }] }, winback: { … } }
+    journeys: { type: mongoose.Schema.Types.Mixed, default: () => ({}) },
+    contactsBuiltAt: Date, // MarketingContact list built from all store orders
   },
   { timestamps: true, minimize: false }
 );
