@@ -16,7 +16,11 @@ const NO_API = { shadowfax: "Shadowfax", custom: "" };
 
 async function bookReverse(ctx, order, { accountId, reason = "", note = "", pkg = {}, returnTo = "", manual = {}, by = "" }) {
   const org = ctx.storeOrg || ctx.org;
-  if (order.reverse?.awb && !order.reverse.deliveredAt) throw new Error(`A reverse pickup is already booked: ${order.reverse.courierName} ${order.reverse.awb}`);
+  if (order.reverse?.awb && !order.reverse.deliveredAt) {
+    // The courier cancelled the old pickup: keep it in the history and book a new one.
+    if (order.reverse.trackStatus === "cancelled") order.reverse = { cancelled: [...(order.reverse.cancelled || []), { awb: order.reverse.awb, courier: order.reverse.courierName, at: new Date(), byCourier: true }] };
+    else throw new Error(`A reverse pickup is already booked: ${order.reverse.courierName} ${order.reverse.awb}`);
+  }
   if (!["shipped", "delivered", "return_created"].includes(order.status)) throw new Error(`${order.name} is ${String(order.status).replace(/_/g, " ")}: a reverse pickup is for orders that reached the customer`);
   if (order.channel && order.channel !== "shopify") throw new Error("Amazon and Flipkart returns are picked up by the marketplace");
   const realAcc = await CourierAccount.findOne({ _id: accountId, organization: org, active: true });
@@ -95,8 +99,11 @@ async function awbToShopify(order) {
   } catch (e) {
     rv.shopifyAwbError = e.message;
   }
-  order.markModified("reverse");
-  await order.save();
+  const ShopifyOrder = require("../../models/ShopifyOrder");
+  if (order.isNew) {
+    order.markModified("reverse");
+    await order.save();
+  } else await ShopifyOrder.updateOne({ _id: order._id, "reverse.awb": rv.awb }, { $set: { "reverse.shopifyAwb": rv.shopifyAwb || "", "reverse.shopifyAwbError": rv.shopifyAwbError || "" } });
   return rv.shopifyAwbError ? `AWB not saved in Shopify: ${rv.shopifyAwbError}` : "";
 }
 
@@ -118,10 +125,15 @@ async function cancelReverse(order, { force = false } = {}) {
       note = ` — not cancelled with ${rv.courierName} (${e.message.slice(0, 100)}), cancel it there`;
     }
   }
-  order.reverse = { cancelled: [...(rv.cancelled || []), { awb: rv.awb, courier: rv.courierName, at: new Date() }] };
-  order.remarks = `${order.remarks ? `${order.remarks}\n` : ""}Reverse pickup ${rv.courierName} ${rv.awb} cancelled ${new Date().toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata" })}${note}`;
-  order.markModified("reverse");
-  await order.save();
+  const ShopifyOrder = require("../../models/ShopifyOrder");
+  const next = { cancelled: [...(rv.cancelled || []), { awb: rv.awb, courier: rv.courierName, at: new Date() }] };
+  const remarks = `${order.remarks ? `${order.remarks}\n` : ""}Reverse pickup ${rv.courierName} ${rv.awb} cancelled ${new Date().toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata" })}${note}`;
+  // Written directly (not order.save): a tracking run holding an older copy of the order can't bring it back.
+  await ShopifyOrder.updateOne({ _id: order._id }, { $set: { reverse: next, remarks } });
+  const check = await ShopifyOrder.findById(order._id, { "reverse.awb": 1 }).lean();
+  if (check?.reverse?.awb === rv.awb) throw new Error("The cancellation didn't save — try again");
+  order.reverse = next;
+  order.remarks = remarks;
   return { note };
 }
 
@@ -132,13 +144,17 @@ async function trackReverse(order) {
   const acc = await CourierAccount.findById(rv.account);
   if (!acc || acc.carrier === "custom") return null;
   const t = await CARRIERS[acc.carrier].track(acc, rv);
-  rv.trackStatus = t.status;
-  rv.trackText = t.text || "";
-  rv.trackedAt = new Date();
-  if (t.events?.length) rv.events = t.events.filter((e) => e.at && !isNaN(e.at)).slice(0, 50);
-  if (t.status === "delivered") rv.deliveredAt = new Date(); // back with you / the seller: close the return
-  order.markModified("reverse");
-  await order.save();
+  // The courier cancelled the pickup (e.g. "PICKUP CANCELLED BY CALL", or told to return it before any pickup scan):
+  // marked cancelled so a new one can be booked.
+  const picked = ["in_transit", "out_for_delivery", "delivered"].includes(t.status) || (t.events || []).some((e) => /picked up|pickup (done|completed)|in transit/i.test(String(e.status || "")));
+  if (!picked && (/cancel/i.test(String(t.text || "")) || /instructed to rto/i.test(String(t.text || "")))) t.status = "cancelled";
+  const set = { "reverse.trackStatus": t.status, "reverse.trackText": t.text || "", "reverse.trackedAt": new Date() };
+  if (t.events?.length) set["reverse.events"] = t.events.filter((e) => e.at && !isNaN(e.at)).slice(0, 50);
+  if (t.status === "delivered") set["reverse.deliveredAt"] = new Date(); // back with you / the seller: close the return
+  // Only onto the same pickup: if it was cancelled meanwhile, nothing is written back.
+  const ShopifyOrder = require("../../models/ShopifyOrder");
+  await ShopifyOrder.updateOne({ _id: order._id, "reverse.awb": rv.awb }, { $set: set });
+  Object.assign(rv, { trackStatus: set["reverse.trackStatus"], trackText: set["reverse.trackText"], trackedAt: set["reverse.trackedAt"], ...(set["reverse.events"] ? { events: set["reverse.events"] } : {}), ...(set["reverse.deliveredAt"] ? { deliveredAt: set["reverse.deliveredAt"] } : {}) });
   return t;
 }
 
@@ -147,7 +163,10 @@ async function trackAllReverse() {
   const ShopifyOrder = require("../../models/ShopifyOrder");
   const since = new Date(Date.now() - 45 * 86400000);
   const list = await ShopifyOrder.find({ status: "return_created", "reverse.awb": { $exists: true }, "reverse.bookedAt": { $gte: since } }).limit(1000);
-  for (const o of list) if (o.reverse?.awb && !o.reverse.deliveredAt) await trackReverse(o).catch(() => {});
+  for (const x of list) {
+    const o = await ShopifyOrder.findById(x._id); // fresh: it may have been cancelled since the list was read
+    if (o?.reverse?.awb && !o.reverse.deliveredAt && o.reverse.trackStatus !== "cancelled") await trackReverse(o).catch(() => {});
+  }
 }
 
 // Charges for a reverse pickup with each courier: from the customer's pincode to where it goes back (you, or

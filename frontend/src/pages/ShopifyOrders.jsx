@@ -2043,6 +2043,11 @@ function ReverseBox({ o, readOnly, onChanged }) {
           ""
         )}
       </div>
+      {rv.trackStatus === "cancelled" && !rv.deliveredAt && (
+        <div className="small" style={{ fontWeight: 600 }}>
+          The courier cancelled this pickup — use Reverse Pickup below to book a new one.
+        </div>
+      )}
       {rv.shopifyAwb === rv.awb ? (
         <div className="small muted">AWB saved on the Shopify return</div>
       ) : rv.shopifyAwbError ? (
@@ -2730,7 +2735,7 @@ function OrderModal({ id, couriers, onClose, onChanged, onShip, readOnly: roIn, 
                 )}
               {["shipped", "delivered", "return_created"].includes(o.status) &&
                 (!o.channel || o.channel === "shopify") &&
-                !(o.reverse?.awb && !o.reverse.deliveredAt) && (
+                !(o.reverse?.awb && !o.reverse.deliveredAt && o.reverse.trackStatus !== "cancelled") && (
                   <button
                     className="btn"
                     disabled={busy}
