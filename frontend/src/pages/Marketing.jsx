@@ -1303,6 +1303,7 @@ function JourneyCard({ kind, approved, writable }) {
   const [busy, setBusy] = useState("");
   const [test, setTest] = useState(null);
   const [include, setInclude] = useState(kind === "winback" ? 45 : 0);
+  const showSent = (r) => (r.credit ? <div className={r.credit.status === "failed" ? "text-red" : ""} title={r.credit.error || ""}>credit ₹{r.credit.amount}: {r.credit.status}</div> : null);
   const load = () => api.get(`/marketing/journeys/${kind}`).then((r) => (setD(r.data), setS(r.data.settings))).catch((e) => toast(errMsg(e), "error"));
   useEffect(() => {
     load();
@@ -1314,7 +1315,7 @@ function JourneyCard({ kind, approved, writable }) {
   const save = async (extra = {}) => {
     setBusy("save");
     try {
-      const r = await api.put(`/marketing/journeys/${kind}`, { enabled: s.enabled, quiet: s.quiet, steps: s.steps.map((x) => ({ afterMin: Number(x.afterMin) || 60, template: x.template || "", language: x.language || "en", params: (x.params || []).map(clean), headerParam: clean(x.headerParam), urlButtonParam: clean(x.urlButtonParam), headerMediaUrl: x.headerMediaUrl || "" })), ...extra });
+      const r = await api.put(`/marketing/journeys/${kind}`, { enabled: s.enabled, quiet: s.quiet, steps: s.steps.map((x) => ({ afterMin: Number(x.afterMin) || 60, template: x.template || "", language: x.language || "en", params: (x.params || []).map(clean), headerParam: clean(x.headerParam), urlButtonParam: clean(x.urlButtonParam), headerMediaUrl: x.headerMediaUrl || "" })), ...(kind === "delivered" ? { credit: { enabled: !!s.credit?.enabled, type: s.credit?.type || "fixed", value: Number(s.credit?.value) || 0, max: Number(s.credit?.max) || 0, expiryDays: Number(s.credit?.expiryDays) || 0 } } : {}), ...extra });
       setD(r.data);
       setS(r.data.settings);
       toast(r.data.including ? "Saved — recent buyers are being added in the background" : "Saved");
@@ -1330,7 +1331,7 @@ function JourneyCard({ kind, approved, writable }) {
     const was = s.enabled;
     setS({ ...s, enabled: true });
     s.enabled = true;
-    if (!(await save(!was && include ? { includeDays: Number(include) } : {}))) setS({ ...s, enabled: was });
+    if (!(await save(!was && include && kind !== "delivered" ? { includeDays: Number(include) } : {}))) setS({ ...s, enabled: was });
   };
   return (
     <div className="card" style={{ marginTop: 14 }}>
@@ -1338,7 +1339,24 @@ function JourneyCard({ kind, approved, writable }) {
         <h3>{d.label}</h3>
         {s.enabled ? <span className="pill pill-green">On</span> : <span className="pill">Off</span>}
       </div>
-      <p className="muted small" style={{ marginTop: 0 }}>Starts with: {d.trigger}. Each step is sent the chosen time after the previous one.{kind === "winback" ? " Buyers who order again leave it (and start a fresh one)." : " Once per buyer."}</p>
+      <p className="muted small" style={{ marginTop: 0 }}>Starts with: {d.trigger}. Each step is sent the chosen time after the previous one.{kind === "winback" ? " Buyers who order again leave it (and start a fresh one)." : kind === "delivered" ? " Only Shopify orders delivered in the last 3 days; never for past orders." : " Once per buyer."}</p>
+      {kind === "delivered" && s.credit && (
+        <div className="card" style={{ marginTop: 10, background: "var(--bg-subtle, #fafbfc)" }}>
+          <Toggle checked={!!s.credit.enabled} disabled={!writable} onChange={(v) => setS({ ...s, credit: { ...s.credit, enabled: v } })} label={<strong>Add Shopify store credit when the order is delivered</strong>} />
+          <div className="form-grid" style={{ marginTop: 8 }}>
+            <Field label="Credit">
+              <select value={s.credit.type} onChange={(e) => setS({ ...s, credit: { ...s.credit, type: e.target.value } })}>
+                <option value="fixed">Fixed amount (₹)</option>
+                <option value="percent">% of the order total</option>
+              </select>
+            </Field>
+            <Field label={s.credit.type === "percent" ? "Percent" : "Amount (₹)"}><input type="number" min="0" value={s.credit.value} onChange={(e) => setS({ ...s, credit: { ...s.credit, value: e.target.value } })} /></Field>
+            {s.credit.type === "percent" && <Field label="At most (₹, 0 = no limit)"><input type="number" min="0" value={s.credit.max} onChange={(e) => setS({ ...s, credit: { ...s.credit, max: e.target.value } })} /></Field>}
+            <Field label="Expires after (days, 0 = never)"><input type="number" min="0" value={s.credit.expiryDays} onChange={(e) => setS({ ...s, credit: { ...s.credit, expiryDays: e.target.value } })} /></Field>
+          </div>
+          <p className="muted small" style={{ marginBottom: 0 }}>Added once per order to the buyer's Shopify account (they use it at checkout). Needs the Shopify app's <b>write_store_credit_account_transactions</b> permission. If the credit fails, no cashback message is sent and the reason shows below. Use “Store credit added” and “expiry date” in the message.{d.credits ? ` Last 30 days: ${d.credits.n} credits, ₹${Math.round(d.credits.amount).toLocaleString("en-IN")}${d.credits.failed ? `, ${d.credits.failed} failed` : ""}.` : ""}</p>
+        </div>
+      )}
       <Toggle checked={s.quiet} disabled={!writable} onChange={(v) => setS({ ...s, quiet: v })} label="Only send between 9 am and 9 pm (India time)" />
       {s.steps.map((st, n) => {
         const t = approved.find((x) => x.name === st.template && x.language === (st.language || "en")) || approved.find((x) => x.name === st.template);
@@ -1398,7 +1416,7 @@ function JourneyCard({ kind, approved, writable }) {
         );
       })}
       {writable && s.steps.length < 8 && (
-        <button className="btn btn-sm" style={{ marginTop: 10 }} onClick={() => setS({ ...s, steps: [...s.steps, { afterMin: s.steps.length ? 2880 : kind === "winback" ? 30 * 1440 : 60, template: "", language: "en", params: [] }] })}>
+        <button className="btn btn-sm" style={{ marginTop: 10 }} onClick={() => setS({ ...s, steps: [...s.steps, { afterMin: s.steps.length ? 2880 : kind === "winback" ? 30 * 1440 : kind === "delivered" ? 15 : 60, template: "", language: "en", params: [] }] })}>
           + Add step
         </button>
       )}
@@ -1409,17 +1427,19 @@ function JourneyCard({ kind, approved, writable }) {
             <button className="btn" disabled={!!busy} onClick={() => (setS({ ...s, enabled: false }), (s.enabled = false), save())}>Turn off</button>
           ) : (
             <>
-              <Field label={kind === "winback" ? "Also include buyers whose last order was in the last" : "Also include first-time buyers from the last"}>
-                <select value={include} onChange={(e) => setInclude(e.target.value)}>
-                  {[0, 1, 2, 7, 14, 30, 45, 60, 90].map((n) => <option key={n} value={n}>{n ? `${n} day${n === 1 ? "" : "s"}` : "nobody (new orders only)"}</option>)}
-                </select>
-              </Field>
+              {kind !== "delivered" && (
+                <Field label={kind === "winback" ? "Also include buyers whose last order was in the last" : "Also include first-time buyers from the last"}>
+                  <select value={include} onChange={(e) => setInclude(e.target.value)}>
+                    {[0, 1, 2, 7, 14, 30, 45, 60, 90].map((n) => <option key={n} value={n}>{n ? `${n} day${n === 1 ? "" : "s"}` : "nobody (new orders only)"}</option>)}
+                  </select>
+                </Field>
+              )}
               <button className="btn btn-primary" disabled={!!busy} onClick={switchOn}>Turn on</button>
             </>
           )}
         </div>
       )}
-      {!s.enabled && <p className="muted small">Included buyers join at the next step not yet due — steps already due are skipped, as Opswarex may have sent them.</p>}
+      {!s.enabled && kind !== "delivered" && <p className="muted small">Included buyers join at the next step not yet due — steps already due are skipped, as Opswarex may have sent them.</p>}
       <div style={{ marginTop: 16 }}>
         <div className="muted small" style={{ marginBottom: 6 }}>Last 30 days: {d.stats.started} started · {d.stats.active} in progress · {d.stats.messaged} messaged{kind === "winback" ? ` · ${d.stats.cameBack} ordered again after a message` : ""}</div>
         <div className="table-wrap" style={{ maxHeight: 320, overflow: "auto" }}>
@@ -1432,7 +1452,7 @@ function JourneyCard({ kind, approved, writable }) {
                   <td>{when(r.createdAt)}</td>
                   <td>{r.name || "—"}<div className="muted">{r.phone}</div></td>
                   <td>{r.orderName || "—"}</td>
-                  <td>{(r.sent || []).map((x) => <div key={x.step + String(x.at)} className={x.status === "failed" ? "text-red" : ""} title={x.error || ""}>{x.step + 1}: {x.status}</div>)}</td>
+                  <td>{showSent(r)}{(r.sent || []).map((x) => <div key={x.step + String(x.at)} className={x.status === "failed" ? "text-red" : ""} title={x.error || ""}>{x.step + 1}: {x.status}</div>)}</td>
                   <td>{r.state === "active" && r.nextAt ? `Step ${r.next + 1} · ${when(r.nextAt)}` : "—"}</td>
                   <td><span className={`pill ${J_STATE[r.state]?.[1] || ""}`}>{J_STATE[r.state]?.[0] || r.state}</span>{r.reason && <div className="muted">{r.reason}</div>}</td>
                 </tr>
@@ -1484,6 +1504,7 @@ export function Journeys() {
       <PageHeader title="Journeys" subtitle="WhatsApp series sent automatically: a welcome after a buyer's first order, and a winback for buyers who haven't ordered again. Never to numbers that sent STOP." />
       <JourneyCard kind="welcome" approved={approved} writable={writable} />
       <JourneyCard kind="winback" approved={approved} writable={writable} />
+      <JourneyCard kind="delivered" approved={approved} writable={writable} />
     </>
   );
 }
