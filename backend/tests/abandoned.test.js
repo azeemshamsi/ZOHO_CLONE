@@ -127,3 +127,8 @@ test("a failed send isn't retried", async () => {
   await AB.processCart("org", cfg, {}, c, at.getTime() + 2 * 3600000, "WT", noOrder);
   assert.equal(sent.length, 0, "step 2 waits for its own time; step 1 not resent");
 });
+
+test("fixed text values (discount, coupon code) go out as typed", () => {
+  const t = AB.templateOf({ template: "abandon_2", params: ["text:10% off", "text:WT10", "checkout_link"] }, AB.varsOf(AB.parse(payload)));
+  assert.deepEqual(t.body, ["10% off", "WT10", "https://zecpe.com/c/uT67W1wO"]);
+});
