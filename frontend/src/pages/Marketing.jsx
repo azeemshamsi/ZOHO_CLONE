@@ -762,20 +762,25 @@ const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const RULE_CH = [["whatsapp", "WhatsApp"], ["messenger", "Messenger"], ["instagram", "Instagram"], ["fb_comment", "FB comments"], ["ig_comment", "IG comments"]];
 
 function RuleModal({ rule, onClose, onSaved }) {
+  const [busy, setBusy] = useState(false);
   const [r, setR] = useState({ name: "", active: true, channels: ["whatsapp", "messenger", "instagram"], match: "contains", keywords: "", hours: "any", reply: { kind: "text", text: "", template: "", language: "en" }, ...rule, keywords: (rule.keywords || []).join(", ") });
   const save = async () => {
     try {
       if (!toList(r.keywords).length) return toast("Enter at least one keyword", "error");
       if (r.reply.kind === "text" && !String(r.reply.text || "").trim()) return toast("Enter the reply text", "error");
       const body = { name: String(r.name || "").trim() || toList(r.keywords).slice(0, 3).join(", ").slice(0, 120), active: r.active, channels: r.channels, match: r.match, keywords: toList(r.keywords), hours: r.hours, reply: r.reply, position: r.position || 0 };
+      if (busy) return;
+      setBusy(true);
       const x = r._id ? await api.put(`/marketing/rules/${r._id}`, body) : await api.post("/marketing/rules", body);
       onSaved(x.data);
     } catch (e) {
       toast(errMsg(e), "error");
+    } finally {
+      setBusy(false);
     }
   };
   return (
-    <Modal open title={r._id ? "Edit rule" : "New auto-reply rule"} onClose={onClose} footer={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn btn-primary" onClick={save}>Save</button></>}>
+    <Modal open title={r._id ? "Edit rule" : "New auto-reply rule"} onClose={onClose} footer={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn btn-primary" disabled={busy} onClick={save}>{busy ? "Saving…" : "Save"}</button></>}>
       <Field label="Name"><input value={r.name} onChange={(e) => setR({ ...r, name: e.target.value })} placeholder="Price question" /></Field>
       <Field label="Channels"><Chips options={RULE_CH} value={r.channels} onChange={(v) => setR({ ...r, channels: v })} /></Field>
       <div className="form-grid">
