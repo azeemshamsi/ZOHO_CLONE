@@ -192,11 +192,14 @@ function varsOf(cart, storeName = "") {
   };
 }
 
+// A mapped value: a variable's name, or "text:<words>" for fixed text (a discount, a coupon code).
+const valueOf = (k, v) => (String(k || "").startsWith("text:") ? String(k).slice(5) : v[k] ?? "");
+
 function templateOf(step, v) {
   return {
     name: step.template,
     language: step.language || "en",
-    body: (step.params || []).map((k) => v[k] ?? ""),
+    body: (step.params || []).map((k) => valueOf(k, v)),
     header: step.headerParam ? v[step.headerParam] || "" : undefined,
     ...(step.urlButtonParam && v[step.urlButtonParam] ? { urlButton: v[step.urlButtonParam], urlButtonIndex: step.urlButtonIndex ?? 0 } : {}),
   };
