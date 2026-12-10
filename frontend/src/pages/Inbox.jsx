@@ -261,7 +261,98 @@ function LabelsModal({ labels, onClose, onSaved }) {
   );
 }
 
-function OrdersPanel({ conv, onAssign, onStatus, onTags, onImportant, users, labels, onLabels, writable }) {
+// Cashfree payment links: make one in a chat (sent there), and see what was paid.
+const LINK_STATUS = { ACTIVE: ["Waiting", ""], PARTIALLY_PAID: ["Part paid", "pill-amber"], PAID: ["Paid", "pill-green"], EXPIRED: ["Expired", ""], CANCELLED: ["Cancelled", ""] };
+const rupees = (n) => `₹${Number(n || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
+
+function PayLinkModal({ conv, onClose, onSent }) {
+  const [f, setF] = useState({ amount: "", purpose: "", phone: conv.contact?.phone || (conv.channel === "whatsapp" ? String(conv.externalId || "").slice(-10) : ""), days: 3, message: "" });
+  const [busy, setBusy] = useState(false);
+  const send = async () => {
+    if (busy) return;
+    if (!(Number(f.amount) >= 1)) return toast("Enter the amount", "error");
+    if (f.purpose.trim().length < 2) return toast("Say what the payment is for", "error");
+    setBusy(true);
+    try {
+      await api.post(`/inbox/conversations/${conv._id}/payment-links`, { amount: Number(f.amount), purpose: f.purpose.trim(), phone: f.phone, days: Number(f.days), message: f.message });
+      toast("Payment link sent");
+      onSent();
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+    setBusy(false);
+  };
+  return (
+    <Modal open title="Send a Cashfree payment link" onClose={onClose} footer={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn btn-primary" disabled={busy} onClick={send}>{busy ? "Creating…" : "Create & send link"}</button></>}>
+      <div className="row-2">
+        <Field label="Amount (₹)"><input type="number" min="1" step="0.01" inputMode="decimal" value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} autoFocus /></Field>
+        <Field label="Link valid for">
+          <select value={f.days} onChange={(e) => setF({ ...f, days: e.target.value })}>
+            {[1, 3, 7, 15, 30].map((d) => <option key={d} value={d}>{d} day{d > 1 ? "s" : ""}</option>)}
+          </select>
+        </Field>
+      </div>
+      <Field label="For" hint="Shown on the payment page, e.g. “Advance for custom sofa” or “Order #202243”"><input value={f.purpose} maxLength={200} onChange={(e) => setF({ ...f, purpose: e.target.value })} /></Field>
+      <Field label="Customer's mobile number" hint="Cashfree needs it for the payment page"><input inputMode="tel" value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} placeholder="10-digit mobile" /></Field>
+      <Field label="Message (optional)" hint="Leave empty for: “Please pay ₹… for … using this secure Cashfree link:”. The link and its last date are added below it."><textarea rows={2} value={f.message} onChange={(e) => setF({ ...f, message: e.target.value })} /></Field>
+      <p className="muted small">When the customer pays, a note appears in this chat and they get a thank-you message.</p>
+    </Modal>
+  );
+}
+
+function PaymentLinks({ conv, version }) {
+  const [rows, setRows] = useState([]);
+  const [busy, setBusy] = useState("");
+  const load = () => api.get(`/inbox/conversations/${conv._id}/payment-links`).then((r) => setRows(r.data)).catch(() => {});
+  useEffect(() => {
+    load();
+  }, [conv._id, version]);
+  const act = async (l, action) => {
+    setBusy(l.linkId + action);
+    try {
+      await api.post(`/inbox/payment-links/${l.linkId}/${action}`);
+      toast(action === "cancel" ? "Link cancelled" : "Status updated");
+      load();
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+    setBusy("");
+  };
+  if (!rows.length) return null;
+  return (
+    <>
+      <div className="label-sm">Payment links</div>
+      {rows.map((l) => {
+        const [label, cls] = LINK_STATUS[l.status] || [l.status, ""];
+        return (
+          <div key={l._id} className="pay-link">
+            <div style={{ display: "flex", justifyContent: "space-between", gap: 6 }}>
+              <strong>{rupees(l.amount)}</strong>
+              <span className={`pill ${cls}`}>{label}{l.status === "PARTIALLY_PAID" ? ` ${rupees(l.paidAmount)}` : ""}</span>
+            </div>
+            <div className="small ellipsis" title={l.purpose}>{l.purpose}</div>
+            <div className="small muted">
+              {new Date(l.createdAt).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}
+              {l.createdByName ? ` · ${l.createdByName}` : ""}
+              {" · "}
+              <button className="link-btn small" onClick={() => navigator.clipboard?.writeText(l.url).then(() => toast("Link copied"))}>Copy link</button>
+              {["ACTIVE", "PARTIALLY_PAID"].includes(l.status) && (
+                <>
+                  {" · "}
+                  <button className="link-btn small" disabled={!!busy} onClick={() => act(l, "refresh")}>Check status</button>
+                  {" · "}
+                  <button className="link-btn small" disabled={!!busy} onClick={() => act(l, "cancel")}>Cancel</button>
+                </>
+              )}
+            </div>
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
+function OrdersPanel({ conv, onAssign, onStatus, onTags, onImportant, users, labels, onLabels, writable, payVersion }) {
   const [d, setD] = useState(null);
   const [tag, setTag] = useState("");
   const [manage, setManage] = useState(false);
@@ -312,6 +403,7 @@ function OrdersPanel({ conv, onAssign, onStatus, onTags, onImportant, users, lab
         ))}
       </div>
       {manage && <LabelsModal labels={labels || []} onClose={() => setManage(false)} onSaved={(x) => { setManage(false); onLabels(x); }} />}
+      <PaymentLinks conv={conv} version={payVersion} />
       <div className="label-sm">Other tags</div>
       <div>
         {tags.filter((t) => !labelNames.includes(t)).map((t) => (
@@ -382,6 +474,8 @@ function Thread({ id, onChanged, users, onBack, labels, onLabels }) {
   const [file, setFile] = useState(null);
   const [busy, setBusy] = useState(false);
   const [tplOpen, setTplOpen] = useState(false);
+  const [payOpen, setPayOpen] = useState(false);
+  const [payVersion, setPayVersion] = useState(0);
   const [emoji, setEmoji] = useState(false);
   const [qr, setQr] = useState(null);
   const [qrOpen, setQrOpen] = useState(false);
@@ -655,6 +749,9 @@ function Thread({ id, onChanged, users, onBack, labels, onLabels }) {
               </div>
               {conv.channel === "whatsapp" && <button className="btn btn-sm" onClick={() => setTplOpen(true)}>Template</button>}
               <button className="btn btn-sm" disabled={aiBusy} onClick={aiDraft}>{aiBusy ? "Drafting…" : "AI draft"}</button>
+              {!isComment && !note && !needsTemplate && (
+                <button className="btn btn-sm" onClick={() => setPayOpen(true)} title="Send a Cashfree payment link in this chat">₹ Payment link</button>
+              )}
               <span className="spacer" />
               <button className="btn btn-primary btn-sm" disabled={busy || (!text.trim() && !file) || (needsTemplate && !note)} onClick={() => send()}>
                 {busy ? "Sending…" : note ? "Add note" : target?.private ? "Send privately" : "Send"}
@@ -662,6 +759,7 @@ function Thread({ id, onChanged, users, onBack, labels, onLabels }) {
             </div>
           </div>
         )}
+        {payOpen && <PayLinkModal conv={conv} onClose={() => setPayOpen(false)} onSent={() => { setPayOpen(false); setPayVersion((v) => v + 1); load().catch(() => {}); onChanged?.(); }} />}
         {answer && (
           <Modal open title="Save as an answer for the AI" onClose={() => setAnswer(null)} footer={<><button className="btn" onClick={() => setAnswer(null)}>Cancel</button><button className="btn btn-primary" onClick={saveAnswer}>Save answer</button></>}>
             <p className="muted small">The AI will give this answer when customers ask something similar. Remove anything about this one customer (name, order number, tracking).</p>
@@ -679,7 +777,7 @@ function Thread({ id, onChanged, users, onBack, labels, onLabels }) {
         />
       </div>
       <aside className="inbox-side">
-        <OrdersPanel conv={conv} users={users} labels={labels} onLabels={onLabels} writable={writable} onAssign={(v) => update({ assignedTo: v })} onStatus={(v) => update({ status: v })} onImportant={(v) => update({ important: v })} onTags={(tags) => update({ tags })} />
+        <OrdersPanel conv={conv} users={users} labels={labels} onLabels={onLabels} writable={writable} onAssign={(v) => update({ assignedTo: v })} onStatus={(v) => update({ status: v })} onImportant={(v) => update({ important: v })} onTags={(tags) => update({ tags })} payVersion={payVersion} />
       </aside>
     </div>
   );
