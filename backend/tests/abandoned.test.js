@@ -65,6 +65,9 @@ const cfg = { enabled: true, quiet: true, steps: [{ enabled: true, afterMin: 60,
 const at = new Date("2026-12-09T05:00:00Z"); // 10:30 IST
 const cartOf = (x = {}) => ({ ...AB.parse(payload), at, state: "waiting", sent: [], async save() {}, markModified() {}, ...x });
 const noOrder = async () => null;
+const AbandonedCart = require("../src/models/AbandonedCart");
+let earlierCarts = [];
+AbandonedCart.find = () => ({ lean: async () => earlierCarts });
 
 test("reminders: not before the delay; then step 1 with variables and button; step 2 next day; done", async () => {
   sent.length = 0;
@@ -131,4 +134,18 @@ test("a failed send isn't retried", async () => {
 test("fixed text values (discount, coupon code) go out as typed", () => {
   const t = AB.templateOf({ template: "abandon_2", params: ["text:10% off", "text:WT10", "checkout_link"] }, AB.varsOf(AB.parse(payload)));
   assert.deepEqual(t.body, ["10% off", "WT10", "https://zecpe.com/c/uT67W1wO"]);
+});
+
+
+test("second checkout from the same number: reminder 1 isn't sent again, reminder 2 follows", async () => {
+  sent.length = 0;
+  earlierCarts = [{ sent: [{ step: 0, status: "sent" }] }];
+  const c = cartOf({ cartId: "cart_2" });
+  await AB.processCart("org", cfg, {}, c, at.getTime() + 61 * 60000, "WT", noOrder);
+  assert.equal(sent.length, 0);
+  assert.equal(c.sent[0].status, "skipped");
+  await AB.processCart("org", cfg, {}, c, at.getTime() + 24 * 3600000 + 60000, "WT", noOrder);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].tpl.name, "abandon_2");
+  earlierCarts = [];
 });

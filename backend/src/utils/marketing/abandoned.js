@@ -264,6 +264,14 @@ async function processCart(org, cfg, i, cart, now, storeName, findOrder = (c) =>
   const to = toWa(cart.phone);
   if (!to) return save({ state: "stopped", reason: "No phone number" });
   if (await isOptedOut(org, "whatsapp", to)) return save({ state: "stopped", reason: "Opted out (STOP)" });
+  // Started checkout again? A reminder this number already got for an earlier cart (last 3 days) isn't sent again:
+  // the new cart carries on from where the earlier one stopped.
+  const earlier = await AbandonedCart.find({ organization: org, phone: cart.phone, cartId: { $ne: cart.cartId }, at: { $gte: new Date(now - MAX_AGE) } }, { sent: 1 }).lean().catch(() => []);
+  if (earlier.some((c) => (c.sent || []).some((x) => x.step === next.idx && x.status === "sent"))) {
+    cart.sent = [...(cart.sent || []), { step: next.idx, at: new Date(), template: next.template, status: "skipped", error: "Already sent for an earlier cart from this number" }];
+    const rest = steps.filter((s) => !done.has(s.idx) && s.idx !== next.idx);
+    return save(rest.length ? {} : { state: "done" });
+  }
   const entry = { step: next.idx, at: new Date(), template: next.template };
   try {
     entry.externalId = (await sendStep(org, i, cart, next, to, storeName)).id;
