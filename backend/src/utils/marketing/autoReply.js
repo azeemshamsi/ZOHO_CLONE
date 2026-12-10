@@ -67,17 +67,33 @@ async function orderStatusText(org, conv, text) {
   return lines.join("\n");
 }
 
-async function aiDraft(org, conv) {
+// The AI's answer for a conversation: { text } (also saved as the draft) or { handover: reason } (no draft).
+async function aiAnswer(org, conv, { cfg } = {}) {
   const Organization = require("../../models/Organization");
   const orgDoc = await Organization.findById(org);
   const ai = require("./ai");
-  if (!ai.keyOf(orgDoc)) return "";
-  const cfg = await require("./integration").configOf(org);
-  const messages = await Message.find({ conversation: conv._id, kind: { $ne: "note" } }).sort({ at: -1 }).limit(15).lean();
-  const orders = await require("./match").ordersFor(org, conv.contact || {}, { limit: 5 }).catch(() => []);
-  const text = await ai.generate(orgDoc, ai.buildPrompt({ orgName: orgDoc.name, channel: conv.channel, contactName: conv.contact?.name, messages: messages.reverse(), orders, instructions: cfg?.ai?.instructions }));
-  if (text) await Conversation.updateOne({ _id: conv._id }, { $set: { aiDraft: { text, at: new Date(), by: "Gemini" } } });
-  return text;
+  const learn = require("./aiLearn");
+  if (!ai.hasAi(orgDoc)) return { text: "", noKey: true };
+  cfg = cfg || (await require("./integration").configOf(org));
+  const messages = (await Message.find({ conversation: conv._id, kind: { $ne: "note" } }).sort({ at: -1 }).limit(15).lean()).reverse();
+  const lastIn = messages.filter((m) => m.direction === "in").slice(-3).map((m) => m.text || "").join("\n");
+  const [orders, knowledge, examples, products] = await Promise.all([
+    require("./match").ordersFor(org, conv.contact || {}, { limit: 5 }).catch(() => []),
+    learn.findKnowledge(org, lastIn).catch(() => []),
+    learn.findExamples(org, lastIn).catch(() => []),
+    cfg?.ai?.useProducts === false ? [] : learn.findProducts(org, lastIn).catch(() => []),
+  ]);
+  const raw = await ai.generate(orgDoc, ai.buildPrompt({ orgName: orgDoc.name, channel: conv.channel, contactName: conv.contact?.name, messages, orders, instructions: cfg?.ai?.instructions, knowledge, examples, products, handover: cfg?.ai?.handover !== false }));
+  const r = ai.parseReply(raw);
+  if (r.text) await Conversation.updateOne({ _id: conv._id }, { $set: { aiDraft: { text: r.text, at: new Date(), by: "AI" } } });
+  return { ...r, used: { knowledge: knowledge.length, examples: examples.length, products: products.length } };
+}
+
+// Draft text only (the Inbox's "AI draft" button). "" when there is no key.
+async function aiDraft(org, conv) {
+  const r = await aiAnswer(org, conv);
+  if (r.handover) throw new Error(`The AI suggests a person answers this: ${r.handover}`);
+  return r.text;
 }
 
 async function handle(org, conv, msg, { cfg } = {}) {
@@ -104,16 +120,27 @@ async function handle(org, conv, msg, { cfg } = {}) {
     // 3. away
     if (!open && cfg.away?.enabled && (cfg.away.channels || DM).includes(conv.channel) && cfg.away.text) return send({ text: cfg.away.text, auto: "away" });
   }
-  // 4. AI draft (for approval; auto-sent only where switched on, and never more than the throttle allows)
+  // 4. AI (draft for approval; sent automatically only where switched on, and never more than the throttle allows).
+  //    Refunds, damage, complaints and anything the AI can't answer from its facts go to staff instead.
   const autoSend = (cfg.ai?.autoSend || []).includes(conv.channel);
   if (cfg.ai?.enabled !== false && (cfg.ai?.autoDraft || autoSend)) {
-    const draft = await aiDraft(org, conv).catch(() => "");
-    if (draft && !blocked && autoSend) {
+    const learn = require("./aiLearn");
+    const word = cfg.ai?.handover !== false ? learn.needsHuman(text, cfg.ai?.handoverWords?.length ? cfg.ai.handoverWords : learn.HANDOVER_WORDS) : "";
+    if (word && blocked !== "human") {
+      await learn.handOver(org, conv, `the customer wrote “${word}”`, cfg);
+      return null;
+    }
+    const r = await aiAnswer(org, conv, { cfg }).catch((e) => (console.error(`[inbox] AI: ${e.message}`), {}));
+    if (r.handover) {
+      if (blocked !== "human") await learn.handOver(org, conv, r.handover, cfg);
+      return null;
+    }
+    if (r.text && !blocked && autoSend) {
       await Conversation.updateOne({ _id: conv._id }, { $unset: { aiDraft: 1 } });
-      return send({ text: draft, auto: "ai", byName: "AI (auto)" });
+      return send({ text: r.text, auto: "ai", byName: "AI (auto)" });
     }
   }
   return null;
 }
 
-module.exports = { handle, isOpen, istParts, ruleMatches, blockedReason, looksLikeOrderQuery, orderStatusText, aiDraft, THROTTLE_MS };
+module.exports = { handle, isOpen, istParts, ruleMatches, blockedReason, looksLikeOrderQuery, orderStatusText, aiDraft, aiAnswer, THROTTLE_MS };

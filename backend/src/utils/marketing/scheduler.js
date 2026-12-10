@@ -20,6 +20,7 @@ async function purgeRetention(now = Date.now()) {
     const oid = new mongoose.Types.ObjectId(org);
     await Message.deleteMany({ organization: oid, at: { $lt: new Date(now - msgDays * DAY) } });
     await Conversation.deleteMany({ organization: oid, lastMessageAt: { $lt: new Date(now - msgDays * DAY) } });
+    await require("../../models/AiExample").deleteMany({ organization: oid, at: { $lt: new Date(now - msgDays * DAY) } });
     const n = await purgeMedia(org, mediaDays).catch(() => 0);
     if (n) {
       const old = await Message.find({ organization: oid, at: { $lt: new Date(now - mediaDays * DAY) }, "media.0": { $exists: true } }, { media: 1 }).lean();
@@ -43,6 +44,9 @@ function start() {
   const consent = () => require("./audience").syncAllConsent().catch((e) => console.error("Consent sync failed:", e.message));
   setTimeout(consent, 90 * 1000).unref();
   setInterval(consent, 60 * 60 * 1000).unref();
+  const learn = () => require("./aiLearn").tick().catch((e) => console.error("AI learning failed:", e.message));
+  setTimeout(learn, 10 * 60 * 1000).unref();
+  setInterval(learn, 3 * 60 * 60 * 1000).unref();
   const purge = () => purgeRetention().catch((e) => console.error("Inbox retention failed:", e.message));
   setTimeout(purge, 5 * 60 * 1000).unref();
   setInterval(purge, DAY).unref();

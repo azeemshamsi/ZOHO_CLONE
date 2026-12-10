@@ -123,7 +123,11 @@ router.post(
     }
     const tpl = d.template ? { ...d.template, header: d.template.header || undefined } : undefined;
     const msg = await inbox.sendReply(req.org, c, { text: d.text || (tpl ? `[template ${tpl.name}] ${(tpl.body || []).join(" · ")}` : ""), note: d.note, template: tpl, file, privateReply: d.privateReply, commentId: d.commentId, humanAgent: d.humanAgent, quote: d.quote, replyTo: d.replyTo, user: req.user, byName: d.fromDraft ? `AI draft, approved by ${req.user.name}` : undefined });
-    if (d.fromDraft) await Conversation.updateOne({ _id: c._id }, { $unset: { aiDraft: 1 } });
+    if (d.fromDraft) {
+      await Conversation.updateOne({ _id: c._id }, { $unset: { aiDraft: 1 } });
+      // Edited before sending → suggest the sent text as the answer (AI training → Suggestions).
+      if (msg.status !== "failed" && c.aiDraft?.text) await require("../utils/marketing/aiLearn").suggestCorrection(req.org, c, c.aiDraft.text, d.text, req.user).catch(() => {});
+    }
     if (!d.note) await audit.log(req, "inbox_message_sent", { target: `conversation:${c._id}`, meta: { channel: c.channel, kind: msg.kind, status: msg.status, template: tpl?.name || "", privateReply: !!d.privateReply } });
     res.status(msg.status === "failed" ? 502 : 201).send(msg.status === "failed" ? { message: msg.error, msg } : msg);
   })
@@ -177,7 +181,7 @@ router.post(
     } catch (e) {
       throw new HttpError(400, e.message);
     }
-    if (!text) throw new HttpError(400, "Add a Google Gemini API key in Settings → Integrations to get AI drafts");
+    if (!text) throw new HttpError(400, "Add a Google Gemini or Groq API key in Settings → Integrations to get AI drafts");
     res.send({ text });
   })
 );

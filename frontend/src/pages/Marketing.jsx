@@ -930,8 +930,8 @@ function InboxSettings({ writable }) {
         <Chips options={DMOPTS} value={cfg.orderStatusReply.channels || []} onChange={(v) => setCfg({ ...cfg, orderStatusReply: { ...cfg.orderStatusReply, channels: v } })} />
       </div>
       <div className="card" style={{ marginTop: 14 }}>
-        <h3>AI drafts (Google Gemini)</h3>
-        <p className="muted small">Uses the Gemini key in Settings → Integrations. Drafts use the conversation and the customer's orders, and wait for your approval in the Inbox.</p>
+        <h3>AI replies</h3>
+        <p className="muted small">Uses the Gemini or Groq key in Settings → Integrations. Replies use the conversation, the customer's orders, matching store products, and what you taught it in Marketing → AI training. Drafts wait for your approval in the Inbox.</p>
         <Toggle checked={cfg.ai.enabled !== false} onChange={(v) => setCfg({ ...cfg, ai: { ...cfg.ai, enabled: v } })} label="Allow AI drafts" />
         <Toggle checked={cfg.ai.autoDraft} onChange={(v) => setCfg({ ...cfg, ai: { ...cfg.ai, autoDraft: v } })} label="Draft a reply automatically for every new message" />
         <div className="label-sm" style={{ marginTop: 8 }}>Send AI replies without approval on (off by default)</div>
@@ -1512,6 +1512,236 @@ export function Journeys() {
       <JourneyCard kind="welcome" approved={approved} writable={writable} />
       <JourneyCard kind="winback" approved={approved} writable={writable} />
       <JourneyCard kind="delivered" approved={approved} writable={writable} />
+    </>
+  );
+}
+
+/* ---------- AI training: approved answers, suggestions, learning, handover, try it ---------- */
+const SOURCE = { manual: "Added here", saved: "Saved from a chat", correction: "Staff correction", learned: "Learned by AI" };
+
+function AnswerModal({ item, onClose, onSaved }) {
+  const [f, setF] = useState({ question: item?.question || "", answer: item?.answer || "", keywords: (item?.keywords || []).join(", ") });
+  const [busy, setBusy] = useState(false);
+  const save = async () => {
+    if (busy) return;
+    if (!f.question.trim() || !f.answer.trim()) return toast("Fill in the question and the answer", "error");
+    setBusy(true);
+    try {
+      const body = { question: f.question, answer: f.answer, keywords: f.keywords.split(",").map((x) => x.trim()).filter(Boolean) };
+      if (item?._id) await api.put(`/marketing/ai/knowledge/${item._id}`, body);
+      else await api.post("/marketing/ai/knowledge", body);
+      toast("Answer saved");
+      onSaved();
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+    setBusy(false);
+  };
+  return (
+    <Modal open title={item?._id ? "Edit answer" : "Add an answer"} onClose={onClose} footer={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn btn-primary" disabled={busy} onClick={save}>{busy ? "Saving…" : "Save answer"}</button></>}>
+      <Field label="Customer question" hint="How customers usually ask it, e.g. “Is it solid wood?”"><textarea rows={2} value={f.question} onChange={(e) => setF({ ...f, question: e.target.value })} /></Field>
+      <Field label="Answer" hint="What the AI should tell them. It may reword it and reply in Hindi or Hinglish."><textarea rows={4} value={f.answer} onChange={(e) => setF({ ...f, answer: e.target.value })} /></Field>
+      <Field label="Other words customers use (optional)" hint="Comma separated, e.g. sheesham, lakdi, material"><input value={f.keywords} onChange={(e) => setF({ ...f, keywords: e.target.value })} /></Field>
+    </Modal>
+  );
+}
+
+function AnswerList({ status, writable, onChanged }) {
+  const [rows, setRows] = useState(null);
+  const [edit, setEdit] = useState(null);
+  const [q, setQ] = useState("");
+  const load = () => api.get("/marketing/ai/knowledge", { params: { status } }).then((r) => setRows(r.data)).catch((e) => toast(errMsg(e), "error"));
+  useEffect(() => {
+    setRows(null);
+    load();
+  }, [status]);
+  const act = async (k, action) => {
+    try {
+      await api.post(`/marketing/ai/knowledge/${k._id}/${action}`);
+      toast({ approve: "Approved — the AI will use it", archive: "Archived — the AI won't use it", restore: "Restored" }[action]);
+      load();
+      onChanged();
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+  };
+  if (!rows) return <Spinner />;
+  const shown = q ? rows.filter((r) => `${r.question} ${r.answer}`.toLowerCase().includes(q.toLowerCase())) : rows;
+  return (
+    <div className="card">
+      <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 10, flexWrap: "wrap" }}>
+        <input placeholder="Search answers" value={q} onChange={(e) => setQ(e.target.value)} style={{ maxWidth: 280 }} />
+        {status === "active" && writable && <button className="btn btn-primary btn-sm" onClick={() => setEdit({})}>Add an answer</button>}
+        <span className="muted small">{rows.length} {status === "suggested" ? "waiting for approval" : status}</span>
+      </div>
+      {!shown.length ? (
+        <p className="muted">{status === "suggested" ? "No suggestions right now. Edited AI drafts and answers the AI learns from your team's chats appear here for approval." : status === "archived" ? "Nothing archived." : "No answers yet. Add the questions customers ask most: material, delivery time, COD, returns, assembly, care."}</p>
+      ) : (
+        <div className="table-wrap">
+          <table className="table">
+            <thead><tr><th>Question</th><th>Answer</th><th>From</th><th>Used</th><th /></tr></thead>
+            <tbody>
+              {shown.map((k) => (
+                <tr key={k._id}>
+                  <td style={{ maxWidth: 260, whiteSpace: "pre-wrap" }}>{k.question}</td>
+                  <td style={{ maxWidth: 380, whiteSpace: "pre-wrap" }}>{k.answer}</td>
+                  <td className="small">{SOURCE[k.source] || k.source}{k.createdByName ? <div className="muted">{k.createdByName}</div> : null}</td>
+                  <td className="small">{k.uses || 0}×</td>
+                  <td style={{ whiteSpace: "nowrap" }}>
+                    {writable && status !== "archived" && <button className="link-btn" onClick={() => setEdit(k)}>Edit</button>}
+                    {writable && status === "suggested" && <> · <button className="link-btn" onClick={() => act(k, "approve")}>Approve</button></>}
+                    {writable && status !== "archived" && <> · <button className="link-btn" onClick={() => act(k, "archive")}>{status === "suggested" ? "Reject" : "Archive"}</button></>}
+                    {writable && status === "archived" && <button className="link-btn" onClick={() => act(k, "restore")}>Restore</button>}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {edit && <AnswerModal item={edit} onClose={() => setEdit(null)} onSaved={async () => { const wasSuggested = status === "suggested" && edit._id; setEdit(null); if (wasSuggested) await act(edit, "approve"); else { load(); onChanged(); } }} />}
+    </div>
+  );
+}
+
+function TryAi() {
+  const [q, setQ] = useState("");
+  const [r, setR] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const run = async () => {
+    if (!q.trim() || busy) return;
+    setBusy(true);
+    try {
+      setR((await api.post("/marketing/ai/try", { question: q })).data);
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+    setBusy(false);
+  };
+  return (
+    <div className="card">
+      <h3>Try it</h3>
+      <p className="muted small">Type a message as a customer would. You'll see the reply the AI would send, and what it used. Nothing is sent.</p>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <input value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === "Enter" && run()} placeholder="e.g. kya ye sheesham wood hai? COD milega?" style={{ flex: 1, minWidth: 220 }} />
+        <button className="btn btn-primary" disabled={busy || !q.trim()} onClick={run}>{busy ? "Thinking…" : "Ask the AI"}</button>
+      </div>
+      {r && (
+        <div style={{ marginTop: 12 }}>
+          {r.handover ? <div className="alert alert-warn">Hands over to staff: {r.handover}</div> : <div className="msg-bubble out" style={{ whiteSpace: "pre-wrap", background: "var(--green-50, #e8f5e9)", padding: 10, borderRadius: 8 }}>{r.text}</div>}
+          <p className="muted small" style={{ marginTop: 8 }}>
+            Used: {r.knowledge?.length || 0} approved answer(s){r.knowledge?.length ? ` (${r.knowledge.map((k) => `“${k.question}”`).join(", ")})` : ""} · {r.examples?.length || 0} team reply example(s) · {r.products?.length ? `products: ${r.products.join(", ")}` : "no products"}
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function AiLearning({ s, writable, onChanged }) {
+  const [f, setF] = useState(null);
+  const [users, setUsers] = useState([]);
+  const [busy, setBusy] = useState("");
+  useEffect(() => setF({ ...s.settings, handoverWords: (s.settings.handoverWords || []).join(", ") }), [s]);
+  useEffect(() => {
+    api.get("/inbox/users").then((r) => setUsers(r.data)).catch(() => {});
+  }, []);
+  if (!f) return null;
+  const save = async () => {
+    setBusy("save");
+    try {
+      await api.put("/marketing/ai/settings", { handover: !!f.handover, handoverWords: f.handoverWords.split(",").map((x) => x.trim()).filter(Boolean), handoverTo: f.handoverTo || "", learn: f.learn, useProducts: !!f.useProducts });
+      toast("Saved");
+      onChanged();
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+    setBusy("");
+  };
+  const past = async () => {
+    setBusy("past");
+    try {
+      await api.post("/marketing/ai/learn-past");
+      toast("Reading your team's past replies — this takes a few minutes. Refresh this page later to see the count.");
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+    setBusy("");
+  };
+  const now = async () => {
+    setBusy("now");
+    try {
+      const r = (await api.post("/marketing/ai/learn-now")).data;
+      toast(r.added ? `${r.added} new answer(s) ${r.mode === "auto" ? "added" : "in Suggestions"}` : `Nothing new to learn${r.skipped ? ` (${r.skipped})` : ""}`);
+      onChanged();
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+    setBusy("");
+  };
+  return (
+    <>
+      <div className="card">
+        <h3>How it learns</h3>
+        <p className="muted small">Every reply your team sends in the Inbox is kept as an example ({s.counts.examples} so far); the AI follows similar ones when it answers. When staff change an AI draft before sending, the new wording becomes a suggestion. Once a day the AI reads the team's new replies and writes general answers from them.</p>
+        <Field label="Answers the AI learns each day">
+          <select value={f.learn} disabled={!writable} onChange={(e) => setF({ ...f, learn: e.target.value })}>
+            <option value="suggest">Wait for my approval (Suggestions tab) — recommended</option>
+            <option value="auto">Use them straight away (fully automatic)</option>
+            <option value="off">Don't learn daily</option>
+          </select>
+        </Field>
+        <Toggle checked={f.useProducts} disabled={!writable} onChange={(v) => setF({ ...f, useProducts: v })} label="Look up matching products on Shopify (price, stock, link, description)" />
+        {writable && (
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
+            <button className="btn" disabled={!!busy} onClick={past}>{busy === "past" ? "Starting…" : "Learn from past chats (last 6 months)"}</button>
+            <button className="btn" disabled={!!busy} onClick={now}>{busy === "now" ? "Learning…" : "Learn from recent replies now"}</button>
+          </div>
+        )}
+        <p className="muted small">Last daily learning: {when(s.settings.lastMinedAt)}</p>
+      </div>
+      <div className="card" style={{ marginTop: 14 }}>
+        <h3>Hand over to staff</h3>
+        <Toggle checked={f.handover} disabled={!writable} onChange={(v) => setF({ ...f, handover: v })} label="Don't let the AI answer refunds, damage, complaints, or questions it has no facts for" />
+        <p className="muted small">Instead of replying, the AI tags the chat <b>needs-human</b>, reopens it, and leaves an internal note. The tag goes away when someone from your team replies.</p>
+        <Field label="Words that always go to staff" hint="Comma separated; checked before the AI is asked"><textarea rows={2} value={f.handoverWords} disabled={!writable} onChange={(e) => setF({ ...f, handoverWords: e.target.value })} /></Field>
+        <Field label="Assign handed-over chats to">
+          <select value={f.handoverTo || ""} disabled={!writable} onChange={(e) => setF({ ...f, handoverTo: e.target.value })}>
+            <option value="">Nobody (leave unassigned)</option>
+            {users.map((u) => <option key={u._id} value={u._id}>{u.name}</option>)}
+          </select>
+        </Field>
+      </div>
+      {writable && <div className="form-footer"><button className="btn btn-primary" disabled={!!busy} onClick={save}>{busy === "save" ? "Saving…" : "Save"}</button></div>}
+    </>
+  );
+}
+
+export function AiTraining() {
+  const { user } = useAuth();
+  const writable = can(user, "marketing", "full");
+  const [tab, setTab] = useState("answers");
+  const [s, setS] = useState(null);
+  const load = () => api.get("/marketing/ai/summary").then((r) => setS(r.data)).catch((e) => toast(errMsg(e), "error"));
+  useEffect(() => {
+    load();
+  }, []);
+  if (!s) return <Spinner />;
+  return (
+    <>
+      <PageHeader title="AI training" subtitle="What the AI knows when it replies to customers in the Inbox. Switch AI replies on in Auto-replies → Away, order status & AI." />
+      {!s.providers.length && <div className="alert alert-warn" style={{ marginBottom: 12 }}>No AI connected. Add a free Google Gemini or Groq key in Settings → Integrations.</div>}
+      {s.providers.length > 0 && <p className="muted small">AI in use: {s.providers.map((p) => ({ gemini: "Google Gemini", groq: "Groq" }[p])).join(", then ")}</p>}
+      <div className="tabs">
+        {[["answers", `Approved answers (${s.counts.active})`], ["suggested", `Suggestions (${s.counts.suggested})`], ["learning", "Learning & handover"], ["try", "Try it"], ["archived", `Archived (${s.counts.archived})`]].map(([k, l]) => (
+          <button key={k} className={`tab ${tab === k ? "active" : ""}`} onClick={() => setTab(k)}>{l}</button>
+        ))}
+      </div>
+      {tab === "answers" && <AnswerList status="active" writable={writable} onChanged={load} />}
+      {tab === "suggested" && <AnswerList status="suggested" writable={writable} onChanged={load} />}
+      {tab === "archived" && <AnswerList status="archived" writable={writable} onChanged={load} />}
+      {tab === "learning" && <AiLearning s={s} writable={writable} onChanged={load} />}
+      {tab === "try" && <TryAi />}
     </>
   );
 }
