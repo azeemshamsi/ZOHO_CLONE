@@ -54,6 +54,7 @@ router.put(
         businessHours: Joi.object({ enabled: Joi.boolean(), days: Joi.array().items(Joi.object({ day: Joi.number().integer().min(0).max(6).required(), open: Joi.string().pattern(/^\d{2}:\d{2}$/).required(), close: Joi.string().pattern(/^\d{2}:\d{2}$/).required() })).max(14) }),
         away: Joi.object({ enabled: Joi.boolean(), text: Joi.string().allow("").max(1000), channels: Joi.array().items(Joi.string()) }),
         orderStatusReply: Joi.object({ enabled: Joi.boolean(), channels: Joi.array().items(Joi.string()) }),
+        commentDm: Joi.object({ ig: Joi.boolean(), fb: Joi.boolean(), text: Joi.string().trim().min(1).max(300) }),
         ai: Joi.object({ enabled: Joi.boolean(), autoDraft: Joi.boolean(), autoSend: Joi.array().items(Joi.string().valid("whatsapp", "messenger", "instagram", "fb_comment", "ig_comment", "email")), instructions: Joi.string().allow("").max(2000) }),
         stopKeywords: Joi.array().items(Joi.string().trim().max(30)).max(10),
         retention: Joi.object({ messagesDays: Joi.number().integer().min(30).max(3650), mediaDays: Joi.number().integer().min(7).max(3650) }),

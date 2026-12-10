@@ -96,6 +96,12 @@ async function aiDraft(org, conv) {
   return r.text;
 }
 
+function commentDmText(tpl, contact = {}) {
+  const name = String(contact.name || "").trim().split(/\s+/)[0] || (contact.handle ? `@${String(contact.handle).replace(/^@/, "")}` : "there");
+  const username = contact.handle ? `@${String(contact.handle).replace(/^@/, "")}` : name;
+  return String(tpl || "Hey {name}, please check your DM 📩").replace(/\{name\}/g, name).replace(/\{username\}/g, username);
+}
+
 async function handle(org, conv, msg, { cfg } = {}) {
   cfg = cfg || (await require("./integration").configOf(org));
   if (msg.direction !== "in") return null;
@@ -104,18 +110,36 @@ async function handle(org, conv, msg, { cfg } = {}) {
   const blocked = blockedReason(conv);
   const { sendReply } = require("./inbox");
   const send = async (o) => sendReply(org, conv, { byName: "Auto-reply", ...o });
+  // On a comment (where switched on): the answer goes as a private DM, then a short public "please check your DM".
+  const reply = async (o) => {
+    const dmOn = (conv.channel === "ig_comment" && cfg.commentDm?.ig !== false) || (conv.channel === "fb_comment" && cfg.commentDm?.fb);
+    if (!dmOn || !o.text) return send(o);
+    const dm = await send({ ...o, privateReply: true });
+    if (dm?.status === "failed") return send(o); // DM not possible (already sent, too old, permission): answer publicly
+    await send({ text: commentDmText(cfg.commentDm?.text, conv.contact), auto: o.auto });
+    return dm;
+  };
+  // Complaints (broken, damaged, refund, toota…) go to staff before any automatic reply — never a sales answer.
+  if (cfg.ai?.handover !== false) {
+    const learn = require("./aiLearn");
+    const word = learn.needsHuman(text, cfg.ai?.handoverWords?.length ? cfg.ai.handoverWords : learn.HANDOVER_WORDS);
+    if (word) {
+      if (blocked !== "human") await learn.handOver(org, conv, `the customer wrote “${word}”`, cfg);
+      return null;
+    }
+  }
   if (!blocked) {
     // 1. keyword rules
     const rules = (await AutoReplyRule.find({ organization: org }).lean()).sort((a, b) => (a.position || 0) - (b.position || 0));
     const rule = rules.find((r) => ruleMatches(r, text, conv.channel, open));
     if (rule) {
       if (rule.reply?.kind === "template" && conv.channel === "whatsapp" && rule.reply.template) return send({ template: { name: rule.reply.template, language: rule.reply.language || "en", body: [] }, text: `[template ${rule.reply.template}]`, auto: "rule" });
-      if (rule.reply?.text) return send({ text: rule.reply.text, auto: "rule" });
+      if (rule.reply?.text) return reply({ text: rule.reply.text, auto: "rule" });
     }
     // 2. order status
     if (cfg.orderStatusReply?.enabled && (cfg.orderStatusReply.channels || DM).includes(conv.channel) && looksLikeOrderQuery(text)) {
       const t = await orderStatusText(org, conv, text);
-      if (t) return send({ text: t, auto: "order_status" });
+      if (t) return reply({ text: t, auto: "order_status" });
     }
     // 3. away
     if (!open && cfg.away?.enabled && (cfg.away.channels || DM).includes(conv.channel) && cfg.away.text) return send({ text: cfg.away.text, auto: "away" });
@@ -125,11 +149,6 @@ async function handle(org, conv, msg, { cfg } = {}) {
   const autoSend = (cfg.ai?.autoSend || []).includes(conv.channel);
   if (cfg.ai?.enabled !== false && (cfg.ai?.autoDraft || autoSend)) {
     const learn = require("./aiLearn");
-    const word = cfg.ai?.handover !== false ? learn.needsHuman(text, cfg.ai?.handoverWords?.length ? cfg.ai.handoverWords : learn.HANDOVER_WORDS) : "";
-    if (word && blocked !== "human") {
-      await learn.handOver(org, conv, `the customer wrote “${word}”`, cfg);
-      return null;
-    }
     const r = await aiAnswer(org, conv, { cfg }).catch((e) => (console.error(`[inbox] AI: ${e.message}`), {}));
     if (r.handover) {
       if (blocked !== "human") await learn.handOver(org, conv, r.handover, cfg);
@@ -137,10 +156,10 @@ async function handle(org, conv, msg, { cfg } = {}) {
     }
     if (r.text && !blocked && autoSend) {
       await Conversation.updateOne({ _id: conv._id }, { $unset: { aiDraft: 1 } });
-      return send({ text: r.text, auto: "ai", byName: "AI (auto)" });
+      return reply({ text: r.text, auto: "ai", byName: "AI (auto)" });
     }
   }
   return null;
 }
 
-module.exports = { handle, isOpen, istParts, ruleMatches, blockedReason, looksLikeOrderQuery, orderStatusText, aiDraft, aiAnswer, THROTTLE_MS };
+module.exports = { handle, isOpen, istParts, ruleMatches, blockedReason, looksLikeOrderQuery, orderStatusText, aiDraft, aiAnswer, commentDmText, THROTTLE_MS };

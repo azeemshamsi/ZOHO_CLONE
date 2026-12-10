@@ -33,6 +33,9 @@ const configSchema = new mongoose.Schema(
       days: { type: [{ _id: false, day: Number, open: String, close: String }], default: () => [1, 2, 3, 4, 5, 6].map((day) => ({ day, open: "10:00", close: "19:00" })) },
     },
     away: { enabled: { type: Boolean, default: false }, text: { type: String, default: "Thanks for your message! We're closed right now and will reply when we're back." }, channels: { type: [String], default: ["whatsapp", "messenger", "instagram"] } },
+    // Automatic replies to Instagram / Facebook comments: send the answer as a private DM and post a short public
+    // reply ({name} = first name, {username} = @handle). If the DM can't be sent, the full answer is posted publicly.
+    commentDm: { ig: { type: Boolean, default: true }, fb: { type: Boolean, default: false }, text: { type: String, default: "Hey {name}, please check your DM 📩" } },
     orderStatusReply: { enabled: { type: Boolean, default: false }, channels: { type: [String], default: ["whatsapp", "messenger", "instagram"] } },
     // AI replies: drafts / auto-send per channel, company instructions; handover (refunds, damage, unknown answers go to
     //   staff, tagged "needs-human", assigned to handoverTo); learn: off | suggest (daily learned answers wait for
