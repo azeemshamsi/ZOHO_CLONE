@@ -68,6 +68,22 @@ function waStatus(s, base) {
 }
 
 /* ---------- Messenger / Instagram DMs ---------- */
+// What the customer was looking at: a story they replied to or mentioned us in, or the ad / post they came from.
+function contextOf(m, x) {
+  const story = m.reply_to?.story;
+  if (story?.url || story?.id) return { kind: "story_reply", url: story.url || "", id: story.id || "" };
+  const mention = (m.attachments || []).find((a) => a.type === "story_mention");
+  if (mention) return { kind: "story_mention", url: mention.payload?.url || "" };
+  const ref = m.referral || x.referral;
+  if (ref) {
+    const ad = ref.ads_context_data || {};
+    return { kind: ref.source === "ADS" || ad.ad_title ? "ad" : "referral", title: ad.ad_title || ref.ref || "", url: ad.photo_url || ad.video_url || "", postId: ad.post_id || "", link: ref.ad_id ? "" : ref.referer_uri || "" };
+  }
+  const shared = (m.attachments || []).find((a) => ["share", "ig_reel", "reel", "ig_post"].includes(a.type));
+  if (shared) return { kind: "shared", url: shared.payload?.url || "", title: shared.payload?.title || "" };
+  return undefined;
+}
+
 function dmEvent(x, base, channel, ownId) {
   const at = tsDate(x.timestamp);
   if (x.message) {
@@ -84,9 +100,10 @@ function dmEvent(x, base, channel, ownId) {
       from: echo ? String(x.recipient?.id || "") : String(x.sender?.id || ""),
       contact: {},
       kind: att.length ? kindOf(first.type) : "text",
-      text: m.text || (att.length && !["image", "video", "audio", "file"].includes(first.type) ? `(${first.type || "attachment"})` : ""),
+      text: m.text || (first.type === "story_mention" ? "Mentioned you in their story" : att.length && !["image", "video", "audio", "file"].includes(first.type) ? `(${first.type || "attachment"})` : ""),
       media: att.filter((a) => a.payload?.url).map((a) => ({ url: a.payload.url, mime: "", name: a.payload?.title || "" })),
       replyTo: m.reply_to?.mid || "",
+      context: contextOf(m, x),
       at,
     };
   }
