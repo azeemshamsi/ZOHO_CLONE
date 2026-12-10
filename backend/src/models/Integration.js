@@ -47,11 +47,30 @@ const googleDef = {
     enabled: { type: Boolean, default: true }, // false: paused (not polled)
 };
 
+// Any IMAP/SMTP mailbox (Titan, Zoho Mail, cPanel…), polled every 2 minutes — utils/marketing/mailbox.js.
+const mailDef = {
+    email: { type: String, default: "", trim: true, lowercase: true },
+    name: { type: String, default: "", trim: true }, // sender name on replies
+    user: { type: String, default: "", trim: true }, // login, if not the email address
+    pass: { type: String, default: "" },
+    imapHost: { type: String, default: "", trim: true },
+    imapPort: { type: Number, default: 993 },
+    smtpHost: { type: String, default: "", trim: true },
+    smtpPort: { type: Number, default: 465 },
+    lastUid: { type: Number, default: 0 },
+    uidValidity: { type: Number, default: 0 },
+    connectedAt: Date,
+    lastPollAt: Date,
+    error: { type: String, default: "" },
+    enabled: { type: Boolean, default: true },
+};
+
 const integrationSchema = new mongoose.Schema(
   {
     organization: { type: mongoose.Schema.Types.ObjectId, ref: "Organization", required: true, unique: true },
     meta: metaDef,
     google: googleDef,
+    mail: mailDef,
     // Cashfree One Click Checkout abandoned-cart webhook (Marketing → Abandoned carts): the URL carries `key`
     // (which company), the body is signed with `secret` (made in Cashfree's dashboard, pasted here).
     cashfree: {
@@ -76,6 +95,9 @@ const integrationSchema = new mongoose.Schema(
         delete ret.google.clientSecret;
         delete ret.google.refreshToken;
         delete ret.google.accessToken;
+        const ml = ret.mail || {};
+        ret.mail = { ...ml, connected: !!ml.pass };
+        delete ret.mail.pass;
         const c = ret.cashfree || {};
         ret.cashfree = { lastAt: c.lastAt, lastError: c.lastError, hasSecret: !!c.secret, hasKey: !!c.key };
         return ret;

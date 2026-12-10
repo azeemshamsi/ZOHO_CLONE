@@ -276,7 +276,8 @@ async function sendReply(org, conv, o) {
         msg.replyTo = commentId;
       }
     } else if (conv.channel === "email") {
-      const r = await require("./gmail").sendReply(i, conv, { text: o.text, html: o.html, quote: o.quote !== false, file: o.file });
+      const viaMailbox = String(conv.externalId || "").startsWith("mail:") || !i.google?.refreshToken;
+      const r = await require(viaMailbox ? "./mailbox" : "./gmail").sendReply(i, conv, { text: o.text, html: o.html, quote: o.quote !== false, file: o.file });
       id = r.id;
       msg.meta = { ...msg.meta, email: r.email };
     }

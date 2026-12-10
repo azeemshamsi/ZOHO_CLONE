@@ -22,6 +22,8 @@ async function view(req) {
   out.meta.verifyToken = i.meta.verifyToken; // shown so it can be pasted into the Meta app
   out.callbackUrl = CALLBACK();
   out.google.redirectUri = gmail.redirectUri();
+  out.mail = out.mail || { connected: false };
+  out.mail.presets = require("../utils/marketing/mailbox").PRESETS;
   out.google.envClient = !!(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
   out.graphVersion = require("../utils/marketing/graph").VERSION();
   return out;
@@ -238,6 +240,74 @@ router.delete(
     i.markModified("google");
     await i.save();
     await audit.log(req, "gmail_disconnected", { target: "integrations" });
+    res.send(await view(req));
+  })
+);
+
+/* ---------- Any IMAP/SMTP mailbox (Titan, Zoho Mail…) ---------- */
+router.put(
+  "/mail",
+  ah(async (req, res) => {
+    const d = validate(
+      Joi.object({
+        email: Joi.string().email().allow(""),
+        name: Joi.string().allow("").max(100),
+        user: Joi.string().allow("").max(200),
+        pass: Joi.string().allow("").max(300),
+        imapHost: Joi.string().allow("").max(200).pattern(/^[a-z0-9.-]*$/i),
+        imapPort: Joi.number().integer().min(1).max(65535),
+        smtpHost: Joi.string().allow("").max(200).pattern(/^[a-z0-9.-]*$/i),
+        smtpPort: Joi.number().integer().min(1).max(65535),
+        enabled: Joi.boolean(),
+      }),
+      req.body
+    );
+    const i = await integrationOf(req.org, { create: true });
+    const old = i.toObject().mail || {};
+    const m = { ...old, ...Object.fromEntries(Object.entries(d).filter(([k, v]) => v !== undefined && !(k === "pass" && !v))) };
+    const loginChanged = ["email", "user", "pass", "imapHost", "imapPort", "smtpHost", "smtpPort"].some((k) => d[k] !== undefined && String(d[k]) !== String(old[k] ?? "") && !(k === "pass" && !d[k]));
+    if (loginChanged || !old.connectedAt) {
+      if (!m.email || !m.pass || !m.imapHost || !m.smtpHost) throw new HttpError(400, "Fill in the email address, password and both servers");
+      const mb = require("../utils/marketing/mailbox");
+      try {
+        await mb.test(m);
+      } catch (e) {
+        throw new HttpError(400, e.message);
+      }
+      if (m.email !== old.email || m.imapHost !== old.imapHost) Object.assign(m, { lastUid: 0, uidValidity: 0 });
+      m.connectedAt = new Date();
+      m.error = "";
+    }
+    i.mail = m;
+    i.markModified("mail");
+    await i.save();
+    await audit.log(req, loginChanged ? "mailbox_connected" : "mailbox_updated", { target: "integrations", meta: { email: m.email } });
+    res.send(await view(req));
+  })
+);
+
+router.post(
+  "/mail/poll",
+  ah(async (req, res) => {
+    const i = await integrationOf(req.org);
+    if (!i?.mail?.pass) throw new HttpError(400, "Connect the mailbox first");
+    try {
+      res.send(await require("../utils/marketing/mailbox").poll(i));
+    } catch (e) {
+      throw new HttpError(502, require("../utils/marketing/mailbox").why(e));
+    }
+  })
+);
+
+// Disconnect: forget the password (conversations stay).
+router.delete(
+  "/mail",
+  ah(async (req, res) => {
+    const i = await integrationOf(req.org, { create: true });
+    if (i.mail) Object.assign(i.mail, { pass: "", connectedAt: null, error: "", lastUid: 0, uidValidity: 0 });
+    i.markModified("mail");
+    await i.save();
+    await audit.log(req, "mailbox_disconnected", { target: "integrations" });
     res.send(await view(req));
   })
 );

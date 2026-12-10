@@ -70,6 +70,7 @@ export function Integrations() {
   const [d, setD] = useState(null);
   const [m, setM] = useState({});
   const [g, setG] = useState({});
+  const [mb, setMb] = useState({});
   const [busy, setBusy] = useState("");
   const [results, setResults] = useState(null);
   const [subResults, setSubResults] = useState(null);
@@ -80,6 +81,9 @@ export function Integrations() {
     setD(x);
     setM({ appId: x.meta.appId, wabaId: x.meta.wabaId, phoneNumberId: x.meta.phoneNumberId, pageId: x.meta.pageId, igId: x.meta.igId, whatsapp: x.meta.whatsapp, messenger: x.meta.messenger, instagram: x.meta.instagram, fbComments: x.meta.fbComments, igComments: x.meta.igComments, appSecret: "", token: "" });
     setG({ clientId: x.google.clientId || "", clientSecret: "", enabled: x.google.enabled !== false });
+    const ml = x.mail || {};
+    const titan = x.mail?.presets?.titan || {};
+    setMb({ email: ml.email || "", name: ml.name || "", user: ml.user || "", pass: "", imapHost: ml.imapHost || titan.imapHost || "", imapPort: ml.imapPort || titan.imapPort || 993, smtpHost: ml.smtpHost || titan.smtpHost || "", smtpPort: ml.smtpPort || titan.smtpPort || 465, enabled: ml.enabled !== false });
   };
   const load = () => api.get("/integrations").then((r) => apply(r.data));
   useEffect(() => {
@@ -109,7 +113,7 @@ export function Integrations() {
 
   return (
     <>
-      <PageHeader title="Integrations" subtitle="Connect WhatsApp, Facebook, Instagram and Gmail for the Inbox, WhatsApp order updates and campaigns. Nothing runs until it's connected." />
+      <PageHeader title="Integrations" subtitle="Connect WhatsApp, Facebook, Instagram and email for the Inbox, WhatsApp order updates and campaigns. Nothing runs until it's connected." />
       <div className="card">
         <div className="card-head">
           <h3>Meta — WhatsApp, Messenger, Instagram, comments</h3>
@@ -228,9 +232,48 @@ export function Integrations() {
         )}
         <GoogleGuide redirect={d.google.redirectUri} />
       </div>
+      <div className="card" style={{ marginTop: 18 }}>
+        <div className="card-head">
+          <h3>Email mailbox (Titan, Zoho Mail, other IMAP)</h3>
+          {d.mail?.connected ? <span className="pill pill-green">{d.mail.email}</span> : <span className="pill">Not connected</span>}
+        </div>
+        <p className="muted small">For business email bought with your domain (Titan from GoDaddy or BigRock, Zoho Mail, cPanel mail). New emails arrive in the Inbox within 2 minutes; replies go from this address and a copy is saved in its Sent folder. For Titan, first turn on third-party access in Titan webmail → Settings → Configure 3rd party apps.</p>
+        <div className="row-actions" style={{ marginBottom: 8 }}>
+          <span className="small muted">Fill servers for:</span>
+          {Object.entries(d.mail?.presets || {}).map(([k, p]) => (
+            <button key={k} type="button" className="btn btn-sm" onClick={() => setMb({ ...mb, ...p })}>{{ titan: "Titan (GoDaddy / BigRock)", zoho: "Zoho Mail (India)", outlook: "Microsoft 365" }[k] || k}</button>
+          ))}
+        </div>
+        <div className="form-grid int-grid">
+          <Field label="Email address"><input type="email" value={mb.email} onChange={(e) => setMb({ ...mb, email: e.target.value })} placeholder="help@yourdomain.com" /></Field>
+          <Field label="Password" hint={d.mail?.connected ? "Saved — leave empty to keep it" : "The mailbox password (or app password)"}><input type="password" autoComplete="new-password" value={mb.pass} onChange={(e) => setMb({ ...mb, pass: e.target.value })} placeholder={d.mail?.connected ? "••••••••" : ""} /></Field>
+          <Field label="Sender name on replies" hint="e.g. Wooden Twist Support"><input value={mb.name} onChange={(e) => setMb({ ...mb, name: e.target.value })} /></Field>
+          <Field label="Login (if not the email address)"><input value={mb.user} onChange={(e) => setMb({ ...mb, user: e.target.value })} placeholder="usually leave empty" /></Field>
+          <Field label="Incoming server (IMAP)"><input value={mb.imapHost} onChange={(e) => setMb({ ...mb, imapHost: e.target.value.trim() })} /></Field>
+          <Field label="IMAP port"><input type="number" value={mb.imapPort} onChange={(e) => setMb({ ...mb, imapPort: Number(e.target.value) })} /></Field>
+          <Field label="Outgoing server (SMTP)"><input value={mb.smtpHost} onChange={(e) => setMb({ ...mb, smtpHost: e.target.value.trim() })} /></Field>
+          <Field label="SMTP port" hint="465 (SSL) or 587 (STARTTLS)"><input type="number" value={mb.smtpPort} onChange={(e) => setMb({ ...mb, smtpPort: Number(e.target.value) })} /></Field>
+        </div>
+        {d.mail?.connected && (
+          <p className="small muted">
+            Connected {when(d.mail.connectedAt)} · last checked {when(d.mail.lastPollAt)}
+            {d.mail.error && <span className="text-danger"> · {d.mail.error}</span>}
+          </p>
+        )}
+        {d.mail?.connected && <Toggle checked={mb.enabled} onChange={(v) => run("msave", () => api.put("/integrations/mail", { enabled: v }).then((r) => apply(r.data)), v ? "Mailbox resumed" : "Mailbox paused")} label="Fetch new emails every 2 minutes" />}
+        {writable && (
+          <div className="row-actions">
+            <button className="btn btn-primary" disabled={!!busy || !mb.email || (!mb.pass && !d.mail?.connected)} onClick={() => run("msave", () => api.put("/integrations/mail", { email: mb.email, name: mb.name, user: mb.user, pass: mb.pass, imapHost: mb.imapHost, imapPort: mb.imapPort, smtpHost: mb.smtpHost, smtpPort: mb.smtpPort }).then((r) => apply(r.data)), "Mailbox connected — new emails arrive in the Inbox within 2 minutes")}>
+              {busy === "msave" ? "Checking…" : d.mail?.connected ? "Save" : "Connect mailbox"}
+            </button>
+            {d.mail?.connected && <button className="btn" disabled={!!busy} onClick={() => run("mpoll", () => api.post("/integrations/mail/poll"), "Checked for new emails")}>Check now</button>}
+            {d.mail?.connected && <button className="btn btn-danger" onClick={() => setConfirm("mail")}>Disconnect</button>}
+          </div>
+        )}
+      </div>
       <Confirm
         open={!!confirm}
-        title={confirm === "verify" ? "Make a new verify token?" : `Disconnect ${confirm === "meta" ? "Meta" : "Gmail"}?`}
+        title={confirm === "verify" ? "Make a new verify token?" : `Disconnect ${confirm === "meta" ? "Meta" : confirm === "mail" ? "the mailbox" : "Gmail"}?`}
         text={confirm === "verify" ? "Paste the new token in the Meta app's webhook settings, or Meta can't verify the callback again." : "The stored tokens are deleted. Conversations stay in the Inbox."}
         confirmLabel={confirm === "verify" ? "Make new token" : "Disconnect"}
         onCancel={() => setConfirm("")}
