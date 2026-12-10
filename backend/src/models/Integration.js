@@ -78,6 +78,11 @@ const integrationSchema = new mongoose.Schema(
       secret: { type: String, default: "" },
       lastAt: Date,
       lastError: { type: String, default: "" },
+      // Payment links from the Inbox (utils/marketing/payLinks.js): Payment Gateway API keys.
+      pgAppId: { type: String, default: "" },
+      pgSecret: { type: String, default: "" },
+      pgEnv: { type: String, enum: ["production", "sandbox"], default: "production" },
+      pgConnectedAt: Date,
     },
   },
   {
@@ -99,7 +104,7 @@ const integrationSchema = new mongoose.Schema(
         ret.mail = { ...ml, connected: !!ml.pass };
         delete ret.mail.pass;
         const c = ret.cashfree || {};
-        ret.cashfree = { lastAt: c.lastAt, lastError: c.lastError, hasSecret: !!c.secret, hasKey: !!c.key };
+        ret.cashfree = { lastAt: c.lastAt, lastError: c.lastError, hasSecret: !!c.secret, hasKey: !!c.key, pg: !!(c.pgAppId && c.pgSecret), pgAppId: c.pgAppId ? `${String(c.pgAppId).slice(0, 6)}…` : "", pgEnv: c.pgEnv || "production", pgConnectedAt: c.pgConnectedAt };
         return ret;
       },
     },

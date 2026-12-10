@@ -255,6 +255,53 @@ router.get(
   })
 );
 
+/* ---------- Cashfree payment links ---------- */
+const PaymentLink = require("../models/PaymentLink");
+router.get(
+  "/conversations/:id/payment-links",
+  ah(async (req, res) => {
+    const c = await convOf(req);
+    res.send(await PaymentLink.find({ organization: req.org, conversation: c._id }).sort({ createdAt: -1 }).limit(20).lean());
+  })
+);
+
+// Make a link and send it in the chat.
+router.post(
+  "/conversations/:id/payment-links",
+  ah(async (req, res) => {
+    const d = validate(Joi.object({ amount: Joi.number().min(1).max(500000).required(), purpose: Joi.string().trim().min(2).max(200).required(), phone: Joi.string().allow("").max(20), days: Joi.number().integer().min(1).max(30).default(3), message: Joi.string().allow("").max(1000) }), req.body);
+    const c = await convOf(req);
+    if (/_comment$/.test(c.channel)) throw new HttpError(400, "Payment links go in a private chat, not under a public comment — reply privately first.");
+    if (["whatsapp", "messenger", "instagram"].includes(c.channel) && !inbox.inWindow(c)) throw new HttpError(400, "More than 24 hours since the customer's last message — send a template first; once they reply you can send the link.");
+    const pl = require("../utils/marketing/payLinks");
+    let link;
+    try {
+      link = await pl.create(req.org, c, { ...d, user: req.user });
+    } catch (e) {
+      throw new HttpError(400, e.message);
+    }
+    const amt = `₹${Number(d.amount).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
+    const text = `${(d.message || "").trim() || `Please pay ${amt} for ${d.purpose} using this secure Cashfree link:`}\n${link.url}\n(Valid till ${link.expiresAt.toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short" })})`;
+    const msg = await inbox.sendReply(req.org, c, { text, user: req.user, byName: req.user.name });
+    await audit.log(req, "payment_link_sent", { target: `conversation:${c._id}`, meta: { amount: d.amount, linkId: link.linkId } });
+    res.status(201).send({ link, message: msg });
+  })
+);
+
+router.post(
+  "/payment-links/:linkId/:action(refresh|cancel)",
+  ah(async (req, res) => {
+    const link = await PaymentLink.findOne({ organization: req.org, linkId: String(req.params.linkId) });
+    if (!link) throw new HttpError(404, "Payment link not found");
+    const pl = require("../utils/marketing/payLinks");
+    try {
+      res.send(await (req.params.action === "cancel" ? pl.cancel(req.org, link) : pl.refresh(req.org, link)));
+    } catch (e) {
+      throw new HttpError(400, e.message);
+    }
+  })
+);
+
 /* ---------- chat labels (Lead, Status enquiry, Return request…) ---------- */
 const COLORS = ["grey", "green", "blue", "amber", "red", "purple"];
 router.get(
