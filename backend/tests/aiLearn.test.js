@@ -161,3 +161,35 @@ test("Groq key check picks an available model when none is set", async () => {
     global.fetch = realFetch;
   }
 });
+
+test("complaints go to staff before keyword rules (no sales reply to “table arrived broken”)", async () => {
+  handed.length = sent.length = 0;
+  AutoReplyRule.find = () => ({ lean: async () => [{ name: "tables", keywords: ["table"], match: "contains", channels: [], hours: "any", active: true, reply: { kind: "text", text: "See our tables https://woodentwist.com/collections/coffee-tables" } }] });
+  await AR.handle("o1", conv, { direction: "in", text: "my coffee table arrived broken" }, { cfg: { ai: {}, businessHours: {} } });
+  assert.deepEqual(handed, ["the customer wrote “broken”"]);
+  assert.equal(sent.length, 0);
+});
+
+test("Instagram comment: the answer goes by DM, then a public “please check your DM”", async () => {
+  sent.length = 0;
+  const ig = { _id: "c2", channel: "ig_comment", contact: { name: "Rahul Sharma", handle: "rahul.s" } };
+  await AR.handle("o1", ig, { direction: "in", text: "price of coffee table?" }, { cfg: { ai: {}, businessHours: {} } });
+  assert.equal(sent.length, 2);
+  assert.equal(sent[0].privateReply, true);
+  assert.match(sent[0].text, /woodentwist\.com\/collections\/coffee-tables/);
+  assert.equal(sent[1].text, "Hey Rahul, please check your DM 📩");
+  assert.ok(!sent[1].privateReply);
+  // DM not possible → full answer under the comment
+  sent.length = 0;
+  INBOX.sendReply = async (org, c, o) => (sent.push(o), o.privateReply ? { status: "failed" } : o);
+  await AR.handle("o1", ig, { direction: "in", text: "coffee table designs" }, { cfg: { ai: {}, businessHours: {} } });
+  assert.equal(sent.length, 2);
+  assert.match(sent[1].text, /coffee-tables/);
+  INBOX.sendReply = async (org, c, o) => (sent.push(o), o);
+  // switched off → public reply only; Facebook off by default
+  sent.length = 0;
+  await AR.handle("o1", ig, { direction: "in", text: "coffee table" }, { cfg: { ai: {}, businessHours: {}, commentDm: { ig: false } } });
+  assert.equal(sent.length, 1);
+  assert.ok(!sent[0].privateReply);
+  assert.equal(AR.commentDmText("Hi {username}!", { name: "", handle: "rahul.s" }), "Hi @rahul.s!");
+});
