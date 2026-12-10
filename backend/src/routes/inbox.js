@@ -281,10 +281,11 @@ router.post(
       throw new HttpError(400, e.message);
     }
     const amt = `₹${Number(d.amount).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
-    const text = `${(d.message || "").trim() || `Please pay ${amt} for ${d.purpose} using this secure Cashfree link:`}\n${link.url}\n(Valid till ${link.expiresAt.toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short" })})`;
+    const store = (await require("../utils/marketing/abandoned").storeNameOf(req.org).catch(() => "")) || "us";
+    const text = `${(d.message || "").trim() || `Please pay ${amt} to ${store} for ${d.purpose}. Secure payment page by Cashfree, our payment partner:`}\n${link.shortUrl || link.url}\n(Valid till ${link.expiresAt.toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "numeric", month: "short" })})`;
     const msg = await inbox.sendReply(req.org, c, { text, user: req.user, byName: req.user.name });
     await audit.log(req, "payment_link_sent", { target: `conversation:${c._id}`, meta: { amount: d.amount, linkId: link.linkId } });
-    res.status(201).send({ link, message: msg });
+    res.status(201).send({ link, message: msg, shortError: link.shortError || "" });
   })
 );
 

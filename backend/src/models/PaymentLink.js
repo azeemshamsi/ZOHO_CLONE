@@ -11,6 +11,7 @@ const schema = new mongoose.Schema(
     linkId: { type: String, required: true }, // ours, sent to Cashfree as link_id
     cfLinkId: { type: String, default: "" },
     url: { type: String, default: "" },
+    shortUrl: { type: String, default: "" }, // e.g. https://woodentwist.com/pay/k3x9q2 (a Shopify redirect to url)
     amount: { type: Number, required: true },
     purpose: { type: String, default: "" },
     phone: { type: String, default: "" },
