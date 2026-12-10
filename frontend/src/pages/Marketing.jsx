@@ -71,6 +71,7 @@ export function Integrations() {
   const [m, setM] = useState({});
   const [g, setG] = useState({});
   const [mb, setMb] = useState({});
+  const [pg, setPg] = useState({ appId: "", secret: "", env: "production" });
   const [busy, setBusy] = useState("");
   const [results, setResults] = useState(null);
   const [subResults, setSubResults] = useState(null);
@@ -268,6 +269,34 @@ export function Integrations() {
             </button>
             {d.mail?.connected && <button className="btn" disabled={!!busy} onClick={() => run("mpoll", () => api.post("/integrations/mail/poll"), "Checked for new emails")}>Check now</button>}
             {d.mail?.connected && <button className="btn btn-danger" onClick={() => setConfirm("mail")}>Disconnect</button>}
+          </div>
+        )}
+      </div>
+      <div className="card" style={{ marginTop: 18 }}>
+        <div className="card-head">
+          <h3>Cashfree payment links</h3>
+          {d.cashfree?.pg ? <span className="pill pill-green">Connected{d.cashfree.pgEnv === "sandbox" ? " (test mode)" : ""}</span> : <span className="pill">Not connected</span>}
+        </div>
+        <p className="muted small">Lets staff send a Cashfree payment link from any Inbox chat (the “₹ Payment link” button). When the customer pays, a note appears in the chat and they get a thank-you. Use the <b>Payment Gateway API keys</b> from Cashfree: Merchant Dashboard → Developers → API Keys → Production (App ID and Secret key). These are different from the abandoned-checkout webhook secret.</p>
+        {writable && (
+          <div className="form-grid int-grid">
+            <Field label="App ID (client ID)"><input value={pg.appId} onChange={(e) => setPg({ ...pg, appId: e.target.value.trim() })} placeholder={d.cashfree?.pg ? `${d.cashfree.pgAppId} (saved)` : ""} autoComplete="off" /></Field>
+            <Field label="Secret key" hint={d.cashfree?.pg ? "Saved — leave empty to keep it" : ""}><input type="password" autoComplete="new-password" value={pg.secret} onChange={(e) => setPg({ ...pg, secret: e.target.value.trim() })} placeholder={d.cashfree?.pg ? "••••••••" : ""} /></Field>
+            <Field label="Mode">
+              <select value={pg.env} onChange={(e) => setPg({ ...pg, env: e.target.value })}>
+                <option value="production">Live (real payments)</option>
+                <option value="sandbox">Test (Cashfree sandbox keys)</option>
+              </select>
+            </Field>
+          </div>
+        )}
+        {d.cashfree?.pg && <p className="small muted">Connected {when(d.cashfree.pgConnectedAt)}. No webhook to set up in Cashfree — each link tells Cashfree where to report the payment.</p>}
+        {writable && (
+          <div className="row-actions">
+            <button className="btn btn-primary" disabled={!!busy || (!d.cashfree?.pg && (!pg.appId || !pg.secret))} onClick={() => run("pgsave", () => api.put("/integrations/cashfree-pg", pg).then((r) => { apply(r.data); setPg({ appId: "", secret: "", env: pg.env }); }), "Cashfree payment links connected")}>
+              {busy === "pgsave" ? "Checking…" : d.cashfree?.pg ? "Save" : "Connect"}
+            </button>
+            {d.cashfree?.pg && <button className="btn btn-danger" disabled={!!busy} onClick={() => run("pgdel", () => api.delete("/integrations/cashfree-pg").then((r) => apply(r.data)), "Cashfree payment links disconnected")}>Disconnect</button>}
           </div>
         )}
       </div>

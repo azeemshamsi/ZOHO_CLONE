@@ -312,6 +312,43 @@ router.delete(
   })
 );
 
+/* ---------- Cashfree payment links (Payment Gateway API keys) ---------- */
+router.put(
+  "/cashfree-pg",
+  ah(async (req, res) => {
+    const d = validate(Joi.object({ appId: Joi.string().trim().max(120).allow(""), secret: Joi.string().trim().max(300).allow(""), env: Joi.string().valid("production", "sandbox").default("production") }), req.body);
+    const i = await integrationOf(req.org, { create: true });
+    const old = i.toObject().cashfree || {};
+    const cf = { ...old, pgAppId: d.appId || old.pgAppId || "", pgSecret: d.secret || old.pgSecret || "", pgEnv: d.env };
+    if (!cf.pgAppId || !cf.pgSecret) throw new HttpError(400, "Enter the App ID and the Secret key");
+    try {
+      await require("../utils/marketing/payLinks").test(cf);
+    } catch (e) {
+      throw new HttpError(400, e.message);
+    }
+    cf.pgConnectedAt = new Date();
+    i.cashfree = cf;
+    i.markModified("cashfree");
+    await i.save();
+    await require("../utils/marketing/abandoned").keyOf(req.org); // webhook key for payment events
+    await audit.log(req, "cashfree_links_connected", { target: "integrations", meta: { env: cf.pgEnv } });
+    res.send(await view(req));
+  })
+);
+
+router.delete(
+  "/cashfree-pg",
+  ah(async (req, res) => {
+    const i = await integrationOf(req.org, { create: true });
+    const old = i.toObject().cashfree || {};
+    i.cashfree = { ...old, pgAppId: "", pgSecret: "", pgConnectedAt: null };
+    i.markModified("cashfree");
+    await i.save();
+    await audit.log(req, "cashfree_links_disconnected", { target: "integrations" });
+    res.send(await view(req));
+  })
+);
+
 /* ---------- public: Google redirects the browser here (no OrdexaGo session header) ---------- */
 const publicRouter = require("express").Router();
 publicRouter.get("/google/callback", async (req, res) => {

@@ -84,6 +84,15 @@ app.post("/api/webhooks/cashfree/:key", express.raw({ type: "*/*", limit: "2mb" 
     res.sendStatus(500);
   }
 });
+// Cashfree payment link events (paid / expired / cancelled), signed with the Payment Gateway secret key.
+app.post("/api/webhooks/cashfree-links/:key", express.raw({ type: "*/*", limit: "1mb" }), async (req, res) => {
+  try {
+    res.sendStatus(await require("./utils/marketing/payLinks").handleWebhook(req.params.key, req.body, req.headers));
+  } catch (e) {
+    console.error("Cashfree link webhook failed:", e.message);
+    res.sendStatus(500);
+  }
+});
 app.use("/api/inbox/conversations", express.json({ limit: "25mb" }));
 app.use("/api/import", express.json({ limit: "80mb" }));
 app.use("/api/shopify/new-order", express.json({ limit: "40mb" }));
