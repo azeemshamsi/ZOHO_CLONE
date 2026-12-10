@@ -3,6 +3,7 @@ const test = require("node:test");
 const assert = require("node:assert");
 const L = require("../src/utils/marketing/aiLearn");
 const AI = require("../src/utils/marketing/ai");
+const realGenerate = AI.generate;
 
 test("words: Hinglish filler dropped, plurals folded", () => {
   assert.deepEqual(L.tokens("Bhai kya ye table solid wood ka hai?"), ["table", "solid", "wood"]);
@@ -127,4 +128,36 @@ test("auto-reply: staff active in the chat → no handover note", async () => {
   handed.length = 0;
   await AR.handle("o1", { ...conv, humanRepliedAt: new Date() }, { direction: "in", text: "leg broken" }, { cfg });
   assert.equal(handed.length, 0);
+});
+
+test("Groq reasoning models: short thinking with room to answer; empty answer falls back to Gemini", async () => {
+  const realFetch = global.fetch;
+  const bodies = [];
+  global.fetch = async (url, o) => {
+    if (/groq/.test(url)) {
+      bodies.push(JSON.parse(o.body));
+      return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: "" } }] }) };
+    }
+    return { ok: true, status: 200, json: async () => ({ candidates: [{ content: { parts: [{ text: "From Gemini" }] } }] }) };
+  };
+  try {
+    const out = await realGenerate({ ai: { geminiKey: "g", groqKey: "q", provider: "groq" } }, "hi");
+    assert.equal(out, "From Gemini");
+    assert.equal(bodies[0].model, "openai/gpt-oss-120b");
+    assert.equal(bodies[0].reasoning_effort, "low");
+    assert.ok(bodies[0].max_completion_tokens > 2000);
+  } finally {
+    global.fetch = realFetch;
+  }
+});
+
+test("Groq key check picks an available model when none is set", async () => {
+  const realFetch = global.fetch;
+  global.fetch = async () => ({ ok: true, status: 200, json: async () => ({ data: [{ id: "openai/gpt-oss-20b" }, { id: "openai/gpt-oss-120b" }] }) });
+  try {
+    assert.equal(await AI.testGroq("k", ""), "openai/gpt-oss-120b");
+    await assert.rejects(() => AI.testGroq("k", "llama-3.3-70b-versatile"), /can't use/);
+  } finally {
+    global.fetch = realFetch;
+  }
 });
