@@ -6,6 +6,7 @@ import { Modal, Field, SearchBox, Spinner, toast, useDebounced } from "../compon
 import Icon from "../components/Icon";
 import { useAuth } from "../lib/auth";
 import { can } from "../components/Layout";
+import { imageForSend } from "../lib/imageForSend";
 
 /**
  * Inbox: one place for WhatsApp, Instagram and Messenger DMs, Facebook / Instagram post comments and email.
@@ -344,7 +345,10 @@ function Thread({ id, onChanged, users, onBack }) {
     setBusy(true);
     try {
       const body = { text, note, ...extra };
-      if (file && !note) body.file = { name: file.name, type: file.type, data: await readFile(file) };
+      if (file && !note) {
+        const f = conv.channel === "email" ? file : await imageForSend(file);
+        body.file = { name: f.name, type: f.type, data: await readFile(f) };
+      }
       if (target && !note) {
         body.commentId = target.m.externalId;
         body.privateReply = target.private;
