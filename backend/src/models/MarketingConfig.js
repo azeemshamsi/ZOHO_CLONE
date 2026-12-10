@@ -37,6 +37,20 @@ const configSchema = new mongoose.Schema(
     // AI replies: drafts / auto-send per channel, company instructions; handover (refunds, damage, unknown answers go to
     //   staff, tagged "needs-human", assigned to handoverTo); learn: off | suggest (daily learned answers wait for
     //   approval) | auto (used straight away); useProducts: look up matching Shopify products.
+    // Labels staff put on chats (stored in Conversation.tags); color is one of the chip colors.
+    inboxLabels: {
+      type: [{ _id: false, name: { type: String, trim: true, maxlength: 40 }, color: { type: String, default: "grey" } }],
+      default: () => [
+        { name: "Lead", color: "green" },
+        { name: "Status enquiry", color: "blue" },
+        { name: "Return request", color: "amber" },
+        { name: "Cancellation request", color: "red" },
+        { name: "Damage / complaint", color: "red" },
+        { name: "Payment issue", color: "amber" },
+        { name: "Bulk / B2B enquiry", color: "purple" },
+        { name: "Feedback", color: "grey" },
+      ],
+    },
     ai: {
       enabled: { type: Boolean, default: true },
       autoDraft: { type: Boolean, default: false },

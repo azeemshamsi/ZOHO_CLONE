@@ -642,6 +642,20 @@ address { font-style: normal; line-height: 1.6; }
 .chip b { font-weight: 700; }
 .chip-amber { background: var(--amber-50); color: #8a5a00; }
 .chip-red { background: var(--red-50); color: var(--red); }
+/* Inbox chat labels */
+.lbl-green { background: #e6f4ea; color: #1e7b34; border-color: #bfe3c8; }
+.lbl-blue { background: #e7f0fd; color: #1a56b8; border-color: #c4d8f8; }
+.lbl-amber { background: var(--amber-50); color: #8a5a00; border-color: #f2dca8; }
+.lbl-red { background: var(--red-50); color: var(--red); border-color: #f3c4c4; }
+.lbl-purple { background: #f1eafd; color: #6b35c4; border-color: #dccdf7; }
+.lbl-grey { background: var(--line-2); color: inherit; }
+.label-picks { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 6px; }
+.label-pick { border: 1px dashed var(--line); background: transparent; color: var(--muted, #666); border-radius: 99px; padding: 3px 10px; font-size: 12.5px; cursor: pointer; }
+.label-pick.on { border-style: solid; font-weight: 600; }
+.label-pick:focus-visible, .star-btn:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
+.star-btn { background: none; border: none; cursor: pointer; font-size: 18px; line-height: 1; color: var(--muted, #999); padding: 2px 6px; }
+.star-btn.on { color: #e0a100; }
+.conv-star { color: #e0a100; margin-right: 4px; }
 .rack-chips { display: flex; flex-wrap: wrap; margin: 4px 0 8px; }
 .text-amber { color: #a46a00; }
 .tab-count.red { background: var(--red-50); color: var(--red); }

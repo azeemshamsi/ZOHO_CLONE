@@ -184,7 +184,7 @@ async function ingest(org, ev, { integration } = {}) {
   const set = { lastMessageAt: msg.at, lastMessagePreview: preview(msg), lastInboundAt: msg.at };
   const we = windowEnd(ev.channel, msg.at);
   if (we) set.windowEndsAt = we;
-  if (conv.status === "closed") set.status = "open";
+  if (["closed", "resolved", "pending"].includes(conv.status)) set.status = "open"; // the customer wrote again
   if (ev.contact?.name && !conv.contact?.name) set["contact.name"] = ev.contact.name;
   if (ev.subject && !conv.subject) set.subject = ev.subject;
   await Conversation.updateOne({ _id: conv._id }, { $set: set, $inc: { unread: 1 } });

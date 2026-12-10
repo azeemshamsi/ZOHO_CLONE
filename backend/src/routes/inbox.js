@@ -19,12 +19,12 @@ const convOf = async (req) => {
   return c;
 };
 
-const LIST_FIELDS = { channel: 1, externalId: 1, contact: 1, status: 1, assignedTo: 1, unread: 1, lastMessageAt: 1, lastMessagePreview: 1, windowEndsAt: 1, tags: 1, subject: 1, post: 1, customer: 1 };
+const LIST_FIELDS = { channel: 1, externalId: 1, contact: 1, status: 1, assignedTo: 1, unread: 1, lastMessageAt: 1, lastMessagePreview: 1, windowEndsAt: 1, tags: 1, subject: 1, post: 1, customer: 1, important: 1 };
 
 router.get(
   "/conversations",
   ah(async (req, res) => {
-    const { channel = "", status = "", filter = "", q = "", limit = 60, before = "" } = req.query;
+    const { channel = "", status = "", filter = "", q = "", limit = 60, before = "", label = "" } = req.query;
     let all = await Conversation.find({ organization: req.org }, LIST_FIELDS).lean();
     const words = String(q).toLowerCase().split(/\s+/).filter(Boolean);
     const me = String(req.user._id);
@@ -35,6 +35,8 @@ router.get(
         (filter !== "unread" || c.unread > 0) &&
         (filter !== "mine" || String(c.assignedTo || "") === me) &&
         (filter !== "unassigned" || !c.assignedTo) &&
+        (filter !== "important" || c.important) &&
+        (!label || (c.tags || []).includes(label)) &&
         (!before || new Date(c.lastMessageAt || 0) < new Date(before)) &&
         (!words.length || words.every((w) => [c.contact?.name, c.contact?.phone, c.contact?.email, c.contact?.handle, c.lastMessagePreview, c.subject, ...(c.tags || [])].filter(Boolean).join(" ").toLowerCase().includes(w)))
     );
@@ -46,11 +48,16 @@ router.get(
 router.get(
   "/summary",
   ah(async (req, res) => {
-    const all = await Conversation.find({ organization: req.org }, { channel: 1, unread: 1, status: 1, assignedTo: 1 }).lean();
+    const all = await Conversation.find({ organization: req.org }, { channel: 1, unread: 1, status: 1, assignedTo: 1, important: 1 }).lean();
+    const counts = { open: 0, pending: 0, resolved: 0, closed: 0, important: 0 };
+    for (const c of all) {
+      counts[c.status] = (counts[c.status] || 0) + 1;
+      if (c.important) counts.important++;
+    }
     const unread = {};
-    for (const c of all) if (c.unread > 0 && c.status !== "closed") unread[c.channel] = (unread[c.channel] || 0) + 1;
+    for (const c of all) if (c.unread > 0 && !["closed", "resolved"].includes(c.status)) unread[c.channel] = (unread[c.channel] || 0) + 1;
     const i = await integrationOf(req.org);
-    res.send({ unread, totalUnread: Object.values(unread).reduce((s, n) => s + n, 0), channels: channelsOf(i), mine: all.filter((c) => String(c.assignedTo || "") === String(req.user._id) && c.status !== "closed").length });
+    res.send({ unread, totalUnread: Object.values(unread).reduce((s, n) => s + n, 0), channels: channelsOf(i), mine: all.filter((c) => String(c.assignedTo || "") === String(req.user._id) && !["closed", "resolved"].includes(c.status)).length, counts });
   })
 );
 
@@ -154,7 +161,7 @@ router.post(
 router.put(
   "/conversations/:id",
   ah(async (req, res) => {
-    const d = validate(Joi.object({ status: Joi.string().valid("open", "pending", "closed"), assignedTo: Joi.string().allow("", null), tags: Joi.array().items(Joi.string().trim().max(40)).max(20), contactName: Joi.string().allow("").max(120) }), req.body);
+    const d = validate(Joi.object({ status: Joi.string().valid("open", "pending", "resolved", "closed"), important: Joi.boolean(), assignedTo: Joi.string().allow("", null), tags: Joi.array().items(Joi.string().trim().max(40)).max(20), contactName: Joi.string().allow("").max(120) }), req.body);
     const c = await convOf(req);
     if (d.status) c.status = d.status;
     if (d.assignedTo !== undefined) {
@@ -164,7 +171,8 @@ router.put(
         c.assignedTo = d.assignedTo;
       } else c.assignedTo = undefined;
     }
-    if (d.tags) c.tags = d.tags;
+    if (d.tags) c.tags = [...new Set(d.tags.filter(Boolean))];
+    if (d.important !== undefined) c.important = d.important;
     if (d.contactName !== undefined) c.contact = { ...(c.contact?.toObject?.() || c.contact || {}), name: d.contactName };
     await c.save();
     res.send(c);
@@ -244,6 +252,28 @@ router.get(
   ah(async (req, res) => {
     const QuickReply = require("../models/QuickReply");
     res.send((await QuickReply.find({ organization: req.org }).lean()).sort((a, b) => a.title.localeCompare(b.title)));
+  })
+);
+
+/* ---------- chat labels (Lead, Status enquiry, Return request…) ---------- */
+const COLORS = ["grey", "green", "blue", "amber", "red", "purple"];
+router.get(
+  "/labels",
+  ah(async (req, res) => res.send((await require("../utils/marketing/integration").configOf(req.org)).inboxLabels || []))
+);
+// Changing the list needs Marketing "full" (staff can still put any label on a chat).
+router.put(
+  "/labels",
+  ah(async (req, res) => {
+    if ((req.perms || require("../utils/roles").permsOf(req.user.role)).marketing !== "full") throw new HttpError(403, "Ask an admin to change the label list");
+    const d = validate(Joi.object({ labels: Joi.array().items(Joi.object({ name: Joi.string().trim().min(1).max(40).required(), color: Joi.string().valid(...COLORS).default("grey") })).max(40).required() }), req.body);
+    const seen = new Set();
+    const labels = d.labels.filter((l) => !seen.has(l.name.toLowerCase()) && seen.add(l.name.toLowerCase()));
+    const cfg = await require("../utils/marketing/integration").configOf(req.org);
+    cfg.inboxLabels = labels;
+    await cfg.save();
+    await audit.log(req, "inbox_labels_changed", { target: "inbox", meta: { count: labels.length } });
+    res.send(cfg.inboxLabels);
   })
 );
 
