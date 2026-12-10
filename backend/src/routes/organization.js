@@ -335,12 +335,13 @@ router.put(
     const model = d.remove ? "" : (d.model ?? old.groqModel ?? "");
     if (key && (d.groqKey || d.model !== undefined)) {
       try {
-        await require("../utils/marketing/ai").testGroq(key, model);
+        const picked = await require("../utils/marketing/ai").testGroq(key, model);
+        if (!model) d.pickedModel = picked;
       } catch (e) {
         throw new HttpError(400, e.message);
       }
     }
-    org.ai = { ...old, groqKey: key, groqModel: model, provider: d.remove ? "gemini" : d.provider || old.provider || "gemini" };
+    org.ai = { ...old, groqKey: key, groqModel: d.pickedModel || model, provider: d.remove ? "gemini" : d.provider || old.provider || "gemini" };
     await org.save();
     res.send(org);
   }),

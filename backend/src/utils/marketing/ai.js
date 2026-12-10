@@ -7,7 +7,10 @@
 const BASE = () => (process.env.GEMINI_BASE_URL || "https://generativelanguage.googleapis.com").replace(/\/$/, "");
 const GROQ_BASE = () => (process.env.GROQ_BASE_URL || "https://api.groq.com/openai/v1").replace(/\/$/, "");
 const MODELS = ["gemini-flash-latest", "gemini-2.5-flash"];
-const GROQ_MODEL = "llama-3.3-70b-versatile";
+const GROQ_MODEL = "openai/gpt-oss-120b";
+// Picked in this order when no model is set and the default isn't offered to the key.
+const GROQ_PREFER = ["openai/gpt-oss-120b", "llama-3.3-70b-versatile", "openai/gpt-oss-20b", "qwen/qwen3-32b"];
+const thinks = (m) => /gpt-oss|qwen3|deepseek-r1/i.test(m);
 
 const keyOf = (org) => org?.ai?.geminiKey || process.env.GEMINI_API_KEY || "";
 const groqKeyOf = (org) => org?.ai?.groqKey || "";
@@ -36,12 +39,15 @@ async function viaGroq(org, prompt, { temperature = 0.4, maxTokens = 600 } = {})
   const res = await fetch(`${GROQ_BASE()}/chat/completions`, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${groqKeyOf(org)}` },
-    body: JSON.stringify({ model: org.ai?.groqModel || GROQ_MODEL, messages: [{ role: "user", content: prompt }], temperature, max_tokens: maxTokens }),
+    // Reasoning models think before answering and the thinking counts towards max_tokens: keep it short and allow room.
+    body: JSON.stringify({ model: org.ai?.groqModel || GROQ_MODEL, messages: [{ role: "user", content: prompt }], temperature, ...(thinks(org.ai?.groqModel || GROQ_MODEL) ? { max_completion_tokens: maxTokens + 2000, reasoning_effort: /gpt-oss/i.test(org.ai?.groqModel || GROQ_MODEL) ? "low" : undefined, reasoning_format: /qwen3|deepseek/i.test(org.ai?.groqModel || GROQ_MODEL) ? "hidden" : undefined } : { max_tokens: maxTokens }) }),
     signal: AbortSignal.timeout(45000),
   });
   const j = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(`Groq: ${j.error?.message || `HTTP ${res.status}`}`);
-  return String(j.choices?.[0]?.message?.content || "").trim();
+  const out = String(j.choices?.[0]?.message?.content || "").replace(/<think>[\s\S]*?<\/think>/g, "").trim();
+  if (!out) throw new Error("Groq: empty answer");
+  return out;
 }
 
 // Providers in the order to try them.
@@ -72,7 +78,7 @@ async function testGroq(key, model) {
   const j = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(`Groq rejected the key: ${j.error?.message || `HTTP ${res.status}`}`);
   const ids = (j.data || []).map((m) => m.id);
-  const want = model || GROQ_MODEL;
+  const want = model || (ids.length ? GROQ_PREFER.find((x) => ids.includes(x)) : "") || GROQ_MODEL;
   if (ids.length && !ids.includes(want)) throw new Error(`This Groq key can't use "${want}". Available: ${ids.filter((x) => !/whisper|guard|tts/i.test(x)).slice(0, 8).join(", ")}`);
   return want;
 }

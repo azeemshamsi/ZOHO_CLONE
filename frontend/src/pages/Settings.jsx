@@ -702,7 +702,7 @@ function GroqSettings() {
     <form className="card form" onSubmit={save} style={{ marginTop: 18 }}>
       <h4 className="section-title" style={{ marginTop: 0 }}>
         Integrations · Groq (AI replies)
-        <span className="muted small">{ai.hasGroqKey ? `Connected · ${ai.groqModel || "llama-3.3-70b-versatile"}` : "Not connected"}</span>
+        <span className="muted small">{ai.hasGroqKey ? `Connected · ${ai.groqModel || "openai/gpt-oss-120b"}` : "Not connected"}</span>
       </h4>
       <p className="muted small">
         Optional second AI for Inbox replies, with a free allowance. Get a key at{" "}
@@ -713,8 +713,8 @@ function GroqSettings() {
           <Field label="Groq API key" hint={ai.hasGroqKey ? "Saved. Leave blank to keep it." : ""}>
             <input type="password" value={key} onChange={(e) => setKey(e.target.value)} autoComplete="new-password" placeholder={ai.hasGroqKey ? "••••••••••••" : "gsk_…"} />
           </Field>
-          <Field label="Model" hint="Leave blank for llama-3.3-70b-versatile">
-            <input value={model} onChange={(e) => setModel(e.target.value)} placeholder="llama-3.3-70b-versatile" />
+          <Field label="Model" hint="Leave blank to pick the best available (openai/gpt-oss-120b)">
+            <input value={model} onChange={(e) => setModel(e.target.value)} placeholder="openai/gpt-oss-120b" />
           </Field>
         </div>
         <Field label="Which AI answers customers first">
