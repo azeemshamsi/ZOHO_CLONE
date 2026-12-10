@@ -295,6 +295,8 @@ function Thread({ id, onChanged, users, onBack }) {
   const [side, setSide] = useState(false);
   const endRef = useRef(null);
   const fileRef = useRef(null);
+  const filePreview = useMemo(() => (file && file.type?.startsWith("image/") ? URL.createObjectURL(file) : ""), [file]);
+  useEffect(() => () => filePreview && URL.revokeObjectURL(filePreview), [filePreview]);
   const lastCount = useRef(0);
   const writable = can(user, "inbox", "full");
 
@@ -339,6 +341,17 @@ function Thread({ id, onChanged, users, onBack }) {
     } catch (e) {
       toast(errMsg(e), "error");
     }
+  };
+  // Paste an image (copied from a website, a screenshot…) straight into the reply box to attach it.
+  const onPaste = (e) => {
+    if (note || (needsTemplate && !note)) return;
+    const item = [...(e.clipboardData?.items || [])].find((it) => it.kind === "file" && it.type.startsWith("image/"));
+    const f = item?.getAsFile();
+    if (!f) return;
+    e.preventDefault();
+    const ext = (f.type.split("/")[1] || "png").replace("jpeg", "jpg").replace(/[^a-z0-9]/gi, "");
+    setFile(new File([f], f.name && f.name !== "image.png" ? f.name : `pasted-image-${Date.now()}.${ext}`, { type: f.type }));
+    toast("Image attached — add a caption if you like, then Send");
   };
   const send = async (extra = {}) => {
     if (busy) return;
@@ -451,7 +464,7 @@ function Thread({ id, onChanged, users, onBack }) {
             )}
             {file && (
               <div className="chip">
-                <Icon name="clip" size={12} /> {file.name} <button className="link-btn" onClick={() => setFile(null)}>×</button>
+                {filePreview ? <img src={filePreview} alt="" style={{ width: 40, height: 40, objectFit: "cover", borderRadius: 4 }} /> : <Icon name="clip" size={12} />} {file.name} <button className="link-btn" onClick={() => setFile(null)} aria-label="Remove attachment">×</button>
               </div>
             )}
             {qrMatches.length > 0 && (
@@ -470,6 +483,7 @@ function Thread({ id, onChanged, users, onBack }) {
               disabled={needsTemplate && !note}
               onChange={(e) => setText(e.target.value)}
               onKeyDown={onKey}
+              onPaste={onPaste}
               placeholder={note ? "Internal note — only your team sees it" : conv.channel === "email" ? "Write a reply (the original is quoted below it)" : "Type a reply… (Ctrl+Enter sends, / for quick replies)"}
             />
             <div className="reply-tools">
