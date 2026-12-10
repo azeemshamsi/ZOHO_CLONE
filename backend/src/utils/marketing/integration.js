@@ -35,7 +35,7 @@ function channelsOf(i) {
     instagram: tok && !!m.igId && !!m.pageId && !!m.instagram,
     fb_comment: tok && !!m.pageId && !!m.fbComments,
     ig_comment: tok && !!m.igId && !!m.igComments,
-    email: !!g.refreshToken && g.enabled !== false,
+    email: (!!g.refreshToken && g.enabled !== false) || (!!i?.mail?.pass && i.mail.enabled !== false),
   };
 }
 const canWhatsApp = (i) => channelsOf(i).whatsapp;

@@ -38,6 +38,9 @@ function start() {
   const gmail = () => require("./gmail").pollAll().catch((e) => console.error("Gmail poll failed:", e.message));
   setTimeout(gmail, 30000).unref();
   setInterval(gmail, 2 * 60 * 1000).unref();
+  const mailbox = () => require("./mailbox").pollAll().catch((e) => console.error("Mailbox poll failed:", e.message));
+  setTimeout(mailbox, 45000).unref();
+  setInterval(mailbox, 2 * 60 * 1000).unref();
   setInterval(() => require("./campaigns").tick().catch((e) => console.error("Campaigns failed:", e.message)), 30 * 1000).unref();
   setInterval(() => require("./journeys").tick().catch((e) => console.error("Journeys failed:", e.message)), 60 * 1000).unref();
   setInterval(() => require("./abandoned").tick().catch((e) => console.error("Abandoned carts failed:", e.message)), 60 * 1000).unref();
