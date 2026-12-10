@@ -178,7 +178,7 @@ async function ingest(org, ev, { integration } = {}) {
     externalId: ev.externalId,
     replyTo: ev.replyTo || ev.comment?.parentId || "",
     status: "received",
-    meta: { ...(ev.button ? { button: ev.button } : {}), ...(ev.comment ? { comment: ev.comment } : {}), ...(ev.email ? { email: ev.email } : {}) },
+    meta: { ...(ev.button ? { button: ev.button } : {}), ...(ev.comment ? { comment: ev.comment } : {}), ...(ev.email ? { email: ev.email } : {}), ...(ev.context ? { context: ev.context } : {}) },
     at: ev.at || new Date(),
   });
   const set = { lastMessageAt: msg.at, lastMessagePreview: preview(msg), lastInboundAt: msg.at };
