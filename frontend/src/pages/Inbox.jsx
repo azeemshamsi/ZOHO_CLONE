@@ -189,9 +189,52 @@ function TemplatePicker({ open, onClose, onSend }) {
   );
 }
 
-function OrdersPanel({ conv, onAssign, onStatus, onTags, users }) {
+const STATUSES = [["open", "Open"], ["pending", "Pending (waiting on customer)"], ["resolved", "Resolved"], ["closed", "Closed"]];
+const labelClass = (labels, t) => {
+  const l = (labels || []).find((x) => x.name === t);
+  return l ? `lbl-${l.color || "grey"}` : /cancel/i.test(t) ? "chip-red" : t === "needs-human" ? "chip-amber" : "";
+};
+
+function LabelsModal({ labels, onClose, onSaved }) {
+  const [rows, setRows] = useState(labels.map((l) => ({ ...l })));
+  const [busy, setBusy] = useState(false);
+  const save = async () => {
+    setBusy(true);
+    try {
+      const r = await api.put("/inbox/labels", { labels: rows.filter((x) => x.name.trim()).map((x) => ({ name: x.name.trim(), color: x.color })) });
+      toast("Labels saved");
+      onSaved(r.data);
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+    setBusy(false);
+  };
+  return (
+    <Modal open title="Chat labels" onClose={onClose} footer={<><button className="btn" onClick={onClose}>Cancel</button><button className="btn btn-primary" disabled={busy} onClick={save}>{busy ? "Saving…" : "Save labels"}</button></>}>
+      <p className="muted small">Staff pick these on any chat, and you can filter the Inbox by them. Removing a label here doesn't remove it from chats that already have it.</p>
+      {rows.map((r, i) => (
+        <div key={i} style={{ display: "flex", gap: 8, marginBottom: 6, alignItems: "center" }}>
+          <input value={r.name} maxLength={40} onChange={(e) => setRows(rows.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} aria-label="Label name" />
+          <select value={r.color} onChange={(e) => setRows(rows.map((x, j) => (j === i ? { ...x, color: e.target.value } : x)))} aria-label="Color" style={{ maxWidth: 110 }}>
+            {["grey", "green", "blue", "amber", "red", "purple"].map((c) => <option key={c} value={c}>{c}</option>)}
+          </select>
+          <span className={`chip lbl-${r.color}`}>{r.name || "…"}</span>
+          <button className="link-btn" onClick={() => setRows(rows.filter((_, j) => j !== i))} aria-label={`Remove ${r.name}`}>×</button>
+        </div>
+      ))}
+      <button className="btn btn-sm" onClick={() => setRows([...rows, { name: "", color: "grey" }])} disabled={rows.length >= 40}>Add a label</button>
+    </Modal>
+  );
+}
+
+function OrdersPanel({ conv, onAssign, onStatus, onTags, onImportant, users, labels, onLabels, writable }) {
   const [d, setD] = useState(null);
   const [tag, setTag] = useState("");
+  const [manage, setManage] = useState(false);
+  const { user } = useAuth();
+  const tags = conv.tags || [];
+  const labelNames = (labels || []).map((l) => l.name);
+  const toggle = (t) => onTags(tags.includes(t) ? tags.filter((x) => x !== t) : [...tags, t]);
   useEffect(() => {
     setD(null);
     api.get(`/inbox/conversations/${conv._id}/orders`).then((r) => setD(r.data)).catch(() => setD({ orders: [], totals: {} }));
@@ -216,16 +259,29 @@ function OrdersPanel({ conv, onAssign, onStatus, onTags, users }) {
         </select>
       </Field>
       <Field label="Status">
-        <select value={conv.status} onChange={(e) => onStatus(e.target.value)}>
-          <option value="open">Open</option>
-          <option value="pending">Pending</option>
-          <option value="closed">Closed</option>
+        <select value={conv.status} disabled={!writable} onChange={(e) => onStatus(e.target.value)}>
+          {STATUSES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
         </select>
       </Field>
-      <div className="label-sm">Tags</div>
+      <label className="switch-row" style={{ margin: "4px 0 10px" }}>
+        <input type="checkbox" checked={!!conv.important} disabled={!writable} onChange={(e) => onImportant(e.target.checked)} /> ★ Mark as important
+      </label>
+      <div className="label-sm" style={{ display: "flex", justifyContent: "space-between" }}>
+        Labels
+        {can(user, "marketing", "full") && <button className="link-btn small" onClick={() => setManage(true)}>Edit list</button>}
+      </div>
+      <div className="label-picks">
+        {(labels || []).map((l) => (
+          <button key={l.name} type="button" disabled={!writable} className={`label-pick ${tags.includes(l.name) ? `on lbl-${l.color}` : ""}`} aria-pressed={tags.includes(l.name)} onClick={() => toggle(l.name)}>
+            {tags.includes(l.name) ? "✓ " : "+ "}{l.name}
+          </button>
+        ))}
+      </div>
+      {manage && <LabelsModal labels={labels || []} onClose={() => setManage(false)} onSaved={(x) => { setManage(false); onLabels(x); }} />}
+      <div className="label-sm">Other tags</div>
       <div>
-        {(conv.tags || []).map((t) => (
-          <span key={t} className="chip">
+        {tags.filter((t) => !labelNames.includes(t)).map((t) => (
+          <span key={t} className={`chip ${labelClass(labels, t)}`}>
             {t}{" "}
             <button className="link-btn" onClick={() => onTags((conv.tags || []).filter((x) => x !== t))} aria-label={`Remove ${t}`}>×</button>
           </span>
@@ -235,11 +291,11 @@ function OrdersPanel({ conv, onAssign, onStatus, onTags, users }) {
           style={{ marginTop: 6 }}
           onSubmit={(e) => {
             e.preventDefault();
-            if (tag.trim()) onTags([...(conv.tags || []), tag.trim()]);
+            if (tag.trim() && !tags.includes(tag.trim())) onTags([...tags, tag.trim()]);
             setTag("");
           }}
         >
-          <input value={tag} onChange={(e) => setTag(e.target.value)} placeholder="Add a tag" />
+          <input value={tag} disabled={!writable} onChange={(e) => setTag(e.target.value)} placeholder="Add your own tag" />
         </form>
       </div>
       {conv.post?.id && (
@@ -284,7 +340,7 @@ function OrdersPanel({ conv, onAssign, onStatus, onTags, users }) {
   );
 }
 
-function Thread({ id, onChanged, users, onBack }) {
+function Thread({ id, onChanged, users, onBack, labels, onLabels }) {
   const { user } = useAuth();
   const [data, setData] = useState(null);
   const [text, setText] = useState("");
@@ -447,8 +503,13 @@ function Thread({ id, onChanged, users, onBack }) {
             </div>
           </div>
           {writable && (
-            <button className="btn btn-sm" onClick={() => update({ status: conv.status === "closed" ? "open" : "closed" })}>
-              {conv.status === "closed" ? "Reopen" : "Close"}
+            <button className={`star-btn ${conv.important ? "on" : ""}`} onClick={() => update({ important: !conv.important })} aria-pressed={!!conv.important} title={conv.important ? "Important — click to unmark" : "Mark as important"}>
+              {conv.important ? "★" : "☆"}
+            </button>
+          )}
+          {writable && (
+            <button className="btn btn-sm" onClick={() => update({ status: ["resolved", "closed"].includes(conv.status) ? "open" : "resolved" })}>
+              {["resolved", "closed"].includes(conv.status) ? "Reopen" : "Resolve"}
             </button>
           )}
           <button className="btn btn-sm inbox-info-btn" onClick={() => setSide(!side)}>{side ? "Chat" : "Orders"}</button>
@@ -583,7 +644,7 @@ function Thread({ id, onChanged, users, onBack }) {
         />
       </div>
       <aside className="inbox-side">
-        <OrdersPanel conv={conv} users={users} onAssign={(v) => update({ assignedTo: v })} onStatus={(v) => update({ status: v })} onTags={(tags) => update({ tags })} />
+        <OrdersPanel conv={conv} users={users} labels={labels} onLabels={onLabels} writable={writable} onAssign={(v) => update({ assignedTo: v })} onStatus={(v) => update({ status: v })} onImportant={(v) => update({ important: v })} onTags={(tags) => update({ tags })} />
       </aside>
     </div>
   );
@@ -624,6 +685,8 @@ export default function Inbox() {
   const [channel, setChannel] = useState("");
   const [filter, setFilter] = useState("");
   const [status, setStatus] = useState("open");
+  const [label, setLabel] = useState("");
+  const [labels, setLabels] = useState([]);
   const [q, setQ] = useState("");
   const dq = useDebounced(q, 300);
   const [list, setList] = useState(null);
@@ -632,7 +695,7 @@ export default function Inbox() {
   const [startOpen, setStartOpen] = useState(false);
 
   const load = () =>
-    Promise.all([api.get("/inbox/conversations", { params: { channel, filter, status, q: dq } }), api.get("/inbox/summary")]).then(([a, b]) => {
+    Promise.all([api.get("/inbox/conversations", { params: { channel, filter, status, q: dq, label } }), api.get("/inbox/summary")]).then(([a, b]) => {
       setList(a.data);
       setSummary(b.data);
     });
@@ -642,9 +705,10 @@ export default function Inbox() {
       load().catch(() => {});
     }, 10000);
     return () => clearInterval(t);
-  }, [channel, filter, status, dq]);
+  }, [channel, filter, status, dq, label]);
   useEffect(() => {
     api.get("/inbox/users").then((r) => setUsers(r.data)).catch(() => {});
+    api.get("/inbox/labels").then((r) => setLabels(r.data)).catch(() => {});
   }, []);
   const open = (id) => setParams(id ? { c: id } : {});
   const connected = useMemo(() => Object.entries(summary?.channels || {}).filter(([, v]) => v).map(([k]) => k), [summary]);
@@ -680,14 +744,16 @@ export default function Inbox() {
           ))}
         </div>
         <div className="seg inbox-seg">
-          {[["", "All"], ["unread", "Unread"], ["mine", "Mine"], ["unassigned", "Unassigned"]].map(([k, l]) => (
+          {[["", "All"], ["unread", "Unread"], ["mine", "Mine"], ["unassigned", "Unassigned"], ["important", "★ Important"]].map(([k, l]) => (
             <button key={k} className={filter === k ? "on" : ""} onClick={() => setFilter(k)}>{l}</button>
           ))}
           <select className="inline-select" value={status} onChange={(e) => setStatus(e.target.value)}>
-            <option value="open">Open</option>
-            <option value="pending">Pending</option>
-            <option value="closed">Closed</option>
+            {STATUSES.map(([k, l]) => <option key={k} value={k}>{l.replace(/ \(.*\)/, "")}{summary?.counts?.[k] != null ? ` (${summary.counts[k]})` : ""}</option>)}
             <option value="">Any status</option>
+          </select>
+          <select className="inline-select" value={label} onChange={(e) => setLabel(e.target.value)} aria-label="Filter by label">
+            <option value="">Any label</option>
+            {labels.map((l) => <option key={l.name} value={l.name}>{l.name}</option>)}
           </select>
         </div>
         <div className="conv-list">
@@ -701,13 +767,13 @@ export default function Inbox() {
                 <ChannelBadge channel={c.channel} />
                 <div className="conv-main">
                   <div className="conv-top">
-                    <span className="conv-name ellipsis">{nameOf(c)}</span>
+                    <span className="conv-name ellipsis">{c.important && <span className="conv-star" aria-label="Important">★</span>}{nameOf(c)}</span>
                     <span className="muted small nowrap">{timeAgo(c.lastMessageAt)}</span>
                   </div>
                   <div className="conv-prev ellipsis">{c.subject ? <strong>{c.subject} · </strong> : null}{c.lastMessagePreview}</div>
                   {(c.tags?.length > 0 || c.assignedTo) && (
                     <div className="conv-tags">
-                      {c.tags?.slice(0, 2).map((t) => <span key={t} className={`chip ${/cancel/i.test(t) ? "chip-red" : ""}`}>{t}</span>)}
+                      {c.tags?.slice(0, 3).map((t) => <span key={t} className={`chip ${labelClass(labels, t)}`}>{t}</span>)}
                       {c.assignedTo && <span className="chip">{users.find((u) => u._id === c.assignedTo)?.name || "Assigned"}</span>}
                     </div>
                   )}
@@ -719,7 +785,7 @@ export default function Inbox() {
         </div>
       </section>
       {sel ? (
-        <Thread key={sel} id={sel} users={users} onChanged={() => load().catch(() => {})} onBack={() => open("")} />
+        <Thread key={sel} id={sel} users={users} labels={labels} onLabels={setLabels} onChanged={() => load().catch(() => {})} onBack={() => open("")} />
       ) : (
         <div className="inbox-empty muted">
           <Icon name="chat" size={28} />
