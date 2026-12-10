@@ -69,3 +69,24 @@ test("webhook: signed PAID event → one note in the chat and a thank-you; repea
   assert.equal(notes.length, 1, "no second note");
   assert.equal(await PL.handleWebhook("k1", raw, { "x-webhook-signature": "bad", "x-webhook-timestamp": ts }), 401);
 });
+
+test("short link on the store's own domain (Shopify redirect); missing permission falls back with a reason", async () => {
+  const ShopifyStore = require("../src/models/ShopifyStore");
+  const MATCH = require("../src/utils/marketing/match");
+  const CLIENT = require("../src/utils/shopify/client");
+  ShopifyStore.findOne = async () => ({ shop: "woodentwist.myshopify.com" });
+  MATCH.storeOrgFor = async () => "o1";
+  const calls = [];
+  CLIENT.gql = async (store, q, v) => {
+    calls.push(v);
+    if (/primaryDomain/.test(q)) return { shop: { primaryDomain: { url: "https://woodentwist.com" } } };
+    return { urlRedirectCreate: { urlRedirect: { id: "gid://shopify/UrlRedirect/1", path: v.r.path }, userErrors: [] } };
+  };
+  const s = await PL.shortLink("o1", "https://payments.cashfree.com/links/abc");
+  assert.match(s.url, /^https:\/\/woodentwist\.com\/pay\/[0-9a-f]{7}$/);
+  assert.equal(calls[1].r.target, "https://payments.cashfree.com/links/abc");
+  CLIENT.gql = async () => {
+    throw new Error("Access denied for urlRedirectCreate field. Required access: write_online_store_navigation");
+  };
+  assert.match((await PL.shortLink("o1", "https://x")).error, /write_online_store_navigation/);
+});

@@ -70,12 +70,14 @@ async function create(org, conv, { amount, purpose, phone, name, days = 3, user 
     link_expiry_time: expiresAt.toISOString().replace(/\.\d{3}Z$/, "+00:00"),
     link_meta: { notify_url: `${base}/api/webhooks/cashfree-links/${key}` },
   });
-  return PaymentLink.create({
+  const short = r.link_url ? await shortLink(org, r.link_url) : {};
+  const doc = await PaymentLink.create({
     organization: org,
     conversation: conv._id,
     linkId,
     cfLinkId: String(r.cf_link_id || ""),
     url: r.link_url || "",
+    shortUrl: short.url || "",
     amount: Number(amount),
     purpose: String(purpose || ""),
     phone: ph,
@@ -85,6 +87,35 @@ async function create(org, conv, { amount, purpose, phone, name, days = 3, user 
     createdBy: user?._id,
     createdByName: user?.name || "",
   });
+  if (short.error) doc.shortError = short.error; // not saved; shown once to staff
+  return doc;
+}
+
+// A short link on the store's own domain (Shopify URL redirect /pay/<code> → the Cashfree page), so customers
+// see woodentwist.com rather than cashfree.com. Needs write_online_store_navigation on the Shopify app; without
+// it the Cashfree address is used and the reason returned.
+async function shortLink(org, target) {
+  try {
+    const ShopifyStore = require("../../models/ShopifyStore");
+    const { storeOrgFor } = require("./match");
+    const store = await ShopifyStore.findOne({ organization: await storeOrgFor(org), connected: true });
+    if (!store) return { error: "No Shopify store connected" };
+    const { gql } = require("../shopify/client");
+    const shop = await gql(store, "{ shop { primaryDomain { url } } }");
+    const domain = String(shop?.shop?.primaryDomain?.url || "").replace(/\/$/, "");
+    if (!domain) return { error: "Store domain not found" };
+    for (let n = 0; n < 3; n++) {
+      const path = `/pay/${crypto.randomBytes(4).toString("hex").slice(0, 7)}`;
+      const r = await gql(store, "mutation($r: UrlRedirectInput!) { urlRedirectCreate(urlRedirect: $r) { urlRedirect { id path } userErrors { field message } } }", { r: { path, target } });
+      const out = r?.urlRedirectCreate;
+      if (out?.urlRedirect?.path) return { url: `${domain}${out.urlRedirect.path}` };
+      const msg = (out?.userErrors || []).map((e) => e.message).join("; ");
+      if (!/taken|exists|already/i.test(msg)) return { error: msg || "Shopify didn't create the redirect" };
+    }
+    return { error: "Couldn't find a free /pay/ address" };
+  } catch (e) {
+    return { error: /access|scope|denied|permission|refused/i.test(e.message) ? "Add the write_online_store_navigation permission to OrdexaGo's Shopify app to send woodentwist.com links" : e.message };
+  }
 }
 
 // Note in the chat (and a thank-you to the customer when allowed) — once per link.
@@ -148,4 +179,4 @@ async function handleWebhook(key, raw, headers) {
   return 200;
 }
 
-module.exports = { test, create, refresh, cancel, handleWebhook, apply, notifyPaid, API_VERSION };
+module.exports = { shortLink, test, create, refresh, cancel, handleWebhook, apply, notifyPaid, API_VERSION };
