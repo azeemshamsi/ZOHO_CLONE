@@ -85,6 +85,39 @@ function AuthMedia({ m }) {
   );
 }
 
+// What a DM refers to: a story reply / mention, the ad or post the customer came from, or a shared post.
+const CONTEXT_LABEL = { story_reply: "Replied to your story", story_mention: "Mentioned you in their story", ad: "Came from your ad", referral: "Came from a link", shared: "Shared a post" };
+function ContextCard({ c }) {
+  const [broken, setBroken] = useState(false);
+  return (
+    <div className="ctx-card">
+      {c.url && !broken && <img src={c.url} alt="" referrerPolicy="no-referrer" onError={() => setBroken(true)} />}
+      <div className="small">
+        <strong>{CONTEXT_LABEL[c.kind] || "Context"}</strong>
+        {c.title && <div className="clamp">{c.title}</div>}
+        {c.url && broken && <div className="muted">The picture has expired (Instagram keeps stories for 24 hours).</div>}
+        {c.link && <a href={c.link} target="_blank" rel="noreferrer">Open ↗</a>}
+      </div>
+    </div>
+  );
+}
+
+// The post a comment thread is on, shown at the top of the chat.
+function PostCard({ post }) {
+  const [broken, setBroken] = useState(false);
+  if (!post?.id || (!post.thumbnail && !post.caption && !post.permalink)) return null;
+  return (
+    <div className="ctx-card post-top">
+      {post.thumbnail && !broken && <img src={post.thumbnail} alt="" referrerPolicy="no-referrer" onError={() => setBroken(true)} />}
+      <div className="small">
+        <strong>Comments on this post</strong>
+        {post.caption && <div className="clamp">{post.caption}</div>}
+        {post.permalink && <a href={post.permalink} target="_blank" rel="noreferrer">Open the post ↗</a>}
+      </div>
+    </div>
+  );
+}
+
 function Bubble({ m, conv, onReplyComment, onPrivate, onHide, onSaveAnswer }) {
   const comment = conv.channel.endsWith("_comment");
   const cls = m.kind === "note" ? "msg note" : `msg ${m.direction === "in" ? "in" : "out"}`;
@@ -94,7 +127,8 @@ function Bubble({ m, conv, onReplyComment, onPrivate, onHide, onSaveAnswer }) {
       {m.direction === "out" && m.kind !== "note" && (m.byName || m.auto) && <div className="msg-by">{m.byName || m.auto}{m.meta?.private ? " · private reply" : ""}</div>}
       {m.kind === "template" && <div className="msg-by">Template {m.meta?.template?.name}</div>}
       {m.kind === "email" && m.meta?.email?.subject && <div className="msg-by">{m.direction === "in" ? `From ${m.meta.email.from}` : `To ${m.meta.email.to || ""}`}</div>}
-      {(m.media || []).map((x, i) => (
+      {m.meta?.context && <ContextCard c={m.meta.context} />}
+      {(m.media || []).filter((x) => !(m.meta?.context?.kind === "story_mention" && x.url === m.meta.context.url)).map((x, i) => (
         <AuthMedia key={i} m={x} />
       ))}
       {m.text && <div className="msg-text">{m.text}</div>}
@@ -515,6 +549,7 @@ function Thread({ id, onChanged, users, onBack, labels, onLabels }) {
           <button className="btn btn-sm inbox-info-btn" onClick={() => setSide(!side)}>{side ? "Chat" : "Orders"}</button>
         </div>
         <div className="thread-body">
+          {conv.channel.endsWith("_comment") && <PostCard post={conv.post} />}
           {data.messages.map((m) => (
             <Bubble key={m._id} m={m} conv={conv} onReplyComment={(x) => setTarget({ m: x, private: false })} onPrivate={(x) => setTarget({ m: x, private: true })} onHide={hide} onSaveAnswer={writable ? saveAnswerFrom : undefined} />
           ))}
