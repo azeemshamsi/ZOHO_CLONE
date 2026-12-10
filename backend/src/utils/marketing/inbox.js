@@ -250,6 +250,8 @@ async function sendReply(org, conv, o) {
       const wa = require("./whatsapp");
       if (o.template) id = await wa.sendTemplate(i, to, o.template);
       else if (o.file) {
+        if (kind === "image" && !/^image\/(jpeg|png)$/.test(String(o.file.mime).split(";")[0])) throw new Error(`WhatsApp sends only JPG or PNG images; this one is ${o.file.mime}. Save it as JPG or PNG and attach it again.`);
+        if (kind === "image" && o.file.buf.length > 5 * 1024 * 1024) throw new Error("WhatsApp images can be up to 5 MB. Attach a smaller image.");
         const mid = await wa.uploadMedia(i, o.file.buf, o.file.mime, o.file.name);
         id = await wa.sendMedia(i, to, kind === "sticker" ? "image" : kind, { id: mid }, { caption: o.text, filename: o.file.name });
       } else id = await wa.sendText(i, to, o.text, { replyTo: o.replyTo });
