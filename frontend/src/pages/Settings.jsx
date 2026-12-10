@@ -230,6 +230,7 @@ export default function Settings() {
       <StockRoomToggle />
       <EmailSettings />
       <AiSettings />
+      <GroqSettings />
       <ReminderSettings />
       <DeleteCompany />
     </>
@@ -670,6 +671,62 @@ function AiSettings() {
             </button>
           </>
         )}
+      </div>
+    </form>
+  );
+}
+
+// Groq: a second, free AI for Inbox replies (Llama / GPT-OSS models). Doesn't read bills.
+function GroqSettings() {
+  const { organization, setOrganization } = useAuth();
+  const ai = organization?.ai || {};
+  const [key, setKey] = useState("");
+  const [model, setModel] = useState(ai.groqModel || "");
+  const [provider, setProvider] = useState(ai.provider || "gemini");
+  const [busy, setBusy] = useState(false);
+  const save = async (e, remove = false) => {
+    e?.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    try {
+      const { data } = await api.put("/organization/ai/groq", { groqKey: key, model, provider, remove });
+      setOrganization(data);
+      setKey("");
+      toast(remove ? "Groq key removed" : "Saved");
+    } catch (err) {
+      toast(errMsg(err), "error");
+    }
+    setBusy(false);
+  };
+  return (
+    <form className="card form" onSubmit={save} style={{ marginTop: 18 }}>
+      <h4 className="section-title" style={{ marginTop: 0 }}>
+        Integrations · Groq (AI replies)
+        <span className="muted small">{ai.hasGroqKey ? `Connected · ${ai.groqModel || "llama-3.3-70b-versatile"}` : "Not connected"}</span>
+      </h4>
+      <p className="muted small">
+        Optional second AI for Inbox replies, with a free allowance. Get a key at{" "}
+        <a href="https://console.groq.com/keys" target="_blank" rel="noreferrer">console.groq.com/keys</a>. If the first AI fails or hits its limit, the other is used. Reading bills always uses Gemini.
+      </p>
+      <div className="form-grid">
+        <div className="row-2">
+          <Field label="Groq API key" hint={ai.hasGroqKey ? "Saved. Leave blank to keep it." : ""}>
+            <input type="password" value={key} onChange={(e) => setKey(e.target.value)} autoComplete="new-password" placeholder={ai.hasGroqKey ? "••••••••••••" : "gsk_…"} />
+          </Field>
+          <Field label="Model" hint="Leave blank for llama-3.3-70b-versatile">
+            <input value={model} onChange={(e) => setModel(e.target.value)} placeholder="llama-3.3-70b-versatile" />
+          </Field>
+        </div>
+        <Field label="Which AI answers customers first">
+          <select value={provider} onChange={(e) => setProvider(e.target.value)}>
+            <option value="gemini">Google Gemini, then Groq</option>
+            <option value="groq">Groq, then Google Gemini</option>
+          </select>
+        </Field>
+      </div>
+      <div className="form-footer">
+        <button className="btn btn-primary" disabled={busy || (!key && !ai.hasGroqKey && provider === (ai.provider || "gemini"))}>{busy ? "Checking…" : "Save"}</button>
+        {ai.hasGroqKey && <button type="button" className="btn" onClick={(e) => save(e, true)}>Remove</button>}
       </div>
     </form>
   );

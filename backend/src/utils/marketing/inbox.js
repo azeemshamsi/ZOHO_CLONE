@@ -293,7 +293,9 @@ async function sendReply(org, conv, o) {
     set.unread = 0;
   }
   if (o.auto) set.lastAutoReplyAt = msg.at;
-  await Conversation.updateOne({ _id: conv._id }, { $set: set });
+  await Conversation.updateOne({ _id: conv._id }, user && !o.auto && msg.status !== "failed" ? { $set: set, $pull: { tags: "needs-human" } } : { $set: set });
+  // Staff replies teach the AI how the team answers.
+  if (user && !o.auto && !o.note && msg.status !== "failed" && msg.kind === "text") setImmediate(() => require("./aiLearn").recordExample(org, conv, msg).catch(() => {}));
   if (msg.status === "failed" && o.throwOnFail) throw new Error(msg.error);
   return msg;
 }

@@ -293,7 +293,7 @@ router.put(
         warning = `${e.message}. The key was saved; use Test to check it again.`;
       }
     }
-    org.ai = { geminiKey: key, model, resolvedModel: key ? resolvedModel : "" };
+    org.ai = { ...(org.ai?.toObject?.() || org.ai || {}), geminiKey: key, model, resolvedModel: key ? resolvedModel : "" };
     await org.save();
     if (warning) return res.send({ ...org.toJSON(), warning });
     res.send(org);
@@ -313,6 +313,36 @@ router.post(
       await org.save();
     }
     res.send({ message: `Gemini is connected (model ${model})` });
+  }),
+);
+
+// Groq (free hosted Llama / GPT-OSS models) for Inbox AI replies, and which AI goes first. Blank key = keep it.
+router.put(
+  "/ai/groq",
+  ah(async (req, res) => {
+    const d = validate(
+      Joi.object({
+        groqKey: Joi.string().allow("").trim(),
+        model: Joi.string().allow("").trim().max(80),
+        provider: Joi.string().valid("gemini", "groq"),
+        remove: Joi.boolean().default(false),
+      }),
+      req.body,
+    );
+    const org = await Organization.findById(req.org);
+    const old = org.ai?.toObject?.() || org.ai || {};
+    const key = d.remove ? "" : (d.groqKey || "").replace(/\s+/g, "") || old.groqKey || "";
+    const model = d.remove ? "" : (d.model ?? old.groqModel ?? "");
+    if (key && (d.groqKey || d.model !== undefined)) {
+      try {
+        await require("../utils/marketing/ai").testGroq(key, model);
+      } catch (e) {
+        throw new HttpError(400, e.message);
+      }
+    }
+    org.ai = { ...old, groqKey: key, groqModel: model, provider: d.remove ? "gemini" : d.provider || old.provider || "gemini" };
+    await org.save();
+    res.send(org);
   }),
 );
 
