@@ -25,6 +25,7 @@ const moduleOf = (req) => {
   if (req.method === "GET" && /^\/order-log\//.test(req.path)) return ["marketing", "store_orders", "store_shipping", "inbox"];
   if (/^\/order-log\/[^/]+\/resend$/.test(req.path)) return ["marketing", "store_orders"];
   if (req.method === "GET" && /^\/(quick-replies|templates)$/.test(req.path)) return ["marketing", "inbox"];
+  if (req.method === "POST" && req.path === "/ai/knowledge") return ["marketing", "inbox"]; // "Save as answer" in the Inbox
   return "marketing";
 };
 
@@ -600,6 +601,140 @@ router.post(
     } catch (e) {
       throw new HttpError(502, `Shopify: ${e.message}. The app needs the read_customers scope.`);
     }
+  })
+);
+
+/* ---------- AI training: knowledge base, suggestions, learning ---------- */
+const AiKnowledge = require("../models/AiKnowledge");
+const AiExample = require("../models/AiExample");
+const LEARN = () => require("../utils/marketing/aiLearn");
+const kbJoi = Joi.object({ question: Joi.string().trim().min(2).max(500).required(), answer: Joi.string().trim().min(1).max(2000).required(), keywords: Joi.array().items(Joi.string().trim().max(40)).max(20).default([]), conversation: Joi.string().allow("") });
+const kbOf = async (req) => {
+  const k = await AiKnowledge.findOne({ _id: idOk(req.params.id), organization: req.org });
+  if (!k) throw new HttpError(404, "Answer not found");
+  return k;
+};
+
+router.get(
+  "/ai/summary",
+  ah(async (req, res) => {
+    const cfg = await configOf(req.org);
+    const org = await require("../models/Organization").findById(req.org);
+    const ai = require("../utils/marketing/ai");
+    const count = async (status) => (await AiKnowledge.find({ organization: req.org, status }, { _id: 1 }).lean()).length;
+    res.send({
+      settings: { handover: cfg.ai?.handover !== false, handoverWords: cfg.ai?.handoverWords?.length ? cfg.ai.handoverWords : LEARN().HANDOVER_WORDS, handoverTo: cfg.ai?.handoverTo || "", learn: cfg.ai?.learn || "suggest", useProducts: cfg.ai?.useProducts !== false, lastMinedAt: cfg.ai?.lastMinedAt || null, backfillAt: cfg.ai?.backfillAt || null },
+      counts: { active: await count("active"), suggested: await count("suggested"), archived: await count("archived"), examples: (await AiExample.find({ organization: req.org }, { _id: 1 }).lean()).length },
+      providers: ai.providersOf(org).map(([p]) => p),
+    });
+  })
+);
+
+router.put(
+  "/ai/settings",
+  ah(async (req, res) => {
+    const d = validate(Joi.object({ handover: Joi.boolean(), handoverWords: Joi.array().items(Joi.string().trim().max(40)).max(60), handoverTo: Joi.string().allow(""), learn: Joi.string().valid("off", "suggest", "auto"), useProducts: Joi.boolean() }), req.body);
+    if (d.handoverTo && !mongoose.isValidObjectId(d.handoverTo)) throw new HttpError(400, "Pick a user");
+    const cfg = await configOf(req.org);
+    const ai = { ...(cfg.ai?.toObject?.() || cfg.ai || {}), ...d };
+    if (d.handoverTo === "") delete ai.handoverTo;
+    cfg.ai = ai;
+    await cfg.save();
+    await audit.log(req, "ai_settings_changed", { target: "marketing/ai", meta: { fields: Object.keys(d) } });
+    res.send({ ok: true });
+  })
+);
+
+router.get(
+  "/ai/knowledge",
+  ah(async (req, res) => {
+    const status = ["active", "suggested", "archived"].includes(req.query.status) ? req.query.status : "active";
+    res.send(await AiKnowledge.find({ organization: req.org, status }).sort({ updatedAt: -1 }).limit(1000).lean());
+  })
+);
+
+router.post(
+  "/ai/knowledge",
+  ah(async (req, res) => {
+    const d = validate(kbJoi, req.body);
+    const k = await AiKnowledge.create({ organization: req.org, question: d.question, answer: d.answer, keywords: d.keywords, source: d.conversation ? "saved" : "manual", status: "active", conversation: d.conversation && mongoose.isValidObjectId(d.conversation) ? d.conversation : undefined, createdBy: req.user._id, createdByName: req.user.name || "" });
+    LEARN().forget(req.org);
+    await audit.log(req, "ai_answer_added", { target: `ai_knowledge:${k._id}` });
+    res.status(201).send(k);
+  })
+);
+
+router.put(
+  "/ai/knowledge/:id",
+  ah(async (req, res) => {
+    const d = validate(kbJoi.keys({ conversation: Joi.any().strip() }), req.body);
+    const k = await kbOf(req);
+    Object.assign(k, { question: d.question, answer: d.answer, keywords: d.keywords });
+    await k.save();
+    LEARN().forget(req.org);
+    res.send(k);
+  })
+);
+
+// approve (suggested → active), archive (never deleted), restore (archived → active)
+router.post(
+  "/ai/knowledge/:id/:action(approve|archive|restore)",
+  ah(async (req, res) => {
+    const k = await kbOf(req);
+    k.status = req.params.action === "archive" ? "archived" : "active";
+    await k.save();
+    LEARN().forget(req.org);
+    await audit.log(req, `ai_answer_${req.params.action}d`, { target: `ai_knowledge:${k._id}` });
+    res.send(k);
+  })
+);
+
+// Read past staff replies once (runs in the background; the page shows the count when it's done).
+router.post(
+  "/ai/learn-past",
+  ah(async (req, res) => {
+    const cfg = await configOf(req.org);
+    if (cfg.ai?.backfillAt && Date.now() - new Date(cfg.ai.backfillAt).getTime() < 10 * 60000) throw new HttpError(409, "Already reading past chats — check back in a few minutes");
+    await MarketingConfig.updateOne({ _id: cfg._id }, { $set: { "ai.backfillAt": new Date() } });
+    const org = req.org;
+    setImmediate(() => LEARN().backfill(org).then((n) => console.log(`[ai learn] ${org}: ${n} past replies added`)).catch((e) => console.error(`[ai learn] backfill ${org}: ${e.message}`)));
+    res.send({ started: true });
+  })
+);
+
+// Ask the AI to suggest answers from recent team replies now (instead of waiting for the daily run).
+router.post(
+  "/ai/learn-now",
+  ah(async (req, res) => {
+    try {
+      res.send(await LEARN().mine(req.org, { force: true }));
+    } catch (e) {
+      throw new HttpError(502, e.message);
+    }
+  })
+);
+
+// Try a customer question: the reply the AI would give, and what it used.
+router.post(
+  "/ai/try",
+  ah(async (req, res) => {
+    const d = validate(Joi.object({ question: Joi.string().trim().min(1).max(1000).required() }), req.body);
+    const Organization = require("../models/Organization");
+    const ai = require("../utils/marketing/ai");
+    const learn = LEARN();
+    const orgDoc = await Organization.findById(req.org);
+    if (!ai.hasAi(orgDoc)) throw new HttpError(400, "Add a Google Gemini or Groq API key in Settings → Integrations first");
+    const cfg = await configOf(req.org);
+    const word = cfg.ai?.handover !== false ? learn.needsHuman(d.question, cfg.ai?.handoverWords?.length ? cfg.ai.handoverWords : learn.HANDOVER_WORDS) : "";
+    if (word) return res.send({ handover: `the customer wrote “${word}”`, text: "", knowledge: [], examples: [], products: [] });
+    const [knowledge, examples, products] = await Promise.all([learn.findKnowledge(req.org, d.question), learn.findExamples(req.org, d.question), cfg.ai?.useProducts === false ? [] : learn.findProducts(req.org, d.question).catch(() => [])]);
+    let raw;
+    try {
+      raw = await ai.generate(orgDoc, ai.buildPrompt({ orgName: orgDoc.name, channel: "whatsapp", contactName: "", messages: [{ direction: "in", text: d.question }], orders: [], instructions: cfg.ai?.instructions, knowledge, examples, products, handover: cfg.ai?.handover !== false }));
+    } catch (e) {
+      throw new HttpError(502, e.message);
+    }
+    res.send({ ...ai.parseReply(raw), knowledge: knowledge.map((k) => ({ _id: k._id, question: k.question })), examples: examples.map((e) => ({ question: e.question, answer: e.answer })), products: products.map((p) => p.title) });
   })
 );
 

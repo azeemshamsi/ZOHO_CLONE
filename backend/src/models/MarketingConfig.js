@@ -34,7 +34,22 @@ const configSchema = new mongoose.Schema(
     },
     away: { enabled: { type: Boolean, default: false }, text: { type: String, default: "Thanks for your message! We're closed right now and will reply when we're back." }, channels: { type: [String], default: ["whatsapp", "messenger", "instagram"] } },
     orderStatusReply: { enabled: { type: Boolean, default: false }, channels: { type: [String], default: ["whatsapp", "messenger", "instagram"] } },
-    ai: { enabled: { type: Boolean, default: true }, autoDraft: { type: Boolean, default: false }, autoSend: { type: [String], default: [] }, instructions: { type: String, default: "" } },
+    // AI replies: drafts / auto-send per channel, company instructions; handover (refunds, damage, unknown answers go to
+    //   staff, tagged "needs-human", assigned to handoverTo); learn: off | suggest (daily learned answers wait for
+    //   approval) | auto (used straight away); useProducts: look up matching Shopify products.
+    ai: {
+      enabled: { type: Boolean, default: true },
+      autoDraft: { type: Boolean, default: false },
+      autoSend: { type: [String], default: [] },
+      instructions: { type: String, default: "" },
+      handover: { type: Boolean, default: true },
+      handoverWords: { type: [String], default: [] },
+      handoverTo: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+      learn: { type: String, enum: ["off", "suggest", "auto"], default: "suggest" },
+      useProducts: { type: Boolean, default: true },
+      lastMinedAt: Date,
+      backfillAt: Date,
+    },
     stopKeywords: { type: [String], default: ["STOP", "UNSUBSCRIBE"] },
     retention: { messagesDays: { type: Number, default: 730 }, mediaDays: { type: Number, default: 180 } },
     campaignRatePerMinute: { type: Number, default: 60 },

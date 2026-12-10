@@ -72,7 +72,7 @@ const organizationSchema = new mongoose.Schema(
     // GSP connection summary (details and token in GspAccount)
     gsp: { provider: { type: String, default: "" }, active: { type: Boolean, default: false }, env: { type: String, default: "" }, mode: { type: String, default: "" } },
     // Google Gemini API key, used to read scanned bills and photos.
-    ai: { geminiKey: { type: String, default: "" }, model: { type: String, default: "" }, resolvedModel: { type: String, default: "" } },
+    ai: { geminiKey: { type: String, default: "" }, model: { type: String, default: "" }, resolvedModel: { type: String, default: "" }, groqKey: { type: String, default: "" }, groqModel: { type: String, default: "" }, provider: { type: String, enum: ["gemini", "groq"], default: "gemini" } },
     gstFiling: { frequency: { type: String, enum: ["monthly", "quarterly"], default: "monthly" } },
     fxUpdatedAt: { type: Date },
     reminders: {
@@ -92,7 +92,7 @@ const organizationSchema = new mongoose.Schema(
           delete ret.smtp.apiKey;
         }
         if (ret.ai) {
-          ret.ai = { hasGeminiKey: Boolean(ret.ai.geminiKey), model: ret.ai.model || "", resolvedModel: ret.ai.resolvedModel || "" };
+          ret.ai = { hasGeminiKey: Boolean(ret.ai.geminiKey), model: ret.ai.model || "", resolvedModel: ret.ai.resolvedModel || "", hasGroqKey: Boolean(ret.ai.groqKey), groqModel: ret.ai.groqModel || "", provider: ret.ai.provider || "gemini" };
         }
         return ret;
       },

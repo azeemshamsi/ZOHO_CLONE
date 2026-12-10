@@ -85,7 +85,7 @@ function AuthMedia({ m }) {
   );
 }
 
-function Bubble({ m, conv, onReplyComment, onPrivate, onHide }) {
+function Bubble({ m, conv, onReplyComment, onPrivate, onHide, onSaveAnswer }) {
   const comment = conv.channel.endsWith("_comment");
   const cls = m.kind === "note" ? "msg note" : `msg ${m.direction === "in" ? "in" : "out"}`;
   return (
@@ -110,6 +110,11 @@ function Bubble({ m, conv, onReplyComment, onPrivate, onHide }) {
           <button className="link-btn" onClick={() => onReplyComment(m)}>Reply</button>
           <button className="link-btn" onClick={() => onPrivate(m)}>Private reply</button>
           <button className="link-btn" onClick={() => onHide(m)}>{m.meta?.hidden ? "Unhide" : "Hide"}</button>
+        </div>
+      )}
+      {onSaveAnswer && m.direction === "out" && ["text", "comment", "email"].includes(m.kind) && m.status !== "failed" && m.text && (
+        <div className="msg-actions">
+          <button className="link-btn" onClick={() => onSaveAnswer(m)} title="Teach the AI to give this answer">Save as answer</button>
         </div>
       )}
     </div>
@@ -292,6 +297,7 @@ function Thread({ id, onChanged, users, onBack }) {
   const [qrOpen, setQrOpen] = useState(false);
   const [target, setTarget] = useState(null); // comment being replied to: { m, private }
   const [aiBusy, setAiBusy] = useState(false);
+  const [answer, setAnswer] = useState(null); // "Save as answer" form
   const [side, setSide] = useState(false);
   const endRef = useRef(null);
   const fileRef = useRef(null);
@@ -338,6 +344,29 @@ function Thread({ id, onChanged, users, onBack }) {
       await api.put(`/inbox/conversations/${id}`, body);
       await load();
       onChanged();
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+  };
+  // "Save as answer": the customer's messages just before this reply become the question.
+  const saveAnswerFrom = (m) => {
+    const list = data?.messages || [];
+    const i = list.findIndex((x) => x._id === m._id);
+    const q = [];
+    for (let j = i - 1; j >= 0; j--) {
+      const x = list[j];
+      if (x.kind === "note") continue;
+      if (x.direction !== "in") break;
+      if (x.text) q.unshift(x.text);
+    }
+    setAnswer({ question: q.join("\n").slice(0, 500), answer: m.text.slice(0, 2000) });
+  };
+  const saveAnswer = async () => {
+    if (!answer.question.trim() || !answer.answer.trim()) return toast("Fill in the question and the answer", "error");
+    try {
+      await api.post("/marketing/ai/knowledge", { question: answer.question, answer: answer.answer, conversation: id });
+      toast("Saved — the AI will use this answer for similar questions");
+      setAnswer(null);
     } catch (e) {
       toast(errMsg(e), "error");
     }
@@ -426,7 +455,7 @@ function Thread({ id, onChanged, users, onBack }) {
         </div>
         <div className="thread-body">
           {data.messages.map((m) => (
-            <Bubble key={m._id} m={m} conv={conv} onReplyComment={(x) => setTarget({ m: x, private: false })} onPrivate={(x) => setTarget({ m: x, private: true })} onHide={hide} />
+            <Bubble key={m._id} m={m} conv={conv} onReplyComment={(x) => setTarget({ m: x, private: false })} onPrivate={(x) => setTarget({ m: x, private: true })} onHide={hide} onSaveAnswer={writable ? saveAnswerFrom : undefined} />
           ))}
           {!data.messages.length && <p className="muted center">No messages yet.{conv.channel === "whatsapp" ? " Start with an approved template." : ""}</p>}
           <div ref={endRef} />
@@ -536,6 +565,13 @@ function Thread({ id, onChanged, users, onBack }) {
               </button>
             </div>
           </div>
+        )}
+        {answer && (
+          <Modal open title="Save as an answer for the AI" onClose={() => setAnswer(null)} footer={<><button className="btn" onClick={() => setAnswer(null)}>Cancel</button><button className="btn btn-primary" onClick={saveAnswer}>Save answer</button></>}>
+            <p className="muted small">The AI will give this answer when customers ask something similar. Remove anything about this one customer (name, order number, tracking).</p>
+            <Field label="Customer question"><textarea rows={2} value={answer.question} onChange={(e) => setAnswer({ ...answer, question: e.target.value })} /></Field>
+            <Field label="Answer"><textarea rows={4} value={answer.answer} onChange={(e) => setAnswer({ ...answer, answer: e.target.value })} /></Field>
+          </Modal>
         )}
         <TemplatePicker
           open={tplOpen}
