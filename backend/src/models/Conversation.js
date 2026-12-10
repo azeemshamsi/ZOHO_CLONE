@@ -14,7 +14,10 @@ const conversationSchema = new mongoose.Schema(
     externalId: { type: String, required: true },
     contact: { name: String, phone: String, email: String, handle: String, avatar: String, externalId: String },
     customer: { type: mongoose.Schema.Types.ObjectId, ref: "Customer" },
-    status: { type: String, enum: ["open", "pending", "closed"], default: "open" },
+    // open (needs a reply) · pending (waiting on the customer) · resolved (answered; reopens if they write again) ·
+    // closed (done; also reopens on a new message). important: starred by staff.
+    status: { type: String, enum: ["open", "pending", "resolved", "closed"], default: "open" },
+    important: { type: Boolean, default: false },
     assignedTo: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
     unread: { type: Number, default: 0 },
     lastMessageAt: Date,
