@@ -931,7 +931,7 @@ function InboxSettings({ writable }) {
   const save = async () => {
     setBusy(true);
     try {
-      const r = await api.put("/marketing/config", { businessHours: { enabled: !!cfg.businessHours.enabled, days: days.map(({ day, open, close }) => ({ day, open, close })) }, away: { enabled: !!cfg.away.enabled, text: cfg.away.text || "", channels: cfg.away.channels || DM }, orderStatusReply: { enabled: !!cfg.orderStatusReply.enabled, channels: cfg.orderStatusReply.channels || DM }, ai: { enabled: cfg.ai.enabled !== false, autoDraft: !!cfg.ai.autoDraft, autoSend: cfg.ai.autoSend || [], instructions: cfg.ai.instructions || "" }, stopKeywords: cfg.stopKeywords, retention: { messagesDays: Number(cfg.retention.messagesDays) || 730, mediaDays: Number(cfg.retention.mediaDays) || 180 }, campaignRatePerMinute: Number(cfg.campaignRatePerMinute) || 60 });
+      const r = await api.put("/marketing/config", { businessHours: { enabled: !!cfg.businessHours.enabled, days: days.map(({ day, open, close }) => ({ day, open, close })) }, away: { enabled: !!cfg.away.enabled, text: cfg.away.text || "", channels: cfg.away.channels || DM }, orderStatusReply: { enabled: !!cfg.orderStatusReply.enabled, channels: cfg.orderStatusReply.channels || DM }, commentDm: { ig: cfg.commentDm?.ig !== false, fb: !!cfg.commentDm?.fb, text: (cfg.commentDm?.text || "").trim() || "Hey {name}, please check your DM 📩" }, ai: { enabled: cfg.ai.enabled !== false, autoDraft: !!cfg.ai.autoDraft, autoSend: cfg.ai.autoSend || [], instructions: cfg.ai.instructions || "" }, stopKeywords: cfg.stopKeywords, retention: { messagesDays: Number(cfg.retention.messagesDays) || 730, mediaDays: Number(cfg.retention.mediaDays) || 180 }, campaignRatePerMinute: Number(cfg.campaignRatePerMinute) || 60 });
       setCfg(r.data);
       toast("Saved");
     } catch (e) {
@@ -971,6 +971,15 @@ function InboxSettings({ writable }) {
         <Toggle checked={cfg.orderStatusReply.enabled} onChange={(v) => setCfg({ ...cfg, orderStatusReply: { ...cfg.orderStatusReply, enabled: v } })} label="Answer “where is my order?” with the latest order's status and tracking link" />
         <p className="muted small">Finds the order by the sender's phone number (or an order number in the message, only if it's theirs).</p>
         <Chips options={DMOPTS} value={cfg.orderStatusReply.channels || []} onChange={(v) => setCfg({ ...cfg, orderStatusReply: { ...cfg.orderStatusReply, channels: v } })} />
+      </div>
+      <div className="card" style={{ marginTop: 14 }}>
+        <h3>Replies to comments</h3>
+        <p className="muted small">When an automatic reply (keyword rule, order status or AI) answers a comment, send the answer privately as a DM and post a short public reply under the comment. Links in Instagram comments aren't clickable, but they are in DMs. If the DM can't be sent, the full answer is posted under the comment instead.</p>
+        <Toggle checked={cfg.commentDm?.ig !== false} disabled={!writable} onChange={(v) => setCfg({ ...cfg, commentDm: { ...(cfg.commentDm || {}), ig: v } })} label="Instagram comments: answer by DM" />
+        <Toggle checked={!!cfg.commentDm?.fb} disabled={!writable} onChange={(v) => setCfg({ ...cfg, commentDm: { ...(cfg.commentDm || {}), fb: v } })} label="Facebook comments: answer by Messenger" />
+        <Field label="Public reply under the comment" hint="{name} = the customer's first name, {username} = their @handle">
+          <input value={cfg.commentDm?.text ?? "Hey {name}, please check your DM 📩"} disabled={!writable} maxLength={300} onChange={(e) => setCfg({ ...cfg, commentDm: { ...(cfg.commentDm || {}), text: e.target.value } })} />
+        </Field>
       </div>
       <div className="card" style={{ marginTop: 14 }}>
         <h3>AI replies</h3>
