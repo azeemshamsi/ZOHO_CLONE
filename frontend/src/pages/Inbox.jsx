@@ -274,8 +274,8 @@ function PayLinkModal({ conv, onClose, onSent }) {
     if (f.purpose.trim().length < 2) return toast("Say what the payment is for", "error");
     setBusy(true);
     try {
-      await api.post(`/inbox/conversations/${conv._id}/payment-links`, { amount: Number(f.amount), purpose: f.purpose.trim(), phone: f.phone, days: Number(f.days), message: f.message });
-      toast("Payment link sent");
+      const { data } = await api.post(`/inbox/conversations/${conv._id}/payment-links`, { amount: Number(f.amount), purpose: f.purpose.trim(), phone: f.phone, days: Number(f.days), message: f.message });
+      toast(data.shortError ? `Payment link sent with the Cashfree address (${data.shortError})` : "Payment link sent");
       onSent();
     } catch (e) {
       toast(errMsg(e), "error");
@@ -294,7 +294,7 @@ function PayLinkModal({ conv, onClose, onSent }) {
       </div>
       <Field label="For" hint="Shown on the payment page, e.g. “Advance for custom sofa” or “Order #202243”"><input value={f.purpose} maxLength={200} onChange={(e) => setF({ ...f, purpose: e.target.value })} /></Field>
       <Field label="Customer's mobile number" hint="Cashfree needs it for the payment page"><input inputMode="tel" value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} placeholder="10-digit mobile" /></Field>
-      <Field label="Message (optional)" hint="Leave empty for: “Please pay ₹… for … using this secure Cashfree link:”. The link and its last date are added below it."><textarea rows={2} value={f.message} onChange={(e) => setF({ ...f, message: e.target.value })} /></Field>
+      <Field label="Message (optional)" hint="Leave empty for: “Please pay ₹… to (your store name) for …. Secure payment page by Cashfree, our payment partner:”. The link and its last date are added below it."><textarea rows={2} value={f.message} onChange={(e) => setF({ ...f, message: e.target.value })} /></Field>
       <p className="muted small">When the customer pays, a note appears in this chat and they get a thank-you message.</p>
     </Modal>
   );
@@ -335,7 +335,7 @@ function PaymentLinks({ conv, version }) {
               {new Date(l.createdAt).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}
               {l.createdByName ? ` · ${l.createdByName}` : ""}
               {" · "}
-              <button className="link-btn small" onClick={() => navigator.clipboard?.writeText(l.url).then(() => toast("Link copied"))}>Copy link</button>
+              <button className="link-btn small" onClick={() => navigator.clipboard?.writeText(l.shortUrl || l.url).then(() => toast("Link copied"))}>Copy link</button>
               {["ACTIVE", "PARTIALLY_PAID"].includes(l.status) && (
                 <>
                   {" · "}
