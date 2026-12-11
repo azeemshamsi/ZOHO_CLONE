@@ -322,7 +322,7 @@ const bluedart = {
           DeclaredValue: s.value,
           // Blue Dart takes letters and digits only here: "201265-2" (a re-booking) → "201265R2"; invoice
           // "SH/26-27/381" → "SH2627381" (the order number when not invoiced yet).
-          CreditReferenceNo: String(s.reference).replace(/-(\d+)$/, "R$1").replace(/[^A-Za-z0-9]/g, "").slice(0, 20),
+          CreditReferenceNo: bdRef(s.reference),
           InvoiceNo: String(s.invoiceNumber || s.reference.replace(/-\d+$/, "")).replace(/[^A-Za-z0-9]/g, "").slice(0, 20),
           PieceCount: "1",
           Dimensions: [{ Length: s.length, Breadth: s.breadth, Height: s.height, Count: 1 }],
@@ -819,6 +819,16 @@ const cargoErr = (d) => {
     .join("; ")
     .slice(0, 400);
 };
+// Blue Dart's reference: letters and digits, at most 20. A box or re-booking suffix ("-B2", "-2" → "R2") is always kept —
+// a long order number (Flipkart "OD3393…", 20 characters) is shortened from the front instead, so box 2 doesn't end up
+// with box 1's reference (Blue Dart refuses a repeated reference).
+function bdRef(ref) {
+  const raw = String(ref || "");
+  const m = raw.match(/-(B?\d+)$/);
+  const tail = m ? (m[1].startsWith("B") ? m[1] : `R${m[1]}`) : "";
+  const core = (m ? raw.slice(0, -m[0].length) : raw).replace(/[^A-Za-z0-9]/g, "");
+  return core.length + tail.length <= 20 ? core + tail : core.slice(-(20 - tail.length)) + tail;
+}
 const shiprocket_cargo = {
   title: "Shiprocket Cargo",
   multiPackage: true, // several boxes go on one docket
@@ -1314,4 +1324,5 @@ function checkShipment(s) {
   if (miss.length) throw new Error(`Shipping address is missing: ${miss.join(", ")} — fix it in Shopify and sync again`);
 }
 
-module.exports = { handedOver, CARRIERS, shipmentFrom, checkShipment, normStatus, stateName, codOf };
+module.exports = {
+  bdRef, handedOver, CARRIERS, shipmentFrom, checkShipment, normStatus, stateName, codOf };
