@@ -207,6 +207,7 @@ function History({ item, rackList, canEdit, onClose, onChanged }) {
           </div>
         )}
       </div>
+      <ShopifyLine itemId={item._id} canEdit={canEdit} version={v} />
       {err && <p className="alert alert-warn">{err}</p>}
       {!d && !err && <Spinner />}
       {d && (
@@ -369,3 +370,59 @@ function History({ item, rackList, canEdit, onClose, onChanged }) {
     </Modal>
   );
 }
+
+// What this item shows on Shopify: what OrdexaGo sends, what it last sent, what Shopify shows now; and a button
+// to send it now (linking by exact SKU if it isn't linked yet).
+function ShopifyLine({ itemId, canEdit, version }) {
+  const [s, setS] = useState(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let live = true;
+    api.get(`/stock-room/${itemId}/shopify`).then((r) => live && setS(r.data)).catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [itemId, version]);
+  if (!s || !s.storeConnected) return null;
+  const push = async () => {
+    setBusy(true);
+    try {
+      const { data } = await api.post(`/stock-room/${itemId}/shopify-push`);
+      setS(data.state);
+      const errs = data.result?.errors || [];
+      toast(errs.length ? `Shopify said: ${errs[0]}` : `${data.linkedNow ? `Linked to “${data.linkedNow}”. ` : ""}Sent — Shopify now shows ${data.state.variants.map((x) => x.shopifyNow ?? "?").join(", ")}`, errs.length ? "error" : undefined);
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+    setBusy(false);
+  };
+  const mismatch = s.sync && s.variants.some((x) => x.shopifyNow != null && s.willShow != null && x.shopifyNow !== s.willShow);
+  let note = "";
+  if (s.seller) note = "Seller's item — the seller manages its Shopify stock.";
+  else if (!s.storeSync) note = "Stock sync to Shopify is off for this company (Settings → Shopify).";
+  else if (!s.linked) note = "Not linked to a Shopify product, so its stock isn't sent.";
+  else if (!s.sync) note = "Stock sync is switched off for this item.";
+  else if (mismatch) note = "Shopify shows a different number — something else may have changed it on Shopify.";
+  return (
+    <div className="card" style={{ padding: "8px 12px", marginBottom: 10, display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap" }}>
+      <div className="small">
+        <strong>Shopify</strong>
+        {s.willShow != null && <> · OrdexaGo sends <strong>{s.willShow}</strong></>}
+        {s.variants.map((x) => (
+          <span key={x.variantId}>
+            {" · "}
+            {s.variants.length > 1 && x.title ? `${x.title}: ` : ""}Shopify shows <strong>{x.shopifyNow ?? "—"}</strong>
+            {x.lastSent != null && <span className="muted"> (last sent {x.lastSent})</span>}
+          </span>
+        ))}
+        {note && <div className={mismatch || !s.linked || !s.sync ? "text-danger" : "muted"}>{note}</div>}
+      </div>
+      {canEdit && !s.seller && s.storeSync && (
+        <button className="btn btn-sm" style={{ marginLeft: "auto" }} disabled={busy} onClick={push}>
+          {busy ? "Sending…" : s.linked ? "Send to Shopify now" : "Link by SKU & send"}
+        </button>
+      )}
+    </div>
+  );
+}
+
