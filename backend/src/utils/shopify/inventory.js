@@ -55,6 +55,18 @@ async function resolveInventoryItems(store, items) {
   }
 }
 
+// What Shopify shows as "available" at the store's location, for these inventory items. Map id → number
+// (missing = not stocked there).
+async function shopifyAvailable(store, inventoryItemIds) {
+  const out = new Map();
+  const ids = [...new Set(inventoryItemIds.filter(Boolean))];
+  for (let i = 0; i < ids.length; i += 100) {
+    const d = await gql(store, `query($ids: [ID!]!, $loc: ID!) { nodes(ids: $ids) { ... on InventoryItem { id inventoryLevel(locationId: $loc) { quantities(names: ["available"]) { quantity } } } } }`, { ids: ids.slice(i, i + 100), loc: store.locationId });
+    for (const n of d.nodes || []) if (n?.id && n.inventoryLevel) out.set(n.id, n.inventoryLevel.quantities?.[0]?.quantity ?? 0);
+  }
+  return out;
+}
+
 const SET = (key) => `mutation($input: InventorySetQuantitiesInput!) { inventorySetQuantities(input: $input) @idempotent(key: "${key}") { inventoryAdjustmentGroup { id } userErrors { code field message } } }`;
 
 async function setQuantities(store, quantities) {
@@ -80,7 +92,9 @@ async function syncAllItems(org, { dry = false } = {}) {
   return { turnedOn: turn.length, offByUser: offByUser.length, sentZero: zero };
 }
 
-async function pushOrg(org, { force = false, itemIds } = {}) {
+// verify: compare with what Shopify shows now (not just what was last sent), so a number changed on Shopify by
+// someone or something else is put right. On for the regular full check and for "Send to Shopify now".
+async function pushOrg(org, { force = false, itemIds, verify = !itemIds } = {}) {
   if (running.get(org)) {
     schedulePush(org, 5000);
     return { skipped: "busy" };
@@ -97,6 +111,11 @@ async function pushOrg(org, { force = false, itemIds } = {}) {
     const { rows } = await stockView(org, { itemIds: items.map((i) => i._id) });
     const qty = new Map(rows.map((r) => [String(r._id), r.shopify]));
     const batch = []; // {inventoryItemId, quantity, item, variantId}
+    let live = null;
+    if (verify && !force) {
+      const ids = items.flatMap((it) => [it.shopifyInventoryItemId, ...(it.shopifyLinks || []).map((l) => l.inventoryItemId)]);
+      live = await shopifyAvailable(store, ids).catch((e) => (errors.push(`Couldn't read Shopify stock: ${e.message}`), null));
+    }
     for (const it of items) {
       const q = qty.get(String(it._id));
       if (q === null || q === undefined) continue;
@@ -106,7 +125,7 @@ async function pushOrg(org, { force = false, itemIds } = {}) {
           errors.push(`${it.name}: Shopify variant ${t.variantId.split("/").pop()} not found`);
           continue;
         }
-        if (!force && (it.shopifyPushed || {})[t.variantId] === q) continue;
+        if (!force && (live ? live.get(t.inventoryItemId) === q : (it.shopifyPushed || {})[t.variantId] === q)) continue;
         batch.push({ inventoryItemId: t.inventoryItemId, quantity: q, item: it, variantId: t.variantId });
       }
     }
@@ -189,4 +208,4 @@ async function variantDetails(store, variantId) {
   };
 }
 
-module.exports = { syncAllItems, schedulePush, pushOrg, pushAll, locations, searchVariants, variantDetails };
+module.exports = { syncAllItems, schedulePush, pushOrg, pushAll, shopifyAvailable, locations, searchVariants, variantDetails };

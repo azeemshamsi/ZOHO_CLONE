@@ -125,6 +125,58 @@ router.post(
   }),
 );
 
+/* ---------- Shopify: what this item shows there, and "Send to Shopify now" ---------- */
+async function shopifyState(org, itemId) {
+  const ShopifyStore = require("../models/ShopifyStore");
+  const inv = require("../utils/shopify/inventory");
+  const store = await ShopifyStore.findOne({ organization: org });
+  const it = await Item.findOne({ _id: itemId, organization: org });
+  if (!it) throw new HttpError(404, "Item not found");
+  const targets = [...(it.shopifyVariantId ? [{ variantId: it.shopifyVariantId, inventoryItemId: it.shopifyInventoryItemId, title: "" }] : []), ...(it.shopifyLinks || []).map((l) => ({ variantId: l.variantId, inventoryItemId: l.inventoryItemId, title: l.title || "" }))].filter((t) => t.variantId);
+  const out = { storeConnected: !!store?.connected, storeSync: !!store?.inventorySync, location: store?.locationName || "", linked: targets.length > 0, sync: it.shopifySync === true, seller: !!it.seller, willShow: null, variants: [], lastErrors: store?.pushStatus?.errors || [] };
+  if (!store) return out;
+  const v = (await require("../utils/stockview").stockView(org, { itemIds: [it._id] })).rows[0];
+  out.willShow = v ? v.shopifyIfOn ?? v.shopify : null;
+  const live = store.connected && store.locationId && targets.some((t) => t.inventoryItemId) ? await inv.shopifyAvailable(store, targets.map((t) => t.inventoryItemId)).catch(() => null) : null;
+  out.variants = targets.map((t) => ({ variantId: t.variantId, title: t.title, lastSent: (it.shopifyPushed || {})[t.variantId] ?? null, shopifyNow: live && t.inventoryItemId ? live.get(t.inventoryItemId) ?? null : null }));
+  return out;
+}
+
+router.get(
+  "/:id/shopify",
+  ah(async (req, res) => res.send(await shopifyState(req.org, req.params.id)))
+);
+
+// Link by exact SKU if not linked yet, switch its sync on, and send its stock now (checked against Shopify).
+router.post(
+  "/:id/shopify-push",
+  ah(async (req, res) => {
+    const ShopifyStore = require("../models/ShopifyStore");
+    const inv = require("../utils/shopify/inventory");
+    const store = await ShopifyStore.findOne({ organization: req.org });
+    if (!store?.connected) throw new HttpError(400, "This company's Shopify store isn't connected");
+    if (!store.inventorySync || !store.locationId) throw new HttpError(400, "Stock sync to Shopify is off — turn it on in Settings → Shopify");
+    const it = await Item.findOne({ _id: req.params.id, organization: req.org });
+    if (!it) throw new HttpError(404, "Item not found");
+    if (it.seller) throw new HttpError(400, "This is a seller's item; sellers manage their own Shopify stock");
+    let linkedNow = "";
+    if (!it.shopifyVariantId && !(it.shopifyLinks || []).some((l) => l.variantId)) {
+      const sku = String(it.sku || "").trim();
+      if (!sku) throw new HttpError(400, "This item isn't linked to a Shopify product and has no SKU to find it by — link it from the item's page");
+      const hits = (await inv.searchVariants(store, sku)).filter((x) => x.sku.toLowerCase() === sku.toLowerCase());
+      if (hits.length !== 1) throw new HttpError(400, hits.length ? `${hits.length} Shopify products have the SKU ${sku} — link the right one from the item's page` : `No Shopify product has the SKU ${sku} — link it from the item's page`);
+      it.shopifyLinks = [...(it.shopifyLinks || []), { variantId: hits[0].variantId, inventoryItemId: hits[0].inventoryItemId, sku: hits[0].sku, title: hits[0].title, image: hits[0].image }];
+      linkedNow = hits[0].title;
+    }
+    it.shopifySync = true;
+    it.shopifySyncByUser = false;
+    await it.save();
+    const r = await inv.pushOrg(String(req.org), { itemIds: [it._id], verify: true });
+    await require("../utils/audit").log(req, "shopify_stock_push", { target: it.sku || it.name, meta: { linkedNow, pushed: r.pushed, errors: (r.errors || []).slice(0, 3) } });
+    res.send({ linkedNow, result: r, state: await shopifyState(req.org, it._id) });
+  })
+);
+
 // Move stock between racks (or onto / off a rack), only what's there: 5 from GATE (50) to MASJID leaves 45.
 router.post(
   "/:id/move",
