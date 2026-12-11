@@ -37,7 +37,15 @@ async function createManual(store, body, { user } = {}) {
   if (dup) throw Object.assign(new Error(`${marketplace} order ${number} is already in OrdexaGo`), { status: 409 });
   const want = (body.lines || []).filter((l) => l.variantId && Number(l.quantity) > 0);
   if (!want.length) throw Object.assign(new Error("Add at least one product"), { status: 400 });
-  const vs = await variants(store, [...new Set(want.map((l) => l.variantId))]);
+  // Products from the Shopify catalogue, or — for a company without a Shopify store — its own items ("item:<id>").
+  const shopIds = [...new Set(want.map((l) => l.variantId).filter((id) => !String(id).startsWith("item:")))];
+  const vs = shopIds.length ? await variants(store, shopIds) : new Map();
+  const itemIds = want.map((l) => String(l.variantId)).filter((id) => id.startsWith("item:")).map((id) => id.slice(5));
+  if (itemIds.length) {
+    const Item = require("../../models/Item");
+    for (const it of await Item.find({ _id: { $in: itemIds }, organization: org }).lean())
+      vs.set(`item:${it._id}`, { id: `item:${it._id}`, itemId: it._id, title: it.name, sku: it.sku || "", price: r2((it.rate || 0) * (1 + (Number(it.taxRate) || 0) / 100)), image: { url: it.image || "" }, inventoryItem: { harmonizedSystemCode: it.hsnSac || "" }, product: { title: it.name, productType: it.category || "" } });
+  }
   const raw = want.map((l, i) => {
     const v = vs.get(l.variantId);
     if (!v) throw Object.assign(new Error("A product isn't in the store any more — pick it again"), { status: 400 });
@@ -57,7 +65,8 @@ async function createManual(store, body, { user } = {}) {
     return {
       lineId: `${shopifyId}:${k + 1}`,
       productId: v.product?.id || "",
-      variantId: v.id,
+      variantId: v.itemId ? "" : v.id,
+      ...(v.itemId ? { item: v.itemId } : {}),
       title: v.product?.title || v.title || "",
       variantTitle: v.title && v.title !== "Default Title" ? v.title : "",
       sku: String(v.sku || "").trim(),

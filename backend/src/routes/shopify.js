@@ -976,6 +976,12 @@ router.get(
 router.get(
   "/new-order/products",
   ah(async (req, res) => {
+    // No Shopify store: the company's own items (for orders entered here and shipped from OrdexaGo).
+    if (!(await ShopifyStore.exists({ organization: req.storeOrg, connected: true }))) {
+      const q = String(req.query.q || "").trim().toLowerCase();
+      const list = (await Item.find({ organization: req.org, active: { $ne: false }, type: { $ne: "service" } }, { name: 1, sku: 1, rate: 1, taxRate: 1, image: 1, seller: 1 }).lean()).filter((i) => !i.seller && (!q || `${i.name} ${i.sku}`.toLowerCase().includes(q)));
+      return res.send(list.slice(0, 30).map((i) => ({ variantId: `item:${i._id}`, title: i.name, variant: "", sku: i.sku || "", price: Math.round((i.rate || 0) * (1 + (Number(i.taxRate) || 0) / 100) * 100) / 100, image: i.image || "" })));
+    }
     const store = await connectedStore(req);
     try {
       res.send(await CO.searchProducts(store, req.query.q));
@@ -987,6 +993,7 @@ router.get(
 router.get(
   "/new-order/customers",
   ah(async (req, res) => {
+    if (!(await ShopifyStore.exists({ organization: req.storeOrg, connected: true }))) return res.send([]);
     const store = await connectedStore(req);
     try {
       res.send(await CO.searchCustomers(store, req.query.q));
@@ -1067,7 +1074,10 @@ router.post(
       throw new HttpError(400, "Enter the advance amount received");
     if (body.proofs.length && !["paid", "advance"].includes(body.payment))
       body.proofs = [];
-    const store = await connectedStore(req);
+    // No Shopify store: orders are entered here only (as another channel's order).
+    const hasStore = await ShopifyStore.exists({ organization: req.storeOrg, connected: true });
+    if (!hasStore && body.channel !== "other") throw new HttpError(400, "This company has no Shopify store — choose where the order is from (e.g. WhatsApp, Phone, Dealer)");
+    const store = hasStore ? await connectedStore(req) : { organization: req.storeOrg, invoice: {} };
     let r;
     if (body.channel === "other") {
       if (body.payment === "link") throw new HttpError(400, "A payment link is for Shopify orders — choose COD, paid or advance");
@@ -1708,11 +1718,11 @@ router.post(
             { user: req.user },
           );
         } else {
-          if (!store)
+          if (!store && o.channel !== "other")
             throw new Error(
               "Connect your Shopify store first (Shopify Settings)",
             );
-          r = await invoiceOrder(ctxOf(req), o, store, { po });
+          r = await invoiceOrder(ctxOf(req), o, store || { organization: req.storeOrg, invoice: {} }, { po });
         }
         results.push({ id: o._id, name: o.name, ...r, ok: !r.skipped });
       } catch (e) {
@@ -1980,11 +1990,11 @@ router.post(
         if (
           d.invoiceFirst &&
           !o.invoice &&
-          store &&
+          (store || o.channel === "other") &&
           o.channel !== "amazon" &&
           o.channel !== "flipkart"
         )
-          await invoiceOrder(ctxOf(req), o, store).catch(() => {});
+          await invoiceOrder(ctxOf(req), o, store || { organization: req.storeOrg, invoice: {} }).catch(() => {});
         const r = await bookOrder(ctxOf(req), o, {
           accountId: d.account,
           pkg: d.pkg,

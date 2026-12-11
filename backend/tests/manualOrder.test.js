@@ -28,3 +28,20 @@ test("saved with its channel, its order number and no Shopify order; totals from
 test("the same channel order number can't be entered twice", async () => {
   await assert.rejects(createManual({ organization: "org1" }, body, {}), /already in OrdexaGo/);
 });
+
+test("a company without a Shopify store orders from its own items (no Shopify call)", async () => {
+  made.length = 0;
+  const Item = require("../src/models/Item");
+  Item.find = (q) => ({ lean: async () => (q.organization === "org2" ? [{ _id: "it1", name: "Wooden Stool", sku: "MG101", rate: 1000, taxRate: 18, hsnSac: "9403" }] : []) });
+  const realGql = client.gql;
+  client.gql = async () => assert.fail("Shopify isn't used for own items");
+  const r = await createManual({ organization: "org2", invoice: {} }, { ...body, marketplace: "WhatsApp", orderNumber: "W-1", discount: {}, shipping: {}, lines: [{ variantId: "item:it1", quantity: 1 }] }, {});
+  client.gql = realGql;
+  const l = made[0].lines[0];
+  assert.equal(r.order.name, "W-1");
+  assert.equal(String(l.item), "it1");
+  assert.equal(l.variantId, "");
+  assert.equal(l.sku, "MG101");
+  assert.equal(l.unitPrice, 1180); // price incl. GST
+  assert.equal(made[0].total, 1180);
+});
