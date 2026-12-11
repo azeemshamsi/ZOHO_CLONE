@@ -86,7 +86,7 @@ Details are stored flat (the Oracle database refuses arrays inside arrays).
 ## 2. Tests
 
 - **Unit tests:** 334 passed, 0 failed (all of OrdexaGo; 15 new for M1).
-- **API self-test on test.ordexago.com:** 258 passed, 0 failed (deploy of 11 Dec, 19:32 IST). The M1 checks:
+- **API self-test on test.ordexago.com:** 261 passed, 0 failed (last deploy, 11 Dec 2026 evening). The M1 checks:
   - **`POST /events`:**
     - accepted (`201`)
     - duplicate id (`200 duplicate`)
