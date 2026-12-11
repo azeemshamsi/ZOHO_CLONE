@@ -3758,7 +3758,7 @@ export function ShopifyOrders() {
     setBusy(false);
   };
 
-  if (store && !store.connected && !store.shop && !amazon?.connected)
+  if (store && !store.connected && !store.shop && !amazon?.connected && !can(user, "store_orders.new_order", "full"))
     return (
       <>
         <PageHeader title="Store" />
@@ -3831,7 +3831,7 @@ export function ShopifyOrders() {
               : "Sync Amazon"}
           </button>
         )}
-        {store?.connected && can(user, "store_orders.new_order", "full") && (
+        {(store?.connected || !store?.shop) && can(user, "store_orders.new_order", "full") && (
           <Link className="btn" to="/shopify-orders/new">
             + New order
           </Link>
