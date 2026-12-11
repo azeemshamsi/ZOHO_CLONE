@@ -323,7 +323,7 @@ const bluedart = {
           // Blue Dart takes letters and digits only here: "201265-2" (a re-booking) → "201265R2"; invoice
           // "SH/26-27/381" → "SH2627381" (the order number when not invoiced yet).
           CreditReferenceNo: bdRef(s.reference),
-          InvoiceNo: String(s.invoiceNumber || s.reference.replace(/-\d+$/, "")).replace(/[^A-Za-z0-9]/g, "").slice(0, 20),
+          InvoiceNo: bdInvoice(s.invoiceNumber || s.reference),
           PieceCount: "1",
           Dimensions: [{ Length: s.length, Breadth: s.breadth, Height: s.height, Count: 1 }],
           PickupDate: `/Date(${when.ms})/`,
@@ -822,6 +822,12 @@ const cargoErr = (d) => {
 // Blue Dart's reference: letters and digits, at most 20. A box or re-booking suffix ("-B2", "-2" → "R2") is always kept —
 // a long order number (Flipkart "OD3393…", 20 characters) is shortened from the front instead, so box 2 doesn't end up
 // with box 1's reference (Blue Dart refuses a repeated reference).
+// Blue Dart's invoice no.: letters and digits, at most 10. Before invoicing it's the order number; a long one
+// (Flipkart "OD339331634448734100") keeps its last 10 characters, which tell orders apart.
+function bdInvoice(no) {
+  const core = String(no || "").replace(/-B?\d+$/, "").replace(/[^A-Za-z0-9]/g, "");
+  return core.length <= 10 ? core : core.slice(-10);
+}
 function bdRef(ref) {
   const raw = String(ref || "");
   const m = raw.match(/-(B?\d+)$/);
@@ -1325,4 +1331,5 @@ function checkShipment(s) {
 }
 
 module.exports = {
-  bdRef, handedOver, CARRIERS, shipmentFrom, checkShipment, normStatus, stateName, codOf };
+  bdRef,
+  bdInvoice, handedOver, CARRIERS, shipmentFrom, checkShipment, normStatus, stateName, codOf };
