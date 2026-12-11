@@ -9,6 +9,7 @@ const SOURCE_FILTERS = {
   imported: (i) => ["zoho", "sheet"].includes(srcOf(i)),
   ordexago: (i) => srcOf(i) === "ordexago" || srcOf(i) === "",
   seller: (i) => !!i.seller,
+  copy: (i) => srcOf(i) === "copy",
 };
 
 // Shown in the Inventory tab: not a marketplace seller's product, and — for products that came from Shopify —
