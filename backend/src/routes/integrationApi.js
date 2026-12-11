@@ -612,6 +612,95 @@ router.get(
   })
 );
 
+/* ---------- marketing events and push devices (M1) ---------- */
+const EV = require("../utils/marketing/eventStore");
+const PUSH = require("../utils/marketing/push");
+const idJ = Joi.string().trim().pattern(/^[A-Za-z0-9_\-:.]{8,100}$/).messages({ "string.pattern.base": "id: 8–100 letters, digits, - _ : ." });
+const needPhone = (p) => {
+  const full = normPhone(p);
+  const n = /^\+91[6-9]\d{9}$/.test(full) ? full.slice(3) : "";
+  if (!n) throw new ApiError(400, "invalid_phone", "phone: a 10-digit Indian mobile number (with or without +91)");
+  return n;
+};
+
+// One thing a shopper did in the app. Rules: the same id twice → "duplicate" (first answer stands); older than
+// 3 days → "too_old" (not stored); a second event of the same kind for the same phone within 48 h → "suppressed"
+// (stored, never starts a message). Only "accepted" events can start journeys.
+router.post(
+  "/events",
+  ah(async (req, res) => {
+    const d = check(
+      Joi.object({
+        id: idJ.required(),
+        kind: Joi.string().valid(...Object.keys(EV.APP_KINDS)).required(),
+        phone: phoneJ.required(),
+        email: Joi.string().trim().email().allow("").max(200),
+        name: Joi.string().trim().allow("").max(120),
+        occurred_at: Joi.date().iso().required(),
+        consent: Joi.object({ whatsapp: Joi.boolean(), email: Joi.boolean(), sms: Joi.boolean() }),
+        data: Joi.object({
+          value: Joi.number().min(0).max(10000000),
+          currency: Joi.string().trim().uppercase().length(3),
+          cart_id: Joi.string().trim().max(200),
+          url: Joi.string().trim().uri({ scheme: ["https"] }).max(1000),
+          items: Joi.array().items(Joi.object({ sku: Joi.string().trim().allow("").max(100), product_id: Joi.alternatives(Joi.string().max(60), Joi.number()), variant_id: Joi.alternatives(Joi.string().max(60), Joi.number()), title: Joi.string().trim().allow("").max(300), quantity: Joi.number().integer().min(1).max(1000), price: Joi.number().min(0).max(10000000), image: Joi.string().trim().uri({ scheme: ["https"] }).max(1000) })).max(50),
+          product: Joi.object({ sku: Joi.string().trim().allow("").max(100), product_id: Joi.alternatives(Joi.string().max(60), Joi.number()), variant_id: Joi.alternatives(Joi.string().max(60), Joi.number()), title: Joi.string().trim().allow("").max(300), url: Joi.string().trim().uri({ scheme: ["https"] }).max(1000) }),
+        }).default({}),
+      }),
+      req.body
+    );
+    needPhone(d.phone);
+    if (new Date(d.occurred_at).getTime() > Date.now() + 10 * 60000) throw new ApiError(400, "invalid_request", "occurred_at is in the future");
+    if (d.consent && d.kind !== "signed_up") throw new ApiError(400, "invalid_request", "consent is only read with kind signed_up");
+    const r = await EV.fromApp(req.org, d);
+    const ev = r.event;
+    res.locals.changed = { event: d.kind, status: r.status };
+    res.status(r.status === "accepted" ? 201 : 200).json({
+      data: {
+        id: d.id,
+        event_id: ev ? String(ev._id) : null,
+        kind: d.kind,
+        status: r.status,
+        reason: { duplicate: "This id was already received", too_old: "Happened more than 3 days ago — not stored", suppressed: "Another event of this kind for this phone in the last 48 hours — stored, won't start messages" }[r.status] || null,
+        received_at: ev ? S.iso(ev.createdAt) : null,
+      },
+    });
+  })
+);
+
+const deviceOut = (d) => ({ id: String(d._id), phone: normPhone(d.phone), platform: d.platform || null, device_id: d.deviceId || null, app_version: d.appVersion || null, active: !!d.active, off_reason: d.offReason || null, last_seen_at: S.iso(d.lastSeenAt), last_sent_at: S.iso(d.lastSentAt), created_at: S.iso(d.createdAt) });
+// Register an Expo push token for the signed-in app user's phone (also used to switch it off: enabled false).
+router.post(
+  "/push-devices",
+  ah(async (req, res) => {
+    const d = check(
+      Joi.object({
+        phone: phoneJ.required(),
+        token: Joi.string().trim().max(250).required(),
+        platform: Joi.string().valid("ios", "android").required(),
+        device_id: Joi.string().trim().allow("").max(200),
+        app_version: Joi.string().trim().allow("").max(40),
+        enabled: Joi.boolean().default(true),
+      }),
+      req.body
+    );
+    needPhone(d.phone);
+    if (!PUSH.isExpoToken(d.token)) throw new ApiError(400, "invalid_push_token", "token: an Expo push token, ExponentPushToken[…]");
+    const r = await PUSH.register(req.org, d, req.appKey._id);
+    res.locals.changed = { pushDevice: String(r.device._id), active: r.device.active, created: r.created };
+    res.status(r.created ? 201 : 200).json({ data: { ...deviceOut(r.device), moved_from_other_phone: !!r.moved } });
+  })
+);
+router.get(
+  "/push-devices",
+  ah(async (req, res) => {
+    const q = check(Joi.object({ phone: phoneJ.required() }), req.query);
+    const p = needPhone(q.phone);
+    const list = await require("../models/PushDevice").find({ organization: req.org, phone: p }, { token: 0 }).sort({ createdAt: -1 }).limit(50).lean();
+    res.json({ data: list.map(deviceOut) });
+  })
+);
+
 /* ---------- webhooks ---------- */
 const hookOut = (h) => ({ id: String(h._id), url: h.url, events: h.events, active: h.active, failures: h.failures || 0, last_ok_at: S.iso(h.lastOkAt), last_error: h.lastError || null, created_at: S.iso(h.createdAt) });
 router.get("/webhooks/events", (req, res) => res.json({ data: W.EVENTS.filter((e) => e !== "ping") }));

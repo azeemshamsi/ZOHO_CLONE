@@ -258,7 +258,8 @@ router.post(
 );
 
 /* ---------- templates ---------- */
-router.get("/templates", ah(async (req, res) => res.send((await WaTemplate.find({ organization: req.org }).lean()).sort((a, b) => a.name.localeCompare(b.name)))));
+// Archived templates only with ?all=1 (Marketing → Templates); every picker gets the current ones.
+router.get("/templates", ah(async (req, res) => res.send((await WaTemplate.find({ organization: req.org }).lean()).filter((t) => req.query.all === "1" || !t.archived).sort((a, b) => a.name.localeCompare(b.name)))));
 router.post(
   "/templates/sync",
   ah(async (req, res) => {
@@ -271,6 +272,7 @@ router.post(
       seen.add(`${t.name}|${t.language}`);
       try {
         const doc = (await WaTemplate.findOne({ organization: req.org, name: t.name, language: t.language })) || new WaTemplate({ organization: req.org, name: t.name, language: t.language });
+        if (doc.status === "REMOVED") doc.archived = false; // back on Meta
         Object.assign(doc, t, { syncedAt: new Date() });
         doc.markModified("components");
         doc.markModified("buttons");
@@ -280,10 +282,201 @@ router.post(
         failed.push(`${t.name} (${t.language}): ${e.message}`);
       }
     }
-    for (const t of await WaTemplate.find({ organization: req.org }, { name: 1, language: 1 }).lean()) if (!seen.has(`${t.name}|${t.language}`)) await WaTemplate.deleteOne({ _id: t._id });
-    const rows = (await WaTemplate.find({ organization: req.org }).lean()).sort((a, b) => String(a.name).localeCompare(String(b.name)));
+    // Gone from Meta: kept, archived (never deleted). OrdexaGo drafts that never reached Meta stay as they are.
+    for (const t of await WaTemplate.find({ organization: req.org }, { name: 1, language: 1, status: 1, externalId: 1 }).lean())
+      if (!seen.has(`${t.name}|${t.language}`) && t.externalId && t.status !== "REMOVED") await WaTemplate.updateOne({ _id: t._id }, { $set: { status: "REMOVED", archived: true, archivedAt: new Date() } });
+    const rows = (await WaTemplate.find({ organization: req.org, archived: { $ne: true } }).lean()).sort((a, b) => String(a.name).localeCompare(String(b.name)));
     if (failed.length) res.set("X-Sync-Failed", encodeURIComponent(failed.slice(0, 5).join(" | ").slice(0, 900)));
     res.send(rows);
+  })
+);
+
+/* ---------- templates made in OrdexaGo (M1) ---------- */
+const TPL = require("../utils/marketing/templates");
+const tplJoi = Joi.object({
+  name: Joi.string().trim().max(512).required(),
+  language: Joi.string().trim().max(10).default("en"),
+  category: Joi.string().valid("MARKETING", "UTILITY").required(),
+  header: Joi.object({ format: Joi.string().valid(...TPL.FORMATS).default("NONE"), text: Joi.string().allow("").max(200), sample: Joi.string().allow("").max(200), mediaUrl: Joi.string().allow("").max(1000) }).default({ format: "NONE" }),
+  body: Joi.string().allow("").max(2000).required(),
+  samples: Joi.array().items(Joi.string().allow("").max(500)).max(20).default([]),
+  footer: Joi.string().allow("").max(200).default(""),
+  buttons: Joi.array().items(Joi.object({ type: Joi.string().required(), text: Joi.string().allow("").max(100), url: Joi.string().allow("").max(2000), sample: Joi.string().allow("").max(500), phone: Joi.string().allow("").max(20), example: Joi.string().allow("").max(50) })).max(12).default([]),
+});
+const tplFail = (e) => {
+  throw new HttpError(e.status && e.status < 500 ? 400 : 502, e.message);
+};
+// Check a template against Meta's rules without sending it.
+router.post(
+  "/templates/check",
+  ah(async (req, res) => {
+    const f = validate(tplJoi, req.body);
+    res.send({ problems: TPL.problems(f), components: TPL.components(f, "<sample upload>") });
+  })
+);
+router.post(
+  "/templates",
+  ah(async (req, res) => {
+    const f = validate(tplJoi, req.body);
+    const bad = TPL.problems(f);
+    if (bad.length) throw new HttpError(400, bad.join(" · "));
+    if (await WaTemplate.exists({ organization: req.org, name: f.name, language: f.language })) throw new HttpError(409, `A template “${f.name}” in ${f.language} already exists — pick another name or edit that one`);
+    const i = await integrationOf(req.org);
+    const out = await TPL.submit(i, f).catch(tplFail);
+    const doc = await WaTemplate.create({ organization: req.org, name: f.name, language: f.language, category: f.category, ...out, submittedAt: new Date(), submittedBy: req.user?.name || "", syncedAt: new Date() });
+    await audit.log(req, "wa_template_created", { target: `marketing/templates/${doc._id}`, meta: { name: f.name, language: f.language, category: f.category, status: doc.status } });
+    res.status(201).send(doc);
+  })
+);
+router.put(
+  "/templates/:id",
+  ah(async (req, res) => {
+    const doc = await WaTemplate.findOne({ _id: idOk(req.params.id), organization: req.org });
+    if (!doc) throw new HttpError(404, "Template not found");
+    const f = validate(tplJoi, { ...req.body, name: doc.name, language: doc.language });
+    const bad = TPL.problems(f);
+    if (bad.length) throw new HttpError(400, bad.join(" · "));
+    if (doc.status === "PENDING") throw new HttpError(409, "Meta is still reviewing this template — wait for approved / rejected before editing");
+    if (doc.status === "APPROVED" && f.category !== doc.category) throw new HttpError(400, "An approved template's category can't be changed — make a new template instead");
+    const i = await integrationOf(req.org);
+    const out = await TPL.submit(i, f, doc).catch(tplFail);
+    Object.assign(doc, out, { category: doc.status === "APPROVED" ? doc.category : f.category, submittedAt: new Date(), submittedBy: req.user?.name || "" });
+    for (const k of ["components", "buttons", "draft"]) doc.markModified(k);
+    await doc.save();
+    await audit.log(req, "wa_template_edited", { target: `marketing/templates/${doc._id}`, meta: { name: doc.name, language: doc.language, status: doc.status } });
+    res.send(doc);
+  })
+);
+// Archive / bring back (OrdexaGo only — nothing is deleted on Meta).
+router.patch(
+  "/templates/:id/archive",
+  ah(async (req, res) => {
+    const d = validate(Joi.object({ archived: Joi.boolean().required() }), req.body);
+    const doc = await WaTemplate.findOneAndUpdate({ _id: idOk(req.params.id), organization: req.org }, { $set: { archived: d.archived, archivedAt: d.archived ? new Date() : null } }, { new: true });
+    if (!doc) throw new HttpError(404, "Template not found");
+    await audit.log(req, d.archived ? "wa_template_archived" : "wa_template_restored", { target: `marketing/templates/${doc._id}`, meta: { name: doc.name } });
+    res.send(doc);
+  })
+);
+// Send an approved template to a staff phone with sample values.
+router.post(
+  "/templates/:id/test",
+  ah(async (req, res) => {
+    const d = validate(Joi.object({ to: Joi.string().trim().required(), body: Joi.array().items(Joi.string().allow("").max(500)).max(20).default([]), header: Joi.string().allow("").max(1000), urlButton: Joi.string().allow("").max(500) }), req.body);
+    const doc = await WaTemplate.findOne({ _id: idOk(req.params.id), organization: req.org }).lean();
+    if (!doc) throw new HttpError(404, "Template not found");
+    if (doc.status !== "APPROVED") throw new HttpError(400, `Only approved templates can be sent (this one is ${String(doc.status || "not synced").toLowerCase()})`);
+    const { toWa } = require("../utils/marketing/phone");
+    const to = toWa(d.to);
+    if (!to) throw new HttpError(400, "Enter a valid WhatsApp number");
+    if (require("../config/sandbox").on) throw new HttpError(400, "Test copy: WhatsApp messages are never sent from here");
+    const i = await integrationOf(req.org);
+    if (!canWhatsApp(i)) throw new HttpError(400, "Connect WhatsApp in Marketing → Integrations first");
+    const W = require("../utils/marketing/whatsapp");
+    const header = doc.headerFormat && doc.headerFormat !== "TEXT" ? W.mediaHeader(doc.headerFormat, d.header) : d.header || undefined;
+    const urlIdx = (doc.buttons || []).findIndex((b) => b.type === "URL");
+    try {
+      const id = await W.sendTemplate(i, to, { name: doc.name, language: doc.language, body: d.body.slice(0, doc.bodyParams || 0), header, ...(d.urlButton ? { urlButton: d.urlButton, urlButtonIndex: Math.max(0, urlIdx) } : {}) });
+      await audit.log(req, "wa_template_test", { target: `marketing/templates/${doc._id}`, meta: { name: doc.name } });
+      res.send({ ok: true, messageId: id });
+    } catch (e) {
+      throw new HttpError(400, e.message);
+    }
+  })
+);
+
+/* ---------- contacts, consent and events (M1) ---------- */
+router.get(
+  "/contacts",
+  ah(async (req, res) => {
+    const { storeOrgFor } = require("../utils/marketing/match");
+    const org = await storeOrgFor(req.org);
+    const MarketingContact = require("../models/MarketingContact");
+    const q = String(req.query.q || "").trim().toLowerCase();
+    const src = String(req.query.source || "");
+    const cons = String(req.query.consent || ""); // e.g. whatsapp:granted
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const all = await MarketingContact.find({ organization: org }).sort({ updatedAt: -1 }).limit(50000).lean();
+    const digits = q.replace(/\D/g, "");
+    const rows = all.filter((c) => {
+      if (q && !(String(c.name || "").toLowerCase().includes(q) || String(c.email || "").includes(q) || (digits.length >= 4 && c.phone.includes(digits)))) return false;
+      if (src && !(c.sources || (c.orders ? ["order"] : [])).includes(src)) return false;
+      if (cons) {
+        const [ch, st] = cons.split(":");
+        if ((c.consent?.[ch]?.state || "none") !== st) return false;
+      }
+      return true;
+    });
+    res.send({ total: rows.length, page, items: rows.slice((page - 1) * 50, page * 50) });
+  })
+);
+router.get(
+  "/contacts/:phone",
+  ah(async (req, res) => {
+    const { storeOrgFor } = require("../utils/marketing/match");
+    const org = await storeOrgFor(req.org);
+    const { last10 } = require("../utils/marketing/phone");
+    const p = last10(req.params.phone);
+    if (!p) throw new HttpError(404, "Contact not found");
+    const MarketingContact = require("../models/MarketingContact");
+    const c = await MarketingContact.findOne({ organization: org, phone: p }).lean();
+    if (!c) throw new HttpError(404, "Contact not found");
+    const ConsentLog = require("../models/ConsentLog");
+    const MarketingEvent = require("../models/MarketingEvent");
+    const PushDevice = require("../models/PushDevice");
+    const values = [p, c.email].filter(Boolean);
+    const [consent, events, devices] = await Promise.all([
+      ConsentLog.find({ organization: { $in: [org, req.org] }, value: { $in: values } }).sort({ at: -1 }).limit(200).lean(),
+      MarketingEvent.find({ organization: org, phone: p }).sort({ at: -1 }).limit(200).lean(),
+      PushDevice.find({ organization: org, phone: p }, { token: 0, tokenHash: 0 }).sort({ createdAt: -1 }).lean(),
+    ]);
+    res.send({ contact: c, consent, events, devices });
+  })
+);
+// Staff record a customer's yes / no on a channel (e.g. asked on the phone).
+router.post(
+  "/contacts/:phone/consent",
+  ah(async (req, res) => {
+    const d = validate(Joi.object({ channel: Joi.string().valid("whatsapp", "email", "sms").required(), state: Joi.string().valid("granted", "revoked").required(), note: Joi.string().allow("").max(300).default("") }), req.body);
+    const { storeOrgFor } = require("../utils/marketing/match");
+    const org = await storeOrgFor(req.org);
+    const MarketingContact = require("../models/MarketingContact");
+    const { last10 } = require("../utils/marketing/phone");
+    const c = await MarketingContact.findOne({ organization: org, phone: last10(req.params.phone) }).lean();
+    if (!c) throw new HttpError(404, "Contact not found");
+    const value = d.channel === "email" ? c.email : c.phone;
+    if (!value) throw new HttpError(400, "This contact has no email address");
+    const C = require("../utils/marketing/contacts");
+    // Opt-outs live with the company that sends; for Shiraz that's the store company itself.
+    await C.setConsent(req.org, { channel: d.channel, value, state: d.state, source: "staff", note: d.note, by: req.user?.name || "" });
+    if (String(org) !== String(req.org)) await MarketingContact.updateOne({ _id: c._id }, { $set: { [`consent.${d.channel}`]: { state: d.state, source: "staff", at: new Date() } } });
+    await audit.log(req, "consent_recorded", { target: "marketing/contacts", meta: { channel: d.channel, state: d.state } });
+    res.send({ ok: true });
+  })
+);
+router.get(
+  "/events",
+  ah(async (req, res) => {
+    const { storeOrgFor } = require("../utils/marketing/match");
+    const org = await storeOrgFor(req.org);
+    const MarketingEvent = require("../models/MarketingEvent");
+    const EVS = require("../utils/marketing/eventStore");
+    const q = { organization: org, ...(req.query.kind ? { kind: String(req.query.kind) } : {}) };
+    const items = await MarketingEvent.find(q).sort({ at: -1 }).limit(Math.min(500, Number(req.query.limit) || 200)).lean();
+    res.send({ kinds: EVS.ALL_KINDS, items });
+  })
+);
+// Customer-app push: settings and a test send to one phone's devices.
+router.post(
+  "/push/test",
+  ah(async (req, res) => {
+    const d = validate(Joi.object({ phone: Joi.string().trim().required(), title: Joi.string().trim().min(1).max(120).required(), body: Joi.string().trim().min(1).max(500).required() }), req.body);
+    const { storeOrgFor } = require("../utils/marketing/match");
+    const org = await storeOrgFor(req.org);
+    const r = await require("../utils/marketing/push").sendToPhone(org, d.phone, { title: d.title, body: d.body, data: { kind: "test" }, source: "test" });
+    if (!r.devices) throw new HttpError(400, "This phone has no app devices that can receive notifications");
+    await audit.log(req, "push_test", { target: "marketing/push", meta: { devices: r.devices, sent: r.sent } });
+    res.send(r);
   })
 );
 
@@ -575,7 +768,7 @@ router.post(
   "/optouts",
   ah(async (req, res) => {
     const d = validate(Joi.object({ channel: Joi.string().valid("whatsapp", "email").required(), value: Joi.string().required(), note: Joi.string().allow("").max(200) }), req.body);
-    const r = await require("../utils/marketing/optout").optOut(req.org, d.channel, d.value, "staff", d.note || "");
+    const r = await require("../utils/marketing/optout").optOut(req.org, d.channel, d.value, "staff", d.note || "", { by: req.user?.name || "" });
     if (!r) throw new HttpError(400, d.channel === "whatsapp" ? "Enter a valid phone number" : "Enter a valid email address");
     await audit.log(req, "optout_added", { target: "marketing/optouts", meta: { channel: d.channel } });
     res.status(201).send(r);
@@ -584,7 +777,8 @@ router.post(
 router.delete(
   "/optouts/:id",
   ah(async (req, res) => {
-    await OptOut.deleteOne({ _id: idOk(req.params.id), organization: req.org });
+    const row = await OptOut.findOne({ _id: idOk(req.params.id), organization: req.org }).lean();
+    if (row) await require("../utils/marketing/optout").optIn(req.org, row.channel, row.value, { source: "staff", by: req.user?.name || "" });
     await audit.log(req, "optout_removed", { target: "marketing/optouts" });
     res.send({ ok: true });
   })

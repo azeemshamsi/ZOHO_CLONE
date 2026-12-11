@@ -141,6 +141,8 @@ const NAV = [
       { to: "/marketing/automations", label: "Automations" },
       { to: "/marketing/abandoned-carts", label: "Abandoned carts" },
       { to: "/marketing/journeys", label: "Journeys" },
+      { to: "/marketing/contacts", label: "Contacts" },
+      { to: "/marketing/templates", label: "Templates" },
       { to: "/marketing/auto-replies", label: "Auto-replies" },
       { to: "/marketing/ai-training", label: "AI training" },
       { to: "/marketing/integrations", label: "Integrations" },

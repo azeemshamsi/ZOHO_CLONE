@@ -75,7 +75,7 @@ async function listTemplates(i) {
   const out = [];
   let after;
   for (let page = 0; page < 20; page++) {
-    const j = await graph(i.meta.token, "GET", `${i.meta.wabaId}/message_templates`, { query: { fields: "id,name,language,status,category,components", limit: 100, after } });
+    const j = await graph(i.meta.token, "GET", `${i.meta.wabaId}/message_templates`, { query: { fields: "id,name,language,status,category,components,rejected_reason", limit: 100, after } });
     for (const t of j.data || []) {
       const comps = t.components || [];
       const body = comps.find((c) => c.type === "BODY");
@@ -84,7 +84,7 @@ async function listTemplates(i) {
       // Keep only what OrdexaGo uses (type, format, text): Meta's examples hold arrays inside arrays, which the
       // Oracle database's MongoDB API refuses to store.
       const slim = comps.map((c) => ({ type: c.type, ...(c.format ? { format: c.format } : {}), ...(c.text ? { text: String(c.text) } : {}) }));
-      out.push({ externalId: t.id, name: t.name, language: t.language, status: t.status, category: t.category, components: slim, bodyParams: countVars(body?.text), headerParams: header?.format === "TEXT" ? countVars(header.text) : 0, headerFormat: header?.format || "", buttons: (btns?.buttons || []).map((b) => ({ type: String(b.type || ""), text: String(b.text || ""), url: String(b.url || "") })) });
+      out.push({ externalId: t.id, name: t.name, language: t.language, status: t.status, category: t.category, rejectedReason: t.rejected_reason && t.rejected_reason !== "NONE" ? String(t.rejected_reason) : "", components: slim, bodyParams: countVars(body?.text), headerParams: header?.format === "TEXT" ? countVars(header.text) : 0, headerFormat: header?.format || "", buttons: (btns?.buttons || []).map((b) => ({ type: String(b.type || ""), text: String(b.text || ""), url: String(b.url || "") })) });
     }
     after = j.paging?.cursors?.after;
     if (!j.paging?.next || !after) break;

@@ -239,6 +239,44 @@ async function main() {
   admin.status = "active";
   await admin.save();
   await Membership.updateOne({ user: admin._id, organization: org._id }, { $set: { role: "admin", status: "active" } }, { upsert: true });
+  /* M1: app events and push devices */
+  {
+    const at = (min) => new Date(Date.now() - min * 60000).toISOString();
+    const phA = PH(40);
+    const ev = (id, o = {}) => ({ id: `${id}_${runId}`, kind: "cart_abandoned", phone: phA, occurred_at: at(5), data: { value: 4999, currency: "INR", items: [{ sku: "TEST-CHAIR-01", title: "Test chair", quantity: 1, price: 4999 }] }, ...o });
+    await expect("M1 POST /events: cart_abandoned accepted → 201", "POST", "/events", 201, { body: ev("cart1") }, (r) => (r.body.data.status === "accepted" && r.body.data.event_id ? true : r.body.data.status));
+    await expect("M1 POST /events: the same id again → 200 duplicate", "POST", "/events", 200, { body: ev("cart1") }, (r) => (r.body.data.status === "duplicate" ? true : r.body.data.status));
+    await expect("M1 POST /events: same kind + phone within 48 h → 200 suppressed", "POST", "/events", 200, { body: ev("cart2", { occurred_at: at(2) }) }, (r) => (r.body.data.status === "suppressed" ? true : r.body.data.status));
+    await expect("M1 POST /events: older than 3 days → 200 too_old (not stored)", "POST", "/events", 200, { body: ev("cart3", { occurred_at: at(4 * 1440) }) }, (r) => (r.body.data.status === "too_old" && r.body.data.event_id === null ? true : r.body.data.status));
+    await expect("M1 POST /events: checkout_abandoned is its own kind → 201", "POST", "/events", 201, { body: ev("chk1", { kind: "checkout_abandoned", data: { value: 4999, url: "https://woodentwist.com/checkouts/x" } }) });
+    await expect("M1 POST /events: back_in_stock_request → 201", "POST", "/events", 201, { body: ev("bis1", { kind: "back_in_stock_request", data: { product: { sku: "TEST-SHELF-03", title: "Test shelf" } } }) });
+    await expect("M1 POST /events: signed_up with consent answers → 201", "POST", "/events", 201, { body: ev("sign1", { kind: "signed_up", phone: PH(41), email: `signup.${runId}@example.invalid`, name: "Self Test", data: {}, consent: { whatsapp: true, email: false } }) });
+    await expect("M1 POST /events: unknown kind → 400 invalid_request", "POST", "/events", 400, { body: ev("bad1", { kind: "bought_a_sofa" }) }, (r) => (r.body.error.code === "invalid_request" ? true : r.body.error.code));
+    await expect("M1 POST /events: bad phone → 400 invalid_phone", "POST", "/events", 400, { body: ev("bad2", { phone: "12345" }) }, (r) => (r.body.error.code === "invalid_phone" ? true : r.body.error.code));
+    await expect("M1 POST /events: consent only with signed_up → 400", "POST", "/events", 400, { body: ev("bad3", { consent: { whatsapp: true } }) });
+    await expect("M1 POST /events: in the future → 400", "POST", "/events", 400, { body: ev("bad4", { occurred_at: new Date(Date.now() + 3600000).toISOString() }) });
+    await expect("M1 POST /events: read-only key → 403", "POST", "/events", 403, { body: ev("ro1"), key: roKey });
+    const tok = `ExponentPushToken[selftest${runId}abcdef]`;
+    await expect("M1 POST /push-devices: not an Expo token → 400 invalid_push_token", "POST", "/push-devices", 400, { body: { phone: PH(42), token: "fcm-abc", platform: "android" } }, (r) => (r.body.error.code === "invalid_push_token" ? true : r.body.error.code));
+    await expect("M1 POST /push-devices: register → 201 (token never sent back)", "POST", "/push-devices", 201, { body: { phone: PH(42), token: tok, platform: "android", device_id: "selftest-device", app_version: "2.4.0" } }, (r) => (r.body.data.active === true && r.body.data.token === undefined && r.body.data.phone === `+91${PH(42)}` ? true : JSON.stringify(r.body.data)));
+    await expect("M1 POST /push-devices: the same token again → 200 (updated, not doubled)", "POST", "/push-devices", 200, { body: { phone: PH(42), token: tok, platform: "android", app_version: "2.4.1" } }, (r) => (r.body.data.app_version === "2.4.1" ? true : r.body.data.app_version));
+    await expect("M1 GET /push-devices?phone=", "GET", `/push-devices?phone=${PH(42)}`, 200, {}, (r) => (r.body.data.length === 1 ? true : r.body.data.length));
+    const tok2 = `ExponentPushToken[selftest${runId}offoff]`;
+    await expect("M1 POST /push-devices: enabled false → switched off (kept)", "POST", "/push-devices", 201, { body: { phone: PH(43), token: tok2, platform: "ios", enabled: false } }, (r) => (r.body.data.active === false && r.body.data.off_reason === "app_disabled" ? true : JSON.stringify(r.body.data)));
+    // Order changes land in the event store.
+    const eo = await mk(PH(44), "cod", [{ sku: "TEST-CHAIR-01", price: 4999 }], 1);
+    for (const to of ["ready_to_ship", "shipped", "out_for_delivery", "delivered"]) await call("POST", `/sandbox/orders/${eo.id}/advance`, { body: { to } });
+    await sleep(3000);
+    const MarketingEvent = require("../src/models/MarketingEvent");
+    const kinds = (await MarketingEvent.find({ organization: org._id, phone: PH(44) }).lean()).map((e) => e.kind);
+    check("M1 event store: the order's changes are stored once each", ["order_placed", "order_booked", "order_shipped", "out_for_delivery", "order_delivered"].every((k) => kinds.filter((x) => x === k).length === 1), kinds.join(", "));
+    const ConsentLog = require("../src/models/ConsentLog");
+    const sc = await ConsentLog.find({ organization: org._id, value: { $in: [PH(41), `signup.${runId}@example.invalid`] } }).lean();
+    check("M1 consent: the sign-up's answers are in the history (WhatsApp yes, email no, source app)", sc.some((c) => c.channel === "whatsapp" && c.state === "granted" && c.source === "app") && sc.some((c) => c.channel === "email" && c.state === "revoked"), JSON.stringify(sc.map((c) => `${c.channel}:${c.state}:${c.source}`)));
+    const push = await ConsentLog.findOne({ organization: org._id, channel: "push", value: PH(42) }).lean();
+    check("M1 consent: a registered device = push consent from the app", push?.state === "granted" && push.source === "app", JSON.stringify(push));
+  }
+
   if (admin) {
     const tok = admin.generateAuthToken(true);
     const staff = async (method, path, body) => {
@@ -662,6 +700,50 @@ async function main() {
       check("refund instead: replacement cancelled → refund to issue, credit note for that item", w7?.stage === "refund_pending" && !!cn7 && cn7.lineItems.length === 1 && cn7.lineItems[0].quantity === 1, `${w7?.stage} · ${JSON.stringify(w7?.credit || null)}`);
       const pay1 = await staff("POST", `/returns/${cv.body.refund._id}/refund-issued`, { ref: "SC-7" });
       check("refund instead: now it can be paid → refunded", pay1.status === 200 && pay1.body.stage === "refunded", `HTTP ${pay1.status} ${pay1.body.message || ""}`);
+    }
+    /* ---- M1 (staff side): contacts, consent, events, WhatsApp templates, app push ---- */
+    {
+      const mk1 = async (method, path, body) => {
+        const r = await fetch(`http://127.0.0.1:${process.env.PORT || 8090}/api/marketing${path}`, { method, headers: { authorization: `Bearer ${tok}`, "content-type": "application/json", "x-org": String(org._id) }, body: body ? JSON.stringify(body) : undefined });
+        return { status: r.status, body: await r.json().catch(() => ({})) };
+      };
+      const phA = PH(40);
+      const ct = await mk1("GET", `/contacts/${phA}`);
+      check("M1 staff: contact made by the app event, with its timeline", ct.status === 200 && (ct.body.contact?.sources || []).includes("app") && ct.body.events?.some((e) => e.kind === "cart_abandoned"), `HTTP ${ct.status} ${JSON.stringify(ct.body.contact?.sources || ct.body.message)}`);
+      const list = await mk1("GET", `/contacts?q=${phA.slice(-6)}`);
+      check("M1 staff: contact list search by phone", list.status === 200 && list.body.items?.length === 1, `HTTP ${list.status} ${list.body.total}`);
+      const cs = await mk1("POST", `/contacts/${phA}/consent`, { channel: "whatsapp", state: "revoked", note: "asked on the phone (self-test)" });
+      const ct2 = await mk1("GET", `/contacts/${phA}`);
+      check("M1 staff: consent recorded by staff → opted out, in the history", cs.status === 200 && ct2.body.contact?.consent?.whatsapp?.state === "revoked" && ct2.body.consent?.some((c) => c.source === "staff" && c.state === "revoked"), `HTTP ${cs.status} ${JSON.stringify(ct2.body.contact?.consent || {})}`);
+      const oo = await require("../src/models/OptOut").exists({ organization: org._id, channel: "whatsapp", value: phA });
+      check("M1 staff: …and the opt-out list has it (every send checks it)", !!oo);
+      const back = await mk1("POST", `/contacts/${phA}/consent`, { channel: "whatsapp", state: "granted", note: "said yes again" });
+      const oo2 = await require("../src/models/OptOut").exists({ organization: org._id, channel: "whatsapp", value: phA });
+      check("M1 staff: consent granted by staff lifts the opt-out", back.status === 200 && !oo2);
+      const evs = await mk1("GET", "/events?limit=500");
+      check("M1 staff: event store list with kinds", evs.status === 200 && !!evs.body.kinds?.order_placed && evs.body.items?.length > 0, `HTTP ${evs.status}`);
+      const tname = `selftest_${runId}`;
+      const tpl = { name: tname, language: "en", category: "UTILITY", header: { format: "TEXT", text: "Order {{1}}", sample: "#1001" }, body: "Hi {{1}}, your order {{2}} has been shipped.", samples: ["Asha", "#1001"], footer: "Wooden Twist", buttons: [{ type: "URL", text: "Track", url: "https://test.ordexago.com/t/{{1}}", sample: "abc123" }, { type: "QUICK_REPLY", text: "Talk to us" }] };
+      const chk = await mk1("POST", "/templates/check", { ...tpl, body: "{{1}} your order" });
+      check("M1 templates: check finds Meta's rule problems before sending", chk.status === 200 && chk.body.problems?.some((x) => /start or end/.test(x)), JSON.stringify(chk.body.problems || chk.body));
+      const bad = await mk1("POST", "/templates", { ...tpl, name: "Bad Name" });
+      check("M1 templates: a template breaking the rules → 400 with the reason", bad.status === 400 && /lower-case/.test(bad.body.message || ""), `HTTP ${bad.status} ${bad.body.message || ""}`);
+      const made = await mk1("POST", "/templates", tpl);
+      check("M1 templates: made in OrdexaGo (test copy: saved, not sent to Meta)", made.status === 201 && made.body.status === "SANDBOX" && made.body.origin === "ordexago" && made.body.bodyParams === 2, `HTTP ${made.status} ${made.body.message || made.body.status}`);
+      const dup = await mk1("POST", "/templates", tpl);
+      check("M1 templates: the same name + language twice → 409", dup.status === 409, `HTTP ${dup.status}`);
+      const ed = await mk1("PUT", `/templates/${made.body._id}`, { ...tpl, body: "Hi {{1}}, your order {{2}} is on its way." });
+      check("M1 templates: edit", ed.status === 200 && /on its way/.test(ed.body.draft?.body || ""), `HTTP ${ed.status} ${ed.body.message || ""}`);
+      const ts = await mk1("POST", `/templates/${made.body._id}/test`, { to: "9000000001", body: ["Asha", "#1001"] });
+      check("M1 templates: test send refused unless approved (and never from the test copy)", ts.status === 400, `HTTP ${ts.status} ${ts.body.message || ""}`);
+      const ar = await mk1("PATCH", `/templates/${made.body._id}/archive`, { archived: true });
+      const cur = await mk1("GET", "/templates");
+      const all = await mk1("GET", "/templates?all=1");
+      check("M1 templates: archived → hidden from pickers, kept (never deleted)", ar.status === 200 && !cur.body.some((t) => t.name === tname) && all.body.some((t) => t.name === tname && t.archived), `HTTP ${ar.status}`);
+      const pt = await mk1("POST", "/push/test", { phone: PH(42), title: "Self-test", body: "Hello from the test copy" });
+      check("M1 push: test push to the app device (test copy: recorded, not sent)", pt.status === 200 && pt.body.devices === 1 && pt.body.sandbox === true, `HTTP ${pt.status} ${JSON.stringify(pt.body)}`);
+      const none = await mk1("POST", "/push/test", { phone: PH(49), title: "x", body: "y" });
+      check("M1 push: a phone without app devices → 400", none.status === 400, `HTTP ${none.status}`);
     }
     /* ---- Connect with Amazon (OAuth): addresses, and a callback with a wrong state is refused ---- */
     {

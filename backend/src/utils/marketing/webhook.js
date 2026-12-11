@@ -158,6 +158,12 @@ function parsePayload(body) {
   for (const entry of body?.entry || []) {
     if (obj === "whatsapp_business_account") {
       for (const ch of entry.changes || []) {
+        // A template was approved / rejected / paused (Marketing → Templates).
+        if (ch.field === "message_template_status_update") {
+          const v = ch.value || {};
+          push({ channel: "whatsapp", type: "template_status", wabaId: String(entry.id || ""), templateId: String(v.message_template_id || ""), name: v.message_template_name || "", language: v.message_template_language || "", status: v.event || "", reason: v.reason || "", at: new Date() });
+          continue;
+        }
         if (ch.field !== "messages") continue;
         const v = ch.value || {};
         const base = { wabaId: String(entry.id || ""), phoneNumberId: String(v.metadata?.phone_number_id || "") };

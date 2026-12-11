@@ -71,6 +71,7 @@ export function Integrations() {
   const [m, setM] = useState({});
   const [g, setG] = useState({});
   const [mb, setMb] = useState({});
+  const [expo, setExpo] = useState("");
   const [pg, setPg] = useState({ appId: "", secret: "", env: "production" });
   const [busy, setBusy] = useState("");
   const [results, setResults] = useState(null);
@@ -299,6 +300,37 @@ export function Integrations() {
             {d.cashfree?.pg && <button className="btn btn-danger" disabled={!!busy} onClick={() => run("pgdel", () => api.delete("/integrations/cashfree-pg").then((r) => apply(r.data)), "Cashfree payment links disconnected")}>Disconnect</button>}
           </div>
         )}
+      </div>
+      <div className="card" style={{ marginTop: 18 }}>
+        <div className="card-head">
+          <h3>Customer app — push notifications</h3>
+          {d.expo?.connectedAt ? <span className="pill pill-green">Set up</span> : <span className="pill">Works without setup</span>}
+        </div>
+        <p className="muted small">The app registers each phone's Expo push token with OrdexaGo (customer-app API, <code>POST /push-devices</code>). OrdexaGo sends through Expo's push service; phones that removed the app or turned notifications off are switched off automatically. An <b>Expo access token</b> is only needed if “enhanced push security” is on in the Expo project (expo.dev → project → Access tokens). Send a test from Marketing → Contacts.</p>
+        {writable && (
+          <div className="form-grid int-grid">
+            <Field label="Expo access token (optional)" hint={d.expo?.hasToken ? "Saved — leave empty to keep it" : ""}><input type="password" autoComplete="new-password" value={expo} onChange={(e) => setExpo(e.target.value.trim())} placeholder={d.expo?.hasToken ? "••••••••" : ""} /></Field>
+          </div>
+        )}
+        {writable && (
+          <div className="row-actions">
+            <button className="btn btn-primary" disabled={!!busy || (!expo && d.expo?.hasToken)} onClick={() => run("expo", () => api.put("/integrations/expo", { accessToken: expo }).then((r) => { apply(r.data); setExpo(""); }), "Saved")}>{busy === "expo" ? "Saving…" : "Save"}</button>
+            {d.expo?.hasToken && <button className="btn btn-danger" disabled={!!busy} onClick={() => run("expodel", () => api.delete("/integrations/expo").then((r) => apply(r.data)), "Expo access token removed")}>Remove token</button>}
+          </div>
+        )}
+      </div>
+      <div className="card" style={{ marginTop: 18 }}>
+        <div className="card-head">
+          <h3>Brevo — bounces, complaints, unsubscribes</h3>
+          {d.brevo?.lastAt ? <span className="pill pill-green">Receiving</span> : d.brevo?.webhookUrl ? <span className="pill pill-amber">Waiting for Brevo</span> : <span className="pill">Not set up</span>}
+        </div>
+        <p className="muted small">So marketing email never goes to addresses that bounced, complained or unsubscribed: Brevo → <b>Transactional → Settings → Webhook</b> (and Marketing → Settings → Webhooks for campaigns) → add this URL with the events <i>Hard bounce, Invalid email, Blocked, Spam / complaint, Unsubscribed</i>. Each one is added to the opt-out list and the contact's consent history.</p>
+        {d.brevo?.webhookUrl ? (
+          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}><code className="small" style={{ wordBreak: "break-all" }}>{d.brevo.webhookUrl}</code> <button className="link-btn" onClick={() => copy(d.brevo.webhookUrl)}>Copy</button></div>
+        ) : (
+          writable && <button className="btn" disabled={!!busy} onClick={() => run("brevo", () => api.post("/integrations/brevo-webhook").then((r) => apply(r.data)), "Webhook address made")}>Make the webhook address</button>
+        )}
+        {d.brevo?.lastAt && <p className="small muted">Last event {when(d.brevo.lastAt)}.</p>}
       </div>
       <Confirm
         open={!!confirm}

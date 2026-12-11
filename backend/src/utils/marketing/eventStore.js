@@ -1,0 +1,200 @@
+/**
+ * M1 — the event store (MarketingEvent): one row per thing that happened, for journeys (M2), segments and the
+ * contact timeline. Sources:
+ *   orders   — the ShopifyOrder change bus: placed, cancelled, booked, shipped, out for delivery, delivery attempted,
+ *              delivered, RTO (every way an order changes: Shopify sync, courier tracking, staff, the app API)
+ *   carts    — Cashfree One Click Checkout abandoned carts (utils/marketing/abandoned.js)
+ *   returns  — return requests and their stages (utils/integration/events.js returnEvent)
+ *   app      — the customer app's POST /api/integration/v1/events (cart / checkout abandoned, back in stock,
+ *              signed up), with the agreed rules: unique id, nothing older than 3 days, one per kind per phone per 48 h
+ * A row is written once per `uniqueId` (the database's unique index makes a repeat a no-op), never edited or deleted.
+ */
+const MarketingEvent = require("../../models/MarketingEvent");
+const { last10, cleanEmail } = require("./phone");
+
+const HOUR = 3600000;
+const APP_KINDS = {
+  signed_up: "Signed up in the app",
+  cart_abandoned: "Left items in the app cart",
+  checkout_abandoned: "Started checkout in the app but didn't pay",
+  back_in_stock_request: "Asked to be told when a product is back in stock",
+};
+const ORDER_KINDS = {
+  order_placed: "Order placed",
+  order_cancelled: "Order cancelled",
+  order_booked: "Courier booked",
+  order_shipped: "Shipped",
+  out_for_delivery: "Out for delivery",
+  delivery_attempted: "Delivery attempted (failed)",
+  order_delivered: "Delivered",
+  order_rto: "Returned to origin (RTO)",
+};
+const OTHER_KINDS = { checkout_abandoned_web: "Abandoned checkout (website)", return_event: "Return update" };
+const APP_MAX_AGE = 3 * 24 * HOUR;
+const APP_ONE_PER = 48 * HOUR;
+
+// Keep props flat and small: the Oracle database refuses arrays inside arrays in Mixed fields.
+function flat(v, depth = 0) {
+  if (v == null || typeof v !== "object") return typeof v === "string" ? v.slice(0, 1000) : v;
+  if (Array.isArray(v)) return depth > 1 ? undefined : v.slice(0, 50).map((x) => (Array.isArray(x) ? undefined : flat(x, depth + 1))).filter((x) => x !== undefined && !(typeof x === "object" && x && !Object.keys(x).length));
+  if (depth > 2) return undefined;
+  const out = {};
+  for (const [k, x] of Object.entries(v).slice(0, 40)) {
+    const f = flat(x, depth + 1);
+    if (f !== undefined) out[String(k).replace(/[.$]/g, "_").slice(0, 60)] = f;
+  }
+  return out;
+}
+
+/**
+ * Write one event. Returns { status: "accepted" | "duplicate", event }.
+ * A duplicate (same uniqueId) returns the stored event unchanged.
+ */
+async function record(org, { kind, source = "", uniqueId, phone, email, name, order, orderName, value, props, at = new Date(), state = "accepted", reason = "" }) {
+  if (!kind || !uniqueId) throw new Error("An event needs a kind and a unique id");
+  const doc = {
+    organization: org,
+    kind,
+    source,
+    uniqueId: String(uniqueId).slice(0, 200),
+    phone: last10(phone),
+    email: cleanEmail(email),
+    name: String(name || "").slice(0, 120),
+    ...(order ? { order } : {}),
+    orderName: String(orderName || ""),
+    ...(value != null && !isNaN(Number(value)) ? { value: Number(value) } : {}),
+    props: flat(props || {}),
+    at,
+    state,
+    reason,
+  };
+  const prior = await MarketingEvent.findOne({ organization: org, uniqueId: doc.uniqueId }).lean();
+  if (prior) return { status: "duplicate", event: prior };
+  let ev;
+  try {
+    ev = (await MarketingEvent.create(doc)).toObject();
+  } catch (e) {
+    const again = await MarketingEvent.findOne({ organization: org, uniqueId: doc.uniqueId }).lean();
+    if (again) return { status: "duplicate", event: again };
+    throw e;
+  }
+  if (doc.phone && state === "accepted")
+    await require("./contacts")
+      .upsertContact(org, { phone: doc.phone, email: doc.email, name: doc.name, source: source === "app" ? "app" : source === "cashfree" ? "checkout" : "order", eventAt: at, ...(kind === "signed_up" ? { appSignedUpAt: at } : {}) })
+      .catch((e) => console.error(`[events] contact: ${e.message}`));
+  return { status: "accepted", event: ev };
+}
+
+/* ---------- the customer app (POST /events) ---------- */
+
+/**
+ * The agreed rules for app events, in order:
+ *   1. the same id again → "duplicate" (the first answer stands)
+ *   2. happened more than 3 days ago → "too_old" (not stored)
+ *   3. another accepted event of the same kind for the same phone in the last 48 h → "suppressed" (stored, so its
+ *      id is recognised if sent again, but it never starts a journey)
+ *   4. otherwise "accepted"
+ */
+async function fromApp(org, e, now = Date.now()) {
+  const uniqueId = `app:${e.id}`;
+  const prior = await MarketingEvent.findOne({ organization: org, uniqueId }).lean();
+  if (prior) return { status: "duplicate", event: prior };
+  const at = new Date(e.occurred_at);
+  if (now - at.getTime() > APP_MAX_AGE) return { status: "too_old", event: null };
+  const phone = last10(e.phone);
+  const recent = await MarketingEvent.findOne({ organization: org, kind: e.kind, phone, state: "accepted", at: { $gt: new Date(at.getTime() - APP_ONE_PER) } }).lean();
+  const suppressed = recent && Math.abs(new Date(recent.at).getTime() - at.getTime()) < APP_ONE_PER;
+  const props = { ...(e.data || {}) };
+  const r = await record(org, { kind: e.kind, source: "app", uniqueId, phone, email: e.email, name: e.name, value: e.data?.value, props, at, state: suppressed ? "suppressed" : "accepted", reason: suppressed ? "one_per_48h" : "" });
+  if (r.status === "duplicate") return r;
+  if (suppressed) return { status: "suppressed", event: r.event };
+  // Sign-up: the app's consent answers go into the consent history.
+  if (e.kind === "signed_up" && e.consent) {
+    const C = require("./contacts");
+    for (const ch of ["whatsapp", "email", "sms"]) {
+      if (typeof e.consent[ch] !== "boolean") continue;
+      const value = ch === "email" ? e.email : phone;
+      await C.setConsent(org, { channel: ch, value, state: e.consent[ch] ? "granted" : "revoked", source: "app", at }).catch((x) => console.error(`[events] consent: ${x.message}`));
+    }
+  }
+  return { status: "accepted", event: r.event };
+}
+
+/* ---------- orders (change bus) ---------- */
+
+const phoneOf = (o) => [o.customer?.phone, o.shippingAddress?.phone, o.billingAddress?.phone].map(last10).find(Boolean) || "";
+
+// The events an order change makes: [[kind, uniqueSuffix]].
+function orderKinds(ch, o) {
+  if (ch.isNew) return o.status === "cancelled" ? [["order_placed", ""], ["order_cancelled", ""]] : [["order_placed", ""]];
+  const out = [];
+  if (ch.prevStatus !== ch.status) {
+    const k = { cancelled: "order_cancelled", ready_to_ship: o.shipment?.awb ? "order_booked" : "", shipped: "order_shipped", delivered: "order_delivered", rto: "order_rto" }[ch.status];
+    if (k) out.push([k, k === "order_booked" ? `:${o.shipment.awb}` : ""]);
+  }
+  if (ch.prevTrack !== ch.track && ch.track === "out_for_delivery" && !["delivered", "rto", "cancelled"].includes(ch.status)) out.push(["out_for_delivery", ""]);
+  if ((ch.ndr || 0) > (ch.prevNdr || 0)) out.push(["delivery_attempted", `:${ch.ndr}`]);
+  return out;
+}
+
+async function onOrder(o, ch) {
+  for (const [kind, suffix] of orderKinds(ch, o)) {
+    const at = kind === "order_placed" ? new Date(o.orderDate || o.createdAt || Date.now()) : new Date();
+    // out_for_delivery can happen once per day of attempts: one row per order per day.
+    const uid = kind === "out_for_delivery" ? `order:${o._id}:${kind}:${new Date().toISOString().slice(0, 10)}` : `order:${o._id}:${kind}${suffix}`;
+    await record(o.organization, {
+      kind,
+      source: o.channel && o.channel !== "shopify" ? o.channel : "shopify",
+      uniqueId: uid,
+      phone: phoneOf(o),
+      email: o.customer?.email,
+      name: o.customer?.name || o.shippingAddress?.name,
+      order: o._id,
+      orderName: o.name,
+      value: o.total,
+      props: { payment: o.paymentMode || "", channel: o.channel || "shopify", status: o.status, awb: o.shipment?.awb || "", courier: o.shipment?.courierName || "", city: o.shippingAddress?.city || "", state: o.shippingAddress?.state || "" },
+      at,
+    });
+  }
+}
+
+/* ---------- abandoned carts (Cashfree) and returns ---------- */
+
+async function fromCart(org, cart) {
+  if (!cart?.cartId) return null;
+  return record(org, {
+    kind: "checkout_abandoned_web",
+    source: "cashfree",
+    uniqueId: `cart:${cart.cartId}`,
+    phone: cart.phone,
+    email: cart.email,
+    name: cart.name,
+    value: cart.total,
+    props: { items: (cart.items || []).map((i) => ({ name: i.name, sku: i.sku, quantity: i.quantity, price: i.price })), coupon: cart.coupon || "", url: cart.url || "" },
+    at: new Date(cart.at || Date.now()),
+  });
+}
+
+async function fromReturn(r, event) {
+  const last = (r.history || [])[(r.history || []).length - 1];
+  return record(r.organization, {
+    kind: "return_event",
+    source: "returns",
+    uniqueId: `return:${r._id}:${event}:${r.status}`,
+    phone: r.phoneNorm,
+    order: r.order,
+    orderName: r.orderName,
+    props: { event, number: r.number || "", status: r.status || "", type: r.type || "" },
+    at: last?.at ? new Date(last.at) : new Date(),
+  });
+}
+
+let listening = false;
+function listen() {
+  if (listening) return;
+  listening = true;
+  require("./orderEvents").bus.on("change", (doc, ch) => onOrder(doc, ch).catch((e) => console.error(`[events] order ${doc?.name}: ${e.message}`)));
+}
+
+const ALL_KINDS = { ...ORDER_KINDS, ...APP_KINDS, ...OTHER_KINDS };
+module.exports = { APP_KINDS, ORDER_KINDS, ALL_KINDS, APP_MAX_AGE, APP_ONE_PER, flat, record, fromApp, orderKinds, onOrder, fromCart, fromReturn, listen };

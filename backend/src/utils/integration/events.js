@@ -44,11 +44,13 @@ function listen() {
   if (listening) return;
   listening = true;
   require("../marketing/orderEvents").bus.on("change", onChange);
+  require("../marketing/eventStore").listen(); // M1 event store (also started by the marketing scheduler; once only)
 }
 
 // Returns and reviews
 async function returnEvent(r, event) {
   const { numId: n } = require("./serialize");
+  await require("../marketing/eventStore").fromReturn(r, event).catch((e) => console.error(`[events] return: ${e.message}`));
   const last = (r.history || [])[r.history.length - 1];
   await enqueue(r.organization, event, {
     return_id: String(r._id),

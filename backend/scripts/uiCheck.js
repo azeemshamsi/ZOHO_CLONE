@@ -398,6 +398,48 @@ async function main() {
   } catch (e) {
     check("phone width screens", false, e.message.split("\n")[0]);
   }
+  /* M1 screens: Contacts (timeline, consent) and Templates (form with live rule check) */
+  try {
+    const cph = String(9300000000 + crypto.randomInt(0, 9999999));
+    await call("POST", "/events", { body: { id: `ui_${run}_1`, kind: "cart_abandoned", phone: cph, name: "UI Contact", occurred_at: new Date(Date.now() - 60000).toISOString(), data: { value: 3499 } } });
+    await call("POST", "/push-devices", { body: { phone: cph, token: `ExponentPushToken[uicheck${run}abcdef]`, platform: "android" } });
+    await page.goto(`${APP}/marketing/contacts`, { waitUntil: "networkidle" });
+    await page.getByPlaceholder("Name, email or phone").fill(cph.slice(-6));
+    await page.waitForTimeout(1200);
+    check("M1 Contacts: the app's contact is listed", await page.locator("tr", { hasText: cph }).isVisible(), cph);
+    await page.locator("tr", { hasText: cph }).click();
+    await page.waitForTimeout(1200);
+    check("M1 Contacts: timeline shows the app event", await page.locator(".modal").getByText("cart abandoned").isVisible());
+    check("M1 Contacts: app device listed", await page.locator(".modal").getByText("android").isVisible());
+    await shot("m1-contact");
+    await page.locator(".modal").getByRole("button", { name: "Close" }).first().click();
+    await page.goto(`${APP}/marketing/templates`, { waitUntil: "networkidle" });
+    await page.getByRole("button", { name: "+ New template" }).click();
+    await page.waitForTimeout(500);
+    const modal = page.locator(".modal");
+    await modal.locator("textarea").fill("{{1}} your order is ready");
+    await page.waitForTimeout(1500);
+    check("M1 Templates: rule problems shown while typing", await modal.getByText(/start or end with a variable/).isVisible());
+    await shot("m1-template-form");
+    await modal.getByRole("button", { name: "Close" }).first().click();
+    const m2 = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+    await m2.addInitScript(([t, oid]) => {
+      localStorage.setItem("mgi_token", t);
+      localStorage.setItem("ordexago_org", oid);
+    }, [token, String(org._id)]);
+    const mp2 = await m2.newPage();
+    mp2.on("pageerror", (e) => consoleErrors.push(`page error (phone): ${e.message.slice(0, 200)}`));
+    await mp2.goto(`${APP}/marketing/contacts`, { waitUntil: "networkidle" });
+    const over2 = await mp2.evaluate(() => document.documentElement.scrollWidth - 390);
+    check("M1 phone width: Contacts doesn't scroll sideways", over2 <= 2, `${over2}px wider`);
+    await mp2.goto(`${APP}/marketing/templates`, { waitUntil: "networkidle" });
+    const over3 = await mp2.evaluate(() => document.documentElement.scrollWidth - 390);
+    check("M1 phone width: Templates doesn't scroll sideways", over3 <= 2, `${over3}px wider`);
+    await shot("m1-phone-templates", mp2);
+    await m2.close();
+  } catch (e) {
+    check("M1 screens", false, e.message.split("\n")[0]);
+  }
   const errs = consoleErrors.filter((e) => !/favicon|manifest/.test(e));
   check("no browser errors", !errs.length, errs.slice(0, 8).join(" | "));
   const unexpected = apiFails.filter((x) => !/\/api\/auth\/refresh/.test(x));

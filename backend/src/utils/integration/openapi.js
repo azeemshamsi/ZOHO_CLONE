@@ -16,6 +16,8 @@ const phone = { type: "string", example: "+919876543210", description: "Customer
 
 function spec() {
   const S = {
+    EventResult: { type: "object", properties: { id: { type: "string" }, event_id: { type: "string", nullable: true }, kind: { type: "string" }, status: { type: "string", enum: ["accepted", "duplicate", "suppressed", "too_old"] }, reason: { type: "string", nullable: true }, received_at: { type: "string", format: "date-time", nullable: true } } },
+    PushDevice: { type: "object", properties: { id: { type: "string" }, phone: { type: "string" }, platform: { type: "string", nullable: true }, device_id: { type: "string", nullable: true }, app_version: { type: "string", nullable: true }, active: { type: "boolean" }, off_reason: { type: "string", nullable: true, description: "app_disabled (enabled: false) or DeviceNotRegistered (Expo says the app is gone / notifications off)" }, last_seen_at: { type: "string", format: "date-time", nullable: true }, last_sent_at: { type: "string", format: "date-time", nullable: true }, created_at: { type: "string", format: "date-time" }, moved_from_other_phone: { type: "boolean" } } },
     Error: { type: "object", properties: { error: { type: "object", properties: { code: { type: "string" }, message: { type: "string" }, details: { type: "array", items: { type: "object" } } } } } },
     Address: { type: "object", properties: { name: { type: "string" }, company: { type: "string" }, address1: { type: "string" }, address2: { type: "string" }, city: { type: "string" }, province: { type: "string" }, zip: { type: "string" }, country: { type: "string" }, phone: { type: "string" } } },
     Payment: {
@@ -249,6 +251,45 @@ function spec() {
       post: { summary: "Register a webhook (public https URL). The signing secret is returned once.", parameters: [idem], requestBody: body({ type: "object", required: ["url", "events"], properties: { url: { type: "string" }, events: { type: "array", items: { type: "string" }, description: "Event names or *" } } }), responses: { 201: ok(ref("Webhook"), "Created (includes secret, once)"), ...errs(400, 401, 409) } },
     },
     "/webhooks/events": { get: { summary: "Event names", responses: { 200: { description: "OK" } } } },
+    "/events": {
+      post: {
+        summary: "Added in v8 (M1): something a shopper did in the app — signed up, left a cart, started checkout, asked for back-in-stock. Same id twice → duplicate; older than 3 days → too_old (not stored); the same kind for the same phone within 48 h → suppressed (stored, never starts messages). Only accepted events can start journeys.",
+        parameters: [idem],
+        requestBody: body({
+          type: "object",
+          required: ["id", "kind", "phone", "occurred_at"],
+          properties: {
+            id: { type: "string", minLength: 8, maxLength: 100, description: "Your unique id for this event (letters, digits, - _ : .)" },
+            kind: { type: "string", enum: ["signed_up", "cart_abandoned", "checkout_abandoned", "back_in_stock_request"] },
+            phone: { type: "string", example: "+919876543210", description: "The app user's Indian mobile number" },
+            email: { type: "string" },
+            name: { type: "string" },
+            occurred_at: { type: "string", format: "date-time", description: "When it happened in the app (not more than 10 minutes in the future)" },
+            consent: { type: "object", description: "signed_up only: the user's marketing answers per channel", properties: { whatsapp: { type: "boolean" }, email: { type: "boolean" }, sms: { type: "boolean" } } },
+            data: {
+              type: "object",
+              properties: {
+                value: { type: "number", description: "Cart / checkout value in rupees" },
+                currency: { type: "string", example: "INR" },
+                cart_id: { type: "string" },
+                url: { type: "string", description: "https link back to the cart / checkout" },
+                items: { type: "array", maxItems: 50, items: { type: "object", properties: { sku: { type: "string" }, product_id: { type: "string" }, variant_id: { type: "string" }, title: { type: "string" }, quantity: { type: "integer" }, price: { type: "number" }, image: { type: "string" } } } },
+                product: { type: "object", description: "back_in_stock_request: the product asked about", properties: { sku: { type: "string" }, product_id: { type: "string" }, variant_id: { type: "string" }, title: { type: "string" }, url: { type: "string" } } },
+              },
+            },
+          },
+        }),
+        responses: {
+          201: ok(ref("EventResult"), "Accepted (stored; can start journeys)"),
+          200: ok(ref("EventResult"), "duplicate, suppressed or too_old (see status)"),
+          ...errs(400, 401, 403, 429),
+        },
+      },
+    },
+    "/push-devices": {
+      post: { summary: "Added in v8 (M1): register the signed-in user's Expo push token (again on every app start is fine). enabled: false switches it off. A token sent with another phone moves to that phone. Never deleted.", parameters: [idem], requestBody: body({ type: "object", required: ["phone", "token", "platform"], properties: { phone: { type: "string", example: "+919876543210" }, token: { type: "string", example: "ExponentPushToken[xxxxxxxxxxxxxxxxxxxxxx]" }, platform: { type: "string", enum: ["ios", "android"] }, device_id: { type: "string" }, app_version: { type: "string" }, enabled: { type: "boolean", default: true } } }), responses: { 201: ok(ref("PushDevice"), "Registered"), 200: ok(ref("PushDevice"), "Updated"), ...errs(400, 401, 403, 429) } },
+      get: { summary: "Added in v8 (M1): the devices of one phone (tokens are never returned)", parameters: [q("phone", { type: "string" }, "", true)], responses: { 200: ok({ type: "array", items: ref("PushDevice") }), ...errs(400, 401) } },
+    },
     "/webhooks/{id}": { delete: { summary: "Switch a webhook off (kept with its delivery log; never deleted)", parameters: [idPath(), idem], responses: { 200: ok(ref("Webhook")), ...errs(401, 404) } } },
     "/webhooks/{id}/test": { post: { summary: "Send a signed ping now", parameters: [idPath(), idem], responses: { 200: { description: "OK" }, ...errs(401, 404) } } },
     "/webhooks/{id}/deliveries": { get: { summary: "Last 50 deliveries", parameters: [idPath()], responses: { 200: { description: "OK" }, ...errs(401, 404) } } },

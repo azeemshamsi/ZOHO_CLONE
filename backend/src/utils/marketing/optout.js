@@ -5,16 +5,27 @@ const { last10, cleanEmail } = require("./phone");
 
 const norm = (channel, v) => (channel === "whatsapp" ? last10(v) : cleanEmail(v));
 
-async function optOut(org, channel, value, source = "staff", note = "") {
+// Every opt-out / opt-in is also written to the consent history (utils/marketing/contacts.js), unless the call
+// comes from there ({ log: false }).
+const STATE_OF = { bounce: "bounced", hard_bounce: "bounced", complaint: "complained", spam: "complained" };
+function logConsent(org, channel, v, state, source, note, by) {
+  return require("./contacts")
+    .setConsent(org, { channel, value: v, state, source, note, by, syncOptOut: false })
+    .catch((e) => console.error(`[consent] ${e.message}`));
+}
+async function optOut(org, channel, value, source = "staff", note = "", { log = true, by = "" } = {}) {
   const v = norm(channel, value);
   if (!v) return null;
+  if (log) await logConsent(org, channel, v, STATE_OF[source] || "revoked", source, note, by);
   const has = await OptOut.findOne({ organization: org, channel, value: v });
   if (has) return has;
   return OptOut.create({ organization: org, channel, value: v, source, note }).catch(() => OptOut.findOne({ organization: org, channel, value: v }));
 }
-async function optIn(org, channel, value) {
+async function optIn(org, channel, value, { log = true, source = "start_keyword", by = "" } = {}) {
   const v = norm(channel, value);
-  if (v) await OptOut.deleteOne({ organization: org, channel, value: v });
+  if (!v) return;
+  if (log) await logConsent(org, channel, v, "granted", source, "", by);
+  await OptOut.deleteOne({ organization: org, channel, value: v });
 }
 async function isOptedOut(org, channel, value) {
   const v = norm(channel, value);

@@ -93,6 +93,15 @@ app.post("/api/webhooks/cashfree-links/:key", express.raw({ type: "*/*", limit: 
     res.sendStatus(500);
   }
 });
+// Brevo email events (bounces, complaints, unsubscribes) → email consent; the key in the URL says which company.
+app.post("/api/webhooks/brevo/:key", express.json({ limit: "2mb" }), async (req, res) => {
+  try {
+    res.sendStatus(await require("./utils/marketing/brevo").handleWebhook(req.params.key, req.body));
+  } catch (e) {
+    console.error("Brevo webhook failed:", e.message);
+    res.sendStatus(500);
+  }
+});
 app.use("/api/inbox/conversations", express.json({ limit: "25mb" }));
 app.use("/api/import", express.json({ limit: "80mb" }));
 app.use("/api/shopify/new-order", express.json({ limit: "40mb" }));

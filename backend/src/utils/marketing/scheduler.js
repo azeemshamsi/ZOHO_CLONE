@@ -35,6 +35,9 @@ function start() {
   started = true;
   require("./orderUpdates").start();
   require("./journeys").start();
+  require("./eventStore").listen(); // M1 event store: order changes
+  // App push receipts (Expo): about 15 minutes after sending.
+  setInterval(() => require("./push").checkReceipts().catch((e) => console.error("Push receipts failed:", e.message)), 10 * 60 * 1000).unref();
   const gmail = () => require("./gmail").pollAll().catch((e) => console.error("Gmail poll failed:", e.message));
   setTimeout(gmail, 30000).unref();
   setInterval(gmail, 2 * 60 * 1000).unref();
