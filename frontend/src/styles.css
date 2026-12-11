@@ -235,7 +235,7 @@ input[type="radio"], input[type="checkbox"] { width: auto; height: auto; accent-
 .modal-head h3 { min-width: 0; overflow-wrap: anywhere; }
 .modal-head .icon-btn { flex: none; }
 .modal, .modal-body { min-width: 0; }
-.modal-body { overflow-x: hidden; }
+.modal-body { overflow-x: auto; }
 .modal-body { max-height: 62vh; overflow-y: auto; }
 .modal-body .table td, .modal-body .table th { padding: 9px 10px; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
