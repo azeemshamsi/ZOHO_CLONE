@@ -158,6 +158,19 @@ export default function NewStoreOrder() {
   const [payment, setPayment] = useState("cod");
   // another channel's order (kept in OrdexaGo only, under that channel's order number)
   const [chan, setChan] = useState({ channel: "shopify", pick: "Pepperfry", custom: "", number: "", date: "" });
+  // A company without its own (or a shared) Shopify store enters orders here only, from its own items.
+  const [noStore, setNoStore] = useState(false);
+  useEffect(() => {
+    api
+      .get("/shopify/store")
+      .then((r) => {
+        if (!r.data?.connected) {
+          setNoStore(true);
+          setChan((c) => (c.channel === "shopify" ? { ...c, channel: "custom", custom: c.custom || "WhatsApp" } : c));
+        }
+      })
+      .catch(() => {});
+  }, []);
   const other = chan.channel !== "shopify";
   const marketplace = chan.channel === "custom" ? chan.custom.trim() : chan.channel;
   const [note, setNote] = useState("");
@@ -361,7 +374,7 @@ export default function NewStoreOrder() {
             <label>
               Order from
               <select value={chan.channel} onChange={(e) => (setChan({ ...chan, channel: e.target.value }), e.target.value !== "shopify" && payment === "link" && setPayment("cod"))}>
-                <option value="shopify">Shopify (new Shopify order)</option>
+                {!noStore && <option value="shopify">Shopify (new Shopify order)</option>}
                 <option value="Pepperfry">Pepperfry</option>
                 <option value="Urban Ladder">Urban Ladder</option>
                 <option value="Flipkart">Flipkart</option>
@@ -396,7 +409,7 @@ export default function NewStoreOrder() {
           </h4>
           <LiveSearch
             path="/shopify/new-order/products"
-            placeholder="Search Shopify products by name or SKU…"
+            placeholder={noStore ? "Search your items by name or SKU…" : "Search Shopify products by name or SKU…"}
             render={(p) => (
               <span style={{ display: "flex", gap: 8, alignItems: "center" }}>
                 {p.image ? (

@@ -90,6 +90,11 @@ const esc = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 // Find or create the OrdexaGo item for an order line. Existing items keep their (already checked) HSN and rate.
 async function itemFor(orgId, line, store, cache = new Map()) {
+  // A line already tied to an item in this company (an order entered from the company's own items) uses it.
+  if (line.item && !line.variantId) {
+    const own = await Item.findOne({ _id: line.item, organization: orgId });
+    if (own) return { item: own, created: false };
+  }
   const key = line.variantId || line.sku || itemName(line);
   if (cache.has(key)) return cache.get(key);
   let item = null;
