@@ -118,6 +118,24 @@ function PostCard({ post }) {
   );
 }
 
+// Web addresses in a message become links that open in a new tab (only http/https and www. addresses).
+const URL_RE = /(\bhttps?:\/\/[^\s<>"]+|\bwww\.[^\s<>"]+)/gi;
+function Linkified({ text }) {
+  const parts = String(text).split(URL_RE);
+  return parts.map((p, i) => {
+    if (i % 2 === 0) return p;
+    const trail = (p.match(/[).,!?;:'"\]]+$/) || [""])[0]; // keep sentence punctuation out of the link
+    const url = trail ? p.slice(0, -trail.length) : p;
+    const href = /^https?:\/\//i.test(url) ? url : `https://${url}`;
+    return (
+      <span key={i}>
+        <a href={href} target="_blank" rel="noopener noreferrer" className="msg-link">{url}</a>
+        {trail}
+      </span>
+    );
+  });
+}
+
 function Bubble({ m, conv, onReplyComment, onPrivate, onHide, onSaveAnswer }) {
   const comment = conv.channel.endsWith("_comment");
   const cls = m.kind === "note" ? "msg note" : `msg ${m.direction === "in" ? "in" : "out"}`;
@@ -131,7 +149,7 @@ function Bubble({ m, conv, onReplyComment, onPrivate, onHide, onSaveAnswer }) {
       {(m.media || []).filter((x) => !(m.meta?.context?.kind === "story_mention" && x.url === m.meta.context.url)).map((x, i) => (
         <AuthMedia key={i} m={x} />
       ))}
-      {m.text && <div className="msg-text">{m.text}</div>}
+      {m.text && <div className="msg-text"><Linkified text={m.text} /></div>}
       {m.meta?.button && <div className="msg-by">Tapped “{m.meta.button.text || m.meta.button.payload}”</div>}
       {m.meta?.hidden && <div className="msg-by text-amber">Hidden on {conv.channel === "ig_comment" ? "Instagram" : "Facebook"}</div>}
       {m.meta?.deleted && <div className="msg-by text-danger">Deleted by the author</div>}
