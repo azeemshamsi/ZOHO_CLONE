@@ -2,6 +2,8 @@
 
 For the app side. **No keys in this file.** Everything below was run against the test copy with made-up data (last run 4 Dec 2026).
 
+**Version 8 (11 Dec 2026)** — marketing **Milestone 1** on test: two new endpoints for the app, **`POST /events`** and **`POST /push-devices`** (+ `GET /push-devices`), app push through Expo, and the marketing foundations behind them (contacts, consent per channel, event store, WhatsApp templates). API additions only (§10); one new error code, `invalid_push_token` (§13). Report: `REPORT_MILESTONE_1.md`.
+
 **Version 7 (8 Dec 2026)** — returns phase **R4** on test (inwarding, quality check, damaged stock, missing claims, credit note after QC) and **"Refund instead"**. API additions only (§10). No error code changed. Report: `REPORT_R4.md`.
 
 **Version 6 (6 Dec 2026)** — returns phase **R3** on test (courier pickup on the return record, pickup slip, screens for reason settings and product rules) and the fixes from your reply of 5 Dec. API additions only (§10). **Error codes are now listed in §13**, with every change marked. Report: `REPORT_R3.md`.
@@ -83,6 +85,9 @@ All four are automated tests (they pass). Without the `COD` tag a COD order mark
 | GET | `/products?sku=&q=&limit=&cursor=` | Products with units available to sell |
 | GET | `/stock?skus=A,B,C` | Units available for up to 100 SKUs |
 | GET | `/delivery-estimate?pincode=` | City, state, serviceable, estimated days |
+| POST | `/events` | **v8.** Something the shopper did in the app: `signed_up`, `cart_abandoned`, `checkout_abandoned`, `back_in_stock_request` (rules in §5 "Marketing events") |
+| POST | `/push-devices` | **v8.** Register the signed-in user's Expo push token (send it on every app start); `enabled: false` switches it off |
+| GET | `/push-devices?phone=` | **v8.** That phone's devices (tokens are never sent back) |
 | GET / POST | `/webhooks` | List / register (secret returned once) |
 | DELETE | `/webhooks/{id}` | Switch off (kept; never deleted) |
 | POST | `/webhooks/{id}/test` | Signed ping now |
@@ -1798,6 +1803,68 @@ Response:
 }
 ```
 
+### Marketing events and push devices (added in v8)
+
+**Rules for `POST /events`** (from the agreed spec), checked in this order:
+1. The same `id` again → `200`, `status: "duplicate"` with the first `event_id` (safe to retry; an `Idempotency-Key` also works).
+2. `occurred_at` more than 3 days ago → `200`, `status: "too_old"`, not stored. More than 10 minutes in the future → `400`.
+3. Another **accepted** event of the same `kind` for the same phone within 48 hours → `200`, `status: "suppressed"`: stored (so its id is known) but it never starts a message.
+4. Otherwise → `201`, `status: "accepted"`. Only accepted events can start journeys (Milestone 2).
+
+`consent` is read only with `signed_up`: the user's marketing answers per channel (`whatsapp`, `email`, `sms`, each true / false). A `false` opts them out of that channel; a `true` from the app also lifts an earlier opt-out (the shopper said yes themselves). Leave a channel out if it wasn't asked.
+
+**POST /api/integration/v1/events** → `201`
+
+Request body:
+```json
+{
+  "id": "cart1_0b354c1b",
+  "kind": "cart_abandoned",
+  "phone": "9114868040",
+  "occurred_at": "2026-12-11T13:32:10.968Z",
+  "data": { "value": 4999, "currency": "INR", "items": [ { "sku": "TEST-CHAIR-01", "title": "Test chair", "quantity": 1, "price": 4999 } ] }
+}
+```
+Response:
+```json
+{ "data": { "id": "cart1_0b354c1b", "event_id": "6b1bfc86a7b4d55a76cb6ecf", "kind": "cart_abandoned", "status": "accepted", "reason": null, "received_at": "2026-12-11T13:37:10.979Z" } }
+```
+
+**The same id again** → `200`:
+```json
+{ "data": { "id": "cart1_0b354c1b", "event_id": "6b1bfc86a7b4d55a76cb6ecf", "kind": "cart_abandoned", "status": "duplicate", "reason": "This id was already received", "received_at": "2026-12-11T13:37:10.979Z" } }
+```
+
+**A second cart_abandoned for the same phone within 48 h** → `200`, `"status": "suppressed"`, `"reason": "Another event of this kind for this phone in the last 48 hours — stored, won't start messages"`. **Older than 3 days** → `200`, `"status": "too_old"`, `"event_id": null`.
+
+**Sign-up with consent answers:**
+```json
+{ "id": "signup_8f2a1c", "kind": "signed_up", "phone": "+919876543210", "email": "asha@example.com", "name": "Asha", "occurred_at": "2026-12-11T10:00:00Z", "consent": { "whatsapp": true, "email": false } }
+```
+
+**Back in stock request:** `"kind": "back_in_stock_request", "data": { "product": { "sku": "TEST-SHELF-03", "title": "Test shelf" } }`. **Checkout abandoned:** `"data": { "value": 4999, "url": "https://woodentwist.com/checkouts/…", "items": [...] }`.
+
+`data` fields: `value`, `currency`, `cart_id`, `url` (https), `items[]` (`sku`, `product_id`, `variant_id`, `title`, `quantity`, `price`, `image`), `product` (`sku`, `product_id`, `variant_id`, `title`, `url`). Unknown fields are dropped.
+
+**POST /api/integration/v1/push-devices** → `201` (first time) / `200` (same token again: updated, never doubled; fields you leave out keep their value)
+
+Request body:
+```json
+{ "phone": "9114868042", "token": "ExponentPushToken[selftest0b354c1babcdef]", "platform": "android", "device_id": "selftest-device", "app_version": "2.4.0" }
+```
+Response:
+```json
+{ "data": { "id": "6b1bfc87a7b4d55a76cb6f0f", "phone": "+919114868042", "platform": "android", "device_id": "selftest-device", "app_version": "2.4.0", "active": true, "off_reason": null, "last_seen_at": "2026-12-11T13:37:11.103Z", "last_sent_at": null, "created_at": "2026-12-11T13:37:11.103Z", "moved_from_other_phone": false } }
+```
+
+- Send it on every app start and after sign-in (it also tells us the app version).
+- **Sign-out / notifications turned off:** send the same token with `"enabled": false` → `active: false`, `off_reason: "app_disabled"`. Nothing is deleted.
+- **The same token with another phone** (a different user signs in on that phone) moves it: `moved_from_other_phone: true`.
+- **Expo says the token is gone** (`DeviceNotRegistered`, e.g. the app was removed): OrdexaGo switches it off by itself (`off_reason: "DeviceNotRegistered"`). The next registration switches it on again.
+- Only Expo tokens (`ExponentPushToken[…]` / `ExpoPushToken[…]`) → otherwise `400 invalid_push_token`.
+
+**What OrdexaGo sends:** `{ to, title, body, data, sound: "default" }` through `https://exp.host/--/api/v2/push/send`. `data` carries what the app needs when the notification is tapped, e.g. `{ "kind": "order", "order_id": "…" }` (the exact keys come with the journeys in Milestone 2; tell us the screens you'd like to open). If your Expo project has "enhanced push security" on, the owner pastes an Expo access token in OrdexaGo → Marketing → Integrations.
+
 ### Webhooks
 
 **POST /api/integration/v1/webhooks** → `400`
@@ -2436,6 +2503,8 @@ Phones are made-up. All orders are in "Wooden Twist India — TEST".
 
 Make more with `POST /sandbox/orders` and move them with `POST /sandbox/orders/{ref}/advance` (fires the webhooks).
 
+**Events and push devices on the test copy (v8):** send them exactly as on live. The test copy never calls Expo or WhatsApp: a push is recorded with status `sandbox`, and you can see the contact, its timeline and devices in OrdexaGo → Marketing → **Contacts** (test login). Order changes made with `/sandbox/orders/{ref}/advance` also appear on the contact's timeline (placed, courier booked, shipped, out for delivery, delivered).
+
 ## 8. Known limits / not included
 
 - **No `POST /orders`** — by decision, the app creates orders in Shopify.
@@ -2449,11 +2518,20 @@ Make more with `POST /sandbox/orders` and move them with `POST /sandbox/orders/{
 - **Photos on live** go to the server's disk (about 1.5 GB a month in the usual case, §12 item 2); uploads pause at 5 GB free. The test copy keeps files in its own folder.
 - **Test copy:** nothing leaves the server except webhooks; "Shopify" steps (cancel, address change) are recorded as `"shopify": {"done": false, "note": "sandbox: …"}`. The test copy runs on the same server as live but is capped (1 CPU core at low priority, 1 GB memory; its own MongoDB ≤ 1.5 GB) and has its own database, database user and secrets.
 
+- **Events and push (v8):** accepted events are stored and shown on the contact's timeline, but nothing is sent from them until the journeys (Milestone 2) are built and switched on by the owner. Push is sent only as a staff test from OrdexaGo until then.
+
 ## 9. Switching a key off (owner)
 
 OrdexaGo → Store → **Customer App → API keys** → **Switch off** on the key. It stops working on the next request (401 `key_disabled`). To rotate without downtime: **Replace** creates a new key (shown once) and switches the old one off at the same moment — give the new one to the app side first if you need overlap, by creating a second key, then switch the old one off. Webhooks can be switched off in the **Webhooks** tab.
 
 ## 10. What changed in the API
+
+**Version 8 (11 Dec 2026): marketing Milestone 1 — additions only**
+- New `POST /events` (`signed_up`, `cart_abandoned`, `checkout_abandoned`, `back_in_stock_request`) with the agreed rules: unique id, nothing older than 3 days, one per kind per phone per 48 h (§5 "Marketing events and push devices").
+- New `POST /push-devices` and `GET /push-devices?phone=` for Expo push tokens. Tokens are stored encrypted and never returned; a token Expo reports as gone is switched off, never deleted.
+- New error code `invalid_push_token` (400). `invalid_phone` (400) is also used by the two new endpoints: they need an Indian mobile number.
+- Nothing else changed: existing calls, fields and webhooks are the same. openapi.json lists the new endpoints and the `EventResult` and `PushDevice` objects.
+- Accepted events don't send anything yet: they start journeys once Milestone 2 is built and the owner switches journeys on.
 
 **Version 7 (8 Dec 2026): returns R4 — additions only**
 - A return marked received (`status: "closed"`, stage `received`, webhook `return.closed` as before) now **waits for the warehouse quality check**. QC done moves it on to `refund_pending` (a refund was decided) or `completed`. No webhook for these inner stages, as before.
@@ -2610,6 +2688,8 @@ All errors look like `{ "error": { "code": "…", "message": "…", "details": [
 | `content_range_required`, `bad_range`, `upload_interrupted`, `raw_body_required` | 400 | Resumable upload piece problems | v2 |
 | `storage_full` | 507 | Uploads paused (server short of space) — try later | v2 |
 | `invalid_url`, `too_many_webhooks` | 400 / 409 | Webhooks | v1 |
+| `invalid_push_token` | 400 | `POST /push-devices`: the token isn't an Expo push token | **new v8** |
+| `invalid_phone` | 400 | Also on `POST /events` and `/push-devices`: not an Indian mobile number | v1; **used by v8 endpoints** |
 
 The order of checks for a request is fixed: reason known → exchange details → eligible at all → each line: exists → quantity → reason offered (`reason_not_allowed`) → reason still open (`window_passed`) → type allowed (`type_not_allowed`) → then the photos (`photo_required`, `video_not_allowed`…). A new code is only ever added; one that changes meaning is marked here first.
 

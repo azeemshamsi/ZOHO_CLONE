@@ -39,7 +39,7 @@ async function refreshCount(org, phone) {
  * Register (or switch off) a device. Returns { device, created, moved }.
  * enabled: false → the app says notifications are off for this device.
  */
-async function register(org, { phone, token, platform = "", device_id = "", app_version = "", enabled = true }, keyId) {
+async function register(org, { phone, token, platform, device_id, app_version, enabled = true }, keyId) {
   const p = last10(phone);
   const t = String(token || "").trim();
   const h = hashOf(t);
@@ -51,7 +51,11 @@ async function register(org, { phone, token, platform = "", device_id = "", app_
     moved = dev.phone;
     dev.phone = p;
   }
-  Object.assign(dev, { platform, deviceId: String(device_id || "").slice(0, 200), appVersion: String(app_version || "").slice(0, 40), lastSeenAt: new Date() });
+  // Fields not sent this time keep their earlier value.
+  if (platform !== undefined) dev.platform = platform;
+  if (device_id !== undefined) dev.deviceId = String(device_id || "").slice(0, 200);
+  if (app_version !== undefined) dev.appVersion = String(app_version || "").slice(0, 40);
+  dev.lastSeenAt = new Date();
   if (enabled) Object.assign(dev, { active: true, offReason: "", offAt: undefined });
   else if (dev.active || created) Object.assign(dev, { active: false, offReason: "app_disabled", offAt: new Date() });
   await dev.save();

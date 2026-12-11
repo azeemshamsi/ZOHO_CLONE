@@ -239,6 +239,32 @@ async function main() {
   admin.status = "active";
   await admin.save();
   await Membership.updateOne({ user: admin._id, organization: org._id }, { $set: { role: "admin", status: "active" } }, { upsert: true });
+  /* Open item 8: the test copy can't touch any WhatsApp number (no Meta credentials stored; outbound calls blocked) */
+  {
+    const Integration = require("../src/models/Integration");
+    const withMeta = (await Integration.find({}, { organization: 1, meta: 1 })).filter((i) => i.meta?.token || i.meta?.phoneNumberId || i.meta?.wabaId).length;
+    check("test copy: no company has WhatsApp / Meta credentials stored", withMeta === 0, `${withMeta} with credentials`);
+    // The same guard the test server installs at start (src/server.js), tried here and then taken off again.
+    const realFetch = globalThis.fetch;
+    sandbox.guardFetch();
+    let blocked = "";
+    try {
+      await fetch("https://graph.facebook.com/v26.0/me");
+    } catch (e) {
+      blocked = e.message;
+    }
+    check("test copy: a call to Meta (WhatsApp) is blocked before it leaves the server", /sandbox/.test(blocked), blocked);
+    let expo = "";
+    try {
+      await fetch("https://exp.host/--/api/v2/push/send", { method: "POST", body: "[]" });
+    } catch (e) {
+      expo = e.message;
+    }
+    check("test copy: a call to Expo (app push) is blocked too", /sandbox/.test(expo), expo);
+    globalThis.fetch = realFetch;
+    delete globalThis.__oxSandboxFetch;
+  }
+
   /* M1: app events and push devices */
   {
     const at = (min) => new Date(Date.now() - min * 60000).toISOString();
@@ -259,7 +285,7 @@ async function main() {
     const tok = `ExponentPushToken[selftest${runId}abcdef]`;
     await expect("M1 POST /push-devices: not an Expo token → 400 invalid_push_token", "POST", "/push-devices", 400, { body: { phone: PH(42), token: "fcm-abc", platform: "android" } }, (r) => (r.body.error.code === "invalid_push_token" ? true : r.body.error.code));
     await expect("M1 POST /push-devices: register → 201 (token never sent back)", "POST", "/push-devices", 201, { body: { phone: PH(42), token: tok, platform: "android", device_id: "selftest-device", app_version: "2.4.0" } }, (r) => (r.body.data.active === true && r.body.data.token === undefined && r.body.data.phone === `+91${PH(42)}` ? true : JSON.stringify(r.body.data)));
-    await expect("M1 POST /push-devices: the same token again → 200 (updated, not doubled)", "POST", "/push-devices", 200, { body: { phone: PH(42), token: tok, platform: "android", app_version: "2.4.1" } }, (r) => (r.body.data.app_version === "2.4.1" ? true : r.body.data.app_version));
+    await expect("M1 POST /push-devices: the same token again → 200 (updated, not doubled; fields not sent are kept)", "POST", "/push-devices", 200, { body: { phone: PH(42), token: tok, platform: "android", app_version: "2.4.1" } }, (r) => (r.body.data.app_version === "2.4.1" && r.body.data.device_id === "selftest-device" ? true : JSON.stringify(r.body.data)));
     await expect("M1 GET /push-devices?phone=", "GET", `/push-devices?phone=${PH(42)}`, 200, {}, (r) => (r.body.data.length === 1 ? true : r.body.data.length));
     const tok2 = `ExponentPushToken[selftest${runId}offoff]`;
     await expect("M1 POST /push-devices: enabled false → switched off (kept)", "POST", "/push-devices", 201, { body: { phone: PH(43), token: tok2, platform: "ios", enabled: false } }, (r) => (r.body.data.active === false && r.body.data.off_reason === "app_disabled" ? true : JSON.stringify(r.body.data)));
