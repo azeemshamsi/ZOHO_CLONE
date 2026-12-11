@@ -655,6 +655,14 @@ address { font-style: normal; line-height: 1.6; }
 .star-btn { background: none; border: none; cursor: pointer; font-size: 18px; line-height: 1; color: var(--muted, #999); padding: 2px 6px; }
 .star-btn.on { color: #e0a100; }
 .conv-star { color: #e0a100; margin-right: 4px; }
+.conv.conv-out_for_delivery { background: #fff7e0; box-shadow: inset 4px 0 0 #e0a100; }
+.conv.conv-delivery_failed { background: #fdecec; box-shadow: inset 4px 0 0 #d93025; }
+.delivery-badge { font-size: 12px; font-weight: 600; margin: 2px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.delivery-badge.out_for_delivery { color: #8a5a00; }
+.delivery-badge.delivery_failed { color: #b3261e; }
+.delivery-banner { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+.delivery-banner.out_for_delivery { background: #fff7e0; }
+.delivery-banner.delivery_failed { background: #fdecec; }
 .msg-link { color: var(--brand, #1a56b8); text-decoration: underline; word-break: break-all; }
 .pay-link { border: 1px solid var(--line); border-radius: 8px; padding: 8px; margin-bottom: 6px; }
 .ctx-card { display: flex; gap: 10px; align-items: flex-start; border: 1px solid var(--line); border-radius: 8px; padding: 8px; margin-bottom: 6px; background: var(--bg, #fff); max-width: 340px; }

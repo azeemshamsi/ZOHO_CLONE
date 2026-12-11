@@ -136,7 +136,37 @@ async function dispatch(o, event, { force = false } = {}) {
   }
 }
 
+// Flag the customer's WhatsApp chat (in each company with WhatsApp for this store) when the order goes out for
+// delivery or a delivery attempt fails; clear it when the order is delivered, RTO'd or cancelled.
+async function flagDelivery(o, change) {
+  const { prevStatus, status, prevTrack, track } = change;
+  const ended = prevStatus !== status && ["delivered", "rto", "cancelled"].includes(status);
+  let alert = null;
+  if ((change.ndr || 0) > (change.prevNdr || 0) && status === "shipped") alert = { kind: "delivery_failed", reason: lastNdr(o) || "" };
+  else if (prevTrack !== track && track === "out_for_delivery" && !["delivered", "rto", "cancelled"].includes(status)) alert = { kind: "out_for_delivery", reason: "" };
+  if (!ended && !alert) return;
+  const to = toWa(o.customer?.phone) || toWa(o.shippingAddress?.phone);
+  if (!to) return;
+  const Conversation = require("../../models/Conversation");
+  const ShopifyStore = require("../../models/ShopifyStore");
+  const store = await ShopifyStore.findOne({ organization: o.organization }, { sharedWith: 1 }).lean();
+  const orgs = [o.organization, ...(store?.sharedWith || [])];
+  if (ended) {
+    await Conversation.updateMany({ organization: { $in: orgs }, channel: "whatsapp", externalId: to, "deliveryAlert.orderId": o._id }, { $unset: { deliveryAlert: 1 } });
+    return;
+  }
+  Object.assign(alert, { orderId: o._id, orderName: o.name, attempts: ShopifyOrder.ndrCount(o), at: new Date() });
+  const label = alert.kind === "out_for_delivery" ? `🚚 Out for delivery · ${o.name}` : `⚠ Delivery failed · ${o.name}${alert.reason ? ` — ${alert.reason}` : ""}`;
+  for (const org of orgs) {
+    const integ = require("./integration");
+    if (!integ.canWhatsApp(await integ.integrationOf(org))) continue;
+    const conv = await require("./inbox").conversationForPhone(org, to, o.customer?.name || "");
+    await Conversation.updateOne({ _id: conv._id }, { $set: { deliveryAlert: alert, status: "open", lastMessageAt: new Date(), ...(conv.lastMessagePreview ? {} : { lastMessagePreview: label.slice(0, 120) }) } });
+  }
+}
+
 async function onChange(doc, change) {
+  await flagDelivery(doc, change).catch((e) => console.error(`[order updates] ${doc.name} delivery flag: ${e.message}`));
   // Cheap check first: most saves trigger nothing.
   if (!eventsFor(change, doc, { shippedOn: "booked" }).length && !eventsFor(change, doc, { shippedOn: "picked" }).length) return;
   // "Shipped" timing: the store company's setting.
@@ -188,4 +218,4 @@ async function handleButton(org, conv, msg, ev) {
   return true;
 }
 
-module.exports = { EVENTS, VARS, varsOf, eventsFor, dispatch, onChange, start, handleButton, parseCodPayload, senderFor };
+module.exports = { EVENTS, VARS, varsOf, eventsFor, dispatch, onChange, flagDelivery, start, handleButton, parseCodPayload, senderFor };

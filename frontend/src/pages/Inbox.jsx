@@ -136,6 +136,8 @@ function Linkified({ text }) {
   });
 }
 
+const deliveryText = (a) => (a.kind === "out_for_delivery" ? `🚚 Out for delivery · ${a.orderName || ""}` : `⚠ Delivery failed${a.attempts > 1 ? ` (attempt ${a.attempts})` : ""} · ${a.orderName || ""}${a.reason ? ` — ${a.reason}` : ""}`);
+
 function Bubble({ m, conv, onReplyComment, onPrivate, onHide, onSaveAnswer }) {
   const comment = conv.channel.endsWith("_comment");
   const cls = m.kind === "note" ? "msg note" : `msg ${m.direction === "in" ? "in" : "out"}`;
@@ -660,6 +662,18 @@ function Thread({ id, onChanged, users, onBack, labels, onLabels }) {
           )}
           <button className="btn btn-sm inbox-info-btn" onClick={() => setSide(!side)}>{side ? "Chat" : "Orders"}</button>
         </div>
+        {conv.deliveryAlert?.kind && (
+          <div className={`delivery-banner ${conv.deliveryAlert.kind}`} role="status">
+            <div>
+              <strong>{deliveryText(conv.deliveryAlert)}</strong>
+              <div className="small">
+                {conv.deliveryAlert.kind === "out_for_delivery" ? "Contact the customer now so they're available to receive it." : "Contact the customer to fix the issue and arrange re-delivery before it goes back (RTO)."}
+                {conv.contact?.phone && <> · <a href={`tel:+${String(conv.contact.phone).replace(/\D/g, "")}`}>Call {conv.contact.phone}</a></>}
+              </div>
+            </div>
+            {writable && <button className="btn btn-sm" onClick={() => update({ clearDelivery: true })} title="Customer contacted — remove the highlight">Done</button>}
+          </div>
+        )}
         <div className="thread-body">
           {conv.channel.endsWith("_comment") && <PostCard post={conv.post} />}
           {data.messages.map((m) => (
@@ -895,7 +909,7 @@ export default function Inbox() {
           ))}
         </div>
         <div className="seg inbox-seg">
-          {[["", "All"], ["unread", "Unread"], ["mine", "Mine"], ["unassigned", "Unassigned"], ["important", "★ Important"]].map(([k, l]) => (
+          {[["", "All"], ["unread", "Unread"], ["mine", "Mine"], ["unassigned", "Unassigned"], ["important", "★ Important"], ["delivery", `🚚 Delivery${summary?.counts?.delivery ? ` (${summary.counts.delivery})` : ""}`]].map(([k, l]) => (
             <button key={k} className={filter === k ? "on" : ""} onClick={() => setFilter(k)}>{l}</button>
           ))}
           <select className="inline-select" value={status} onChange={(e) => setStatus(e.target.value)}>
@@ -914,13 +928,14 @@ export default function Inbox() {
             <p className="muted center small" style={{ padding: 20 }}>No conversations here.</p>
           ) : (
             list.items.map((c) => (
-              <button key={c._id} className={`conv ${sel === c._id ? "on" : ""} ${c.unread ? "unread" : ""}`} onClick={() => open(c._id)}>
+              <button key={c._id} className={`conv ${sel === c._id ? "on" : ""} ${c.unread ? "unread" : ""} ${c.deliveryAlert?.kind ? `conv-${c.deliveryAlert.kind}` : ""}`} onClick={() => open(c._id)}>
                 <ChannelBadge channel={c.channel} />
                 <div className="conv-main">
                   <div className="conv-top">
                     <span className="conv-name ellipsis">{c.important && <span className="conv-star" aria-label="Important">★</span>}{nameOf(c)}</span>
                     <span className="muted small nowrap">{timeAgo(c.lastMessageAt)}</span>
                   </div>
+                  {c.deliveryAlert?.kind && <div className={`delivery-badge ${c.deliveryAlert.kind}`}>{deliveryText(c.deliveryAlert)}</div>}
                   <div className="conv-prev ellipsis">{c.subject ? <strong>{c.subject} · </strong> : null}{c.lastMessagePreview}</div>
                   {(c.tags?.length > 0 || c.assignedTo) && (
                     <div className="conv-tags">

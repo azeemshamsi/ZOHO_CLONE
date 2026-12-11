@@ -18,6 +18,16 @@ const conversationSchema = new mongoose.Schema(
     // closed (done; also reopens on a new message). important: starred by staff.
     status: { type: String, enum: ["open", "pending", "resolved", "closed"], default: "open" },
     important: { type: Boolean, default: false },
+    // Set when the customer's order is out for delivery or a delivery attempt failed, so staff call promptly.
+    // Cleared when the order is delivered / RTO / cancelled, or when staff click Done.
+    deliveryAlert: {
+      kind: { type: String, enum: ["out_for_delivery", "delivery_failed"] },
+      orderId: { type: mongoose.Schema.Types.ObjectId, ref: "ShopifyOrder" },
+      orderName: String,
+      reason: String,
+      attempts: Number,
+      at: Date,
+    },
     assignedTo: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
     unread: { type: Number, default: 0 },
     lastMessageAt: Date,
