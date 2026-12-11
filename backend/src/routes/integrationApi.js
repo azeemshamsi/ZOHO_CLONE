@@ -634,7 +634,7 @@ router.post(
         id: idJ.required(),
         kind: Joi.string().valid(...Object.keys(EV.APP_KINDS)).required(),
         phone: phoneJ.required(),
-        email: Joi.string().trim().email().allow("").max(200),
+        email: Joi.string().trim().email({ tlds: { allow: false } }).allow("").max(200),
         name: Joi.string().trim().allow("").max(120),
         occurred_at: Joi.date().iso().required(),
         consent: Joi.object({ whatsapp: Joi.boolean(), email: Joi.boolean(), sms: Joi.boolean() }),

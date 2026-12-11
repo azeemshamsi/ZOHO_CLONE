@@ -294,7 +294,7 @@ router.post(
 /* ---------- templates made in OrdexaGo (M1) ---------- */
 const TPL = require("../utils/marketing/templates");
 const tplJoi = Joi.object({
-  name: Joi.string().trim().max(512).required(),
+  name: Joi.string().trim().allow("").max(512).required(), // an empty name is reported by the rule check
   language: Joi.string().trim().max(10).default("en"),
   category: Joi.string().valid("MARKETING", "UTILITY").required(),
   header: Joi.object({ format: Joi.string().valid(...TPL.FORMATS).default("NONE"), text: Joi.string().allow("").max(200), sample: Joi.string().allow("").max(200), mediaUrl: Joi.string().allow("").max(1000) }).default({ format: "NONE" }),
