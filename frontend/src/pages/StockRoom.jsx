@@ -190,7 +190,7 @@ function History({ item, rackList, canEdit, onClose, onChanged }) {
           <div style={{ fontSize: 22, fontWeight: 700, color: "#6d28d9" }}>{d ? d.virtual : item.virtual}</div>
         </div>
         {canEdit && d && (
-          <div style={{ marginLeft: "auto", display: "flex", gap: 6 }}>
+          <div style={{ marginLeft: "auto", display: "flex", gap: 6, flexWrap: "wrap" }}>
             {d.tracked && (
               <button className="btn btn-sm" onClick={() => setMv({ from: d.racks[0]?.rack || "", to: "", qty: "" })}>
                 Move between racks
@@ -378,12 +378,15 @@ function ShopifyLine({ itemId, canEdit, version }) {
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     let live = true;
-    api.get(`/stock-room/${itemId}/shopify`).then((r) => live && setS(r.data)).catch(() => {});
+    api.get(`/stock-room/${itemId}/shopify`).then((r) => live && setS(r.data)).catch((e) => live && setS({ error: errMsg(e) }));
     return () => {
       live = false;
     };
   }, [itemId, version]);
-  if (!s || !s.storeConnected) return null;
+  if (!s) return <p className="muted small">Checking Shopify…</p>;
+  if (s.error) return <p className="alert alert-warn small">Couldn't check Shopify for this item: {s.error}</p>;
+  if (!s.storeConnected)
+    return <p className="alert alert-warn small">{s.sharedFrom ? `This company uses the Shopify store of ${s.sharedFrom}. Stock of items in this company isn't sent to Shopify — add virtual stock to this item in ${s.sharedFrom} instead.` : "This company has no Shopify store connected, so its stock isn't sent to Shopify."}</p>;
   const push = async () => {
     setBusy(true);
     try {

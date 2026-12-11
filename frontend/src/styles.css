@@ -231,7 +231,11 @@ input[type="radio"], input[type="checkbox"] { width: auto; height: auto; accent-
 .modal-backdrop { position: fixed; inset: 0; background: rgba(20, 23, 43, 0.45); display: grid; place-items: center; z-index: 50; padding: 16px; }
 .modal { background: #fff; border-radius: 12px; padding: 22px; width: 100%; max-width: 420px; box-shadow: 0 20px 50px rgba(0, 0, 0, 0.25); }
 .modal-wide { max-width: 760px; }
-.modal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.modal-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.modal-head h3 { min-width: 0; overflow-wrap: anywhere; }
+.modal-head .icon-btn { flex: none; }
+.modal, .modal-body { min-width: 0; }
+.modal-body { overflow-x: hidden; }
 .modal-body { max-height: 62vh; overflow-y: auto; }
 .modal-body .table td, .modal-body .table th { padding: 9px 10px; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
@@ -742,6 +746,9 @@ address { font-style: normal; line-height: 1.6; }
   .modal-backdrop { padding: 0; place-items: stretch; }
   .modal, .modal-wide { max-width: none; border-radius: 0; min-height: 100vh; display: flex; flex-direction: column; }
   .modal-body { max-height: none; flex: 1; }
+  /* phones: keep the title and the close button on screen while scrolling */
+  .modal-head { position: sticky; top: 0; z-index: 2; background: #fff; margin: -22px -22px 10px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
+  .modal-head .icon-btn { width: 40px; height: 40px; }
   .order-actions .btn { flex: 1 1 45%; }
   .inv-stats { grid-template-columns: repeat(3, 1fr); }
   .link-cols { grid-template-columns: 1fr; }

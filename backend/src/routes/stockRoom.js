@@ -134,7 +134,11 @@ async function shopifyState(org, itemId) {
   if (!it) throw new HttpError(404, "Item not found");
   const targets = [...(it.shopifyVariantId ? [{ variantId: it.shopifyVariantId, inventoryItemId: it.shopifyInventoryItemId, title: "" }] : []), ...(it.shopifyLinks || []).map((l) => ({ variantId: l.variantId, inventoryItemId: l.inventoryItemId, title: l.title || "" }))].filter((t) => t.variantId);
   const out = { storeConnected: !!store?.connected, storeSync: !!store?.inventorySync, location: store?.locationName || "", linked: targets.length > 0, sync: it.shopifySync === true, seller: !!it.seller, willShow: null, variants: [], lastErrors: store?.pushStatus?.errors || [] };
-  if (!store) return out;
+  if (!store) {
+    const shared = await ShopifyStore.findOne({ sharedWith: org, connected: true }).populate("organization", "name").lean();
+    if (shared) out.sharedFrom = shared.organization?.name || "the store's company";
+    return out;
+  }
   const v = (await require("../utils/stockview").stockView(org, { itemIds: [it._id] })).rows[0];
   out.willShow = v ? v.shopifyIfOn ?? v.shopify : null;
   const live = store.connected && store.locationId && targets.some((t) => t.inventoryItemId) ? await inv.shopifyAvailable(store, targets.map((t) => t.inventoryItemId)).catch(() => null) : null;
