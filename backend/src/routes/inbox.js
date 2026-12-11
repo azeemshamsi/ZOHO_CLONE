@@ -19,7 +19,7 @@ const convOf = async (req) => {
   return c;
 };
 
-const LIST_FIELDS = { channel: 1, externalId: 1, contact: 1, status: 1, assignedTo: 1, unread: 1, lastMessageAt: 1, lastMessagePreview: 1, windowEndsAt: 1, tags: 1, subject: 1, post: 1, customer: 1, important: 1 };
+const LIST_FIELDS = { channel: 1, externalId: 1, contact: 1, status: 1, assignedTo: 1, unread: 1, lastMessageAt: 1, lastMessagePreview: 1, windowEndsAt: 1, tags: 1, subject: 1, post: 1, customer: 1, important: 1, deliveryAlert: 1 };
 
 router.get(
   "/conversations",
@@ -36,6 +36,7 @@ router.get(
         (filter !== "mine" || String(c.assignedTo || "") === me) &&
         (filter !== "unassigned" || !c.assignedTo) &&
         (filter !== "important" || c.important) &&
+        (filter !== "delivery" || c.deliveryAlert?.kind) &&
         (!label || (c.tags || []).includes(label)) &&
         (!before || new Date(c.lastMessageAt || 0) < new Date(before)) &&
         (!words.length || words.every((w) => [c.contact?.name, c.contact?.phone, c.contact?.email, c.contact?.handle, c.lastMessagePreview, c.subject, ...(c.tags || [])].filter(Boolean).join(" ").toLowerCase().includes(w)))
@@ -48,11 +49,12 @@ router.get(
 router.get(
   "/summary",
   ah(async (req, res) => {
-    const all = await Conversation.find({ organization: req.org }, { channel: 1, unread: 1, status: 1, assignedTo: 1, important: 1 }).lean();
-    const counts = { open: 0, pending: 0, resolved: 0, closed: 0, important: 0 };
+    const all = await Conversation.find({ organization: req.org }, { channel: 1, unread: 1, status: 1, assignedTo: 1, important: 1, deliveryAlert: 1 }).lean();
+    const counts = { open: 0, pending: 0, resolved: 0, closed: 0, important: 0, delivery: 0 };
     for (const c of all) {
       counts[c.status] = (counts[c.status] || 0) + 1;
       if (c.important) counts.important++;
+      if (c.deliveryAlert?.kind) counts.delivery++;
     }
     const unread = {};
     for (const c of all) if (c.unread > 0 && !["closed", "resolved"].includes(c.status)) unread[c.channel] = (unread[c.channel] || 0) + 1;
@@ -161,7 +163,7 @@ router.post(
 router.put(
   "/conversations/:id",
   ah(async (req, res) => {
-    const d = validate(Joi.object({ status: Joi.string().valid("open", "pending", "resolved", "closed"), important: Joi.boolean(), assignedTo: Joi.string().allow("", null), tags: Joi.array().items(Joi.string().trim().max(40)).max(20), contactName: Joi.string().allow("").max(120) }), req.body);
+    const d = validate(Joi.object({ status: Joi.string().valid("open", "pending", "resolved", "closed"), important: Joi.boolean(), clearDelivery: Joi.boolean(), assignedTo: Joi.string().allow("", null), tags: Joi.array().items(Joi.string().trim().max(40)).max(20), contactName: Joi.string().allow("").max(120) }), req.body);
     const c = await convOf(req);
     if (d.status) c.status = d.status;
     if (d.assignedTo !== undefined) {
@@ -173,6 +175,7 @@ router.put(
     }
     if (d.tags) c.tags = [...new Set(d.tags.filter(Boolean))];
     if (d.important !== undefined) c.important = d.important;
+    if (d.clearDelivery) c.deliveryAlert = undefined;
     if (d.contactName !== undefined) c.contact = { ...(c.contact?.toObject?.() || c.contact || {}), name: d.contactName };
     await c.save();
     res.send(c);
