@@ -14,6 +14,7 @@ import { LinkPicker } from "./Inventory";
 import MergeItems from "../components/MergeItems";
 import { useAuth } from "../lib/auth";
 import { can } from "../components/Layout";
+import CopyFromCompany from "../components/CopyFromCompany";
 
 export function ItemList() {
   const [rows, setRows] = useState(null);
@@ -63,6 +64,7 @@ export function ItemList() {
           <option value="from_shopify">Created from Shopify orders</option>
           <option value="tally">Imported from Tally</option>
           <option value="ordexago">Created in OrdexaGo</option>
+          <option value="copy">Copied from another company</option>
           <option value="imported">Imported (Zoho / spreadsheet)</option>
           <option value="seller">Marketplace sellers' items</option>
         </select>
@@ -72,6 +74,7 @@ export function ItemList() {
             Merge duplicates
           </button>
         )}
+        <CopyFromCompany what="items" className="btn" onDone={() => setV((x) => x + 1)} />
         <Link to="/items/new" className="btn btn-primary">
           <Icon name="plus" size={16} /> New
         </Link>

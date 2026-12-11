@@ -3012,10 +3012,12 @@ router.post(
 );
 
 /* ---------------- copy couriers / package types from another company ---------------- */
-// Companies the user is an active admin of (other than this one), with what could be copied.
+// Copying between companies is only for the OrdexaGo owner (superadmin), who runs these companies; customers
+// on a plan never see it. Companies the user is an active admin of (other than this one), with what could be copied.
 router.get(
   "/copy-sources",
   ah(async (req, res) => {
+    if (!req.user.superadmin) return res.send([]);
     const Membership = require("../models/Membership");
     const Organization = require("../models/Organization");
     const ms = await Membership.find({ user: req.user._id, role: "admin", status: "active" }, { organization: 1 }).lean();
@@ -3025,7 +3027,8 @@ router.get(
     for (const o of orgs) {
       const couriers = (await CourierAccount.find({ organization: o._id }, { options: 1 }).lean()).filter((a) => !a.options?.manualAwb).length;
       const packages = (await PackageType.find({ organization: o._id, active: true }, { _id: 1 }).lean()).length;
-      out.push({ _id: o._id, name: o.name, couriers, packages });
+      const items = (await Item.find({ organization: o._id, active: { $ne: false } }, { seller: 1, mergedInto: 1 }).lean()).filter((i) => !i.seller && !i.mergedInto).length;
+      out.push({ _id: o._id, name: o.name, couriers, packages, items });
     }
     res.send(out.sort((a, b) => a.name.localeCompare(b.name)));
   }),
@@ -3036,15 +3039,16 @@ router.get(
 router.post(
   "/copy-from",
   ah(async (req, res) => {
-    const d = validate(Joi.object({ from: Joi.string().required(), couriers: Joi.boolean().default(false), packages: Joi.boolean().default(false) }), req.body);
-    if (!d.couriers && !d.packages) throw new HttpError(400, "Choose couriers, package types or both");
+    if (!req.user.superadmin) throw new HttpError(403, "Copying between companies isn't available on this account");
+    const d = validate(Joi.object({ from: Joi.string().required(), couriers: Joi.boolean().default(false), packages: Joi.boolean().default(false), items: Joi.boolean().default(false) }), req.body);
+    if (!d.couriers && !d.packages && !d.items) throw new HttpError(400, "Choose what to copy");
     if (!mongoose.isValidObjectId(d.from)) throw new HttpError(400, "Choose a company");
     const Membership = require("../models/Membership");
     const isAdmin = async (org) => !!(await Membership.exists({ user: req.user._id, organization: org, role: "admin", status: "active" }));
     if (String(req.storeOrg) !== String(req.org)) throw new HttpError(400, "This company uses another company's store settings, so it already uses that company's couriers and package types");
     if (!(await isAdmin(req.org)) || !(await isAdmin(d.from))) throw new HttpError(403, "You need to be an admin of both companies to copy");
     if (String(d.from) === String(req.org)) throw new HttpError(400, "Choose a different company");
-    const out = { couriers: 0, couriersSkipped: 0, packages: 0, packagesSkipped: 0 };
+    const out = { couriers: 0, couriersSkipped: 0, packages: 0, packagesSkipped: 0, items: 0, itemsSkipped: 0 };
     if (d.couriers) {
       const have = await CourierAccount.find({ organization: req.org }, { carrier: 1, name: 1, isDefault: 1 }).lean();
       const key = (a) => `${a.carrier}|${String(a.name).trim().toLowerCase()}`;
@@ -3076,6 +3080,42 @@ router.post(
         await PackageType.create({ organization: req.org, name: p.name, weight: p.weight, length: p.length, breadth: p.breadth, height: p.height, active: true });
         have.add(p.name.trim().toLowerCase());
         out.packages++;
+      }
+    }
+    // Products: the catalogue only — no stock, no Shopify / Amazon links, no private costs. Package types matched
+    // by name. Same SKU (or same name when there's no SKU) = skipped.
+    if (d.items) {
+      const norm = (x) => String(x || "").trim().toLowerCase();
+      const have = await Item.find({ organization: req.org }, { sku: 1, name: 1 }).lean();
+      const skus = new Set(have.map((i) => norm(i.sku)).filter(Boolean));
+      const names = new Set(have.map((i) => norm(i.name)));
+      const srcPk = new Map((await PackageType.find({ organization: d.from }, { name: 1 }).lean()).map((p) => [String(p._id), norm(p.name)]));
+      const dstPk = new Map((await PackageType.find({ organization: req.org, active: true }, { name: 1 }).lean()).map((p) => [norm(p.name), p._id]));
+      const rows = [];
+      for (const i of await Item.find({ organization: d.from, active: { $ne: false } }).lean()) {
+        if (i.seller || i.mergedInto) continue;
+        const k = norm(i.sku);
+        if ((k && skus.has(k)) || (!k && names.has(norm(i.name)))) {
+          out.itemsSkipped++;
+          continue;
+        }
+        if (k) skus.add(k);
+        names.add(norm(i.name));
+        rows.push({ organization: req.org, type: i.type, name: i.name, sku: i.sku || "", unit: i.unit, hsnSac: i.hsnSac, rate: i.rate, purchaseRate: i.purchaseRate, taxRate: i.taxRate, description: i.description, active: true, trackInventory: i.trackInventory, reorderLevel: i.reorderLevel, category: i.category, image: i.image, weight: i.weight, packageType: i.packageType ? dstPk.get(srcPk.get(String(i.packageType))) || null : null, source: "copy" });
+      }
+      for (let k = 0; k < rows.length; k += 300) {
+        const part = rows.slice(k, k + 300);
+        try {
+          await Item.insertMany(part, { ordered: false });
+          out.items += part.length;
+        } catch {
+          // Some or none may have gone in: add each one that isn't there yet.
+          for (const r of part) {
+            const there = await Item.exists(r.sku ? { organization: req.org, sku: r.sku } : { organization: req.org, name: r.name });
+            if (there) out.items++;
+            else if (await Item.create(r).then(() => true).catch(() => false)) out.items++;
+          }
+        }
       }
     }
     await require("../utils/audit").log(req, "settings_copied", { target: "couriers/package-types", meta: { from: String(d.from), ...out } });
