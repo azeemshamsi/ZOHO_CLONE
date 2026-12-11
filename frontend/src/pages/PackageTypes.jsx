@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import api, { errMsg } from "../lib/api";
 import { PageHeader, Spinner, Field, Modal, SearchBox, useDebounced, toast } from "../components/ui";
+import CopyFromCompany from "../components/CopyFromCompany";
 
 const DIMS = [
   ["weight", "Weight (kg)"],
@@ -154,6 +155,7 @@ export function PackageTypes() {
     <>
       <PageHeader title="Package Types" subtitle="The box each product ships in: packed weight and size. Bookings and courier rates use the product's package type automatically.">
         <SearchBox value={q} onChange={setQ} placeholder="Search name, SKU, product, size…" />
+        <CopyFromCompany what="packages" className="btn" onDone={() => load().catch(() => {})} />
         <button className="btn btn-primary" onClick={() => setEdit({})}>
           + New
         </button>

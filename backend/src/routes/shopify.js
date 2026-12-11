@@ -3033,6 +3033,78 @@ router.post(
   }),
 );
 
+/* ---------------- copy couriers / package types from another company ---------------- */
+// Companies the user is an active admin of (other than this one), with what could be copied.
+router.get(
+  "/copy-sources",
+  ah(async (req, res) => {
+    const Membership = require("../models/Membership");
+    const Organization = require("../models/Organization");
+    const ms = await Membership.find({ user: req.user._id, role: "admin", status: "active" }, { organization: 1 }).lean();
+    const ids = ms.map((m) => String(m.organization)).filter((id) => id !== String(req.storeOrg) && id !== String(req.org));
+    const orgs = await Organization.find({ _id: { $in: ids } }, { name: 1 }).lean();
+    const out = [];
+    for (const o of orgs) {
+      const couriers = (await CourierAccount.find({ organization: o._id }, { options: 1 }).lean()).filter((a) => !a.options?.manualAwb).length;
+      const packages = (await PackageType.find({ organization: o._id, active: true }, { _id: 1 }).lean()).length;
+      out.push({ _id: o._id, name: o.name, couriers, packages });
+    }
+    res.send(out.sort((a, b) => a.name.localeCompare(b.name)));
+  }),
+);
+
+// Copy courier accounts (with their logins) and/or package types into this company. Same name = skipped.
+// A custom courier's pool of pre-printed AWBs is not copied, so the same AWB is never used twice.
+router.post(
+  "/copy-from",
+  ah(async (req, res) => {
+    const d = validate(Joi.object({ from: Joi.string().required(), couriers: Joi.boolean().default(false), packages: Joi.boolean().default(false) }), req.body);
+    if (!d.couriers && !d.packages) throw new HttpError(400, "Choose couriers, package types or both");
+    if (!mongoose.isValidObjectId(d.from)) throw new HttpError(400, "Choose a company");
+    const Membership = require("../models/Membership");
+    const isAdmin = async (org) => !!(await Membership.exists({ user: req.user._id, organization: org, role: "admin", status: "active" }));
+    if (String(req.storeOrg) !== String(req.org)) throw new HttpError(400, "This company uses another company's store settings, so it already uses that company's couriers and package types");
+    if (!(await isAdmin(req.org)) || !(await isAdmin(d.from))) throw new HttpError(403, "You need to be an admin of both companies to copy");
+    if (String(d.from) === String(req.org)) throw new HttpError(400, "Choose a different company");
+    const out = { couriers: 0, couriersSkipped: 0, packages: 0, packagesSkipped: 0 };
+    if (d.couriers) {
+      const have = await CourierAccount.find({ organization: req.org }, { carrier: 1, name: 1, isDefault: 1 }).lean();
+      const key = (a) => `${a.carrier}|${String(a.name).trim().toLowerCase()}`;
+      const haveKeys = new Set(have.map(key));
+      let hasDefault = have.some((a) => a.isDefault);
+      for (const a of await CourierAccount.find({ organization: d.from })) {
+        if (a.options?.manualAwb) continue;
+        if (haveKeys.has(key(a))) {
+          out.couriersSkipped++;
+          continue;
+        }
+        const options = { ...(a.options || {}) };
+        delete options.awbPool; // pre-printed AWBs belong to one company
+        delete options.awbUsed;
+        const makeDefault = !!a.isDefault && !hasDefault;
+        if (makeDefault) hasDefault = true;
+        await CourierAccount.create({ organization: req.org, carrier: a.carrier, name: a.name, active: a.active, isDefault: makeDefault, test: a.test, baseUrl: a.baseUrl, credentials: { ...(a.credentials || {}) }, options, pickup: a.pickup?.toObject?.() || a.pickup || {}, trackingUrl: a.trackingUrl, rateCard: a.rateCard || {} });
+        haveKeys.add(key(a));
+        out.couriers++;
+      }
+    }
+    if (d.packages) {
+      const have = new Set((await PackageType.find({ organization: req.org }, { name: 1 }).lean()).map((p) => p.name.trim().toLowerCase()));
+      for (const p of await PackageType.find({ organization: d.from, active: true }).lean()) {
+        if (have.has(p.name.trim().toLowerCase())) {
+          out.packagesSkipped++;
+          continue;
+        }
+        await PackageType.create({ organization: req.org, name: p.name, weight: p.weight, length: p.length, breadth: p.breadth, height: p.height, active: true });
+        have.add(p.name.trim().toLowerCase());
+        out.packages++;
+      }
+    }
+    await require("../utils/audit").log(req, "settings_copied", { target: "couriers/package-types", meta: { from: String(d.from), ...out } });
+    res.send(out);
+  }),
+);
+
 /* ---------------- courier accounts ---------------- */
 router.get(
   "/couriers",

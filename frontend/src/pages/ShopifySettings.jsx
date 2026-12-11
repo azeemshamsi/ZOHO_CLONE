@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import api, { errMsg } from "../lib/api";
 import { STATES } from "../lib/constants";
 import { PageHeader, Spinner, Field, Modal, toast } from "../components/ui";
+import CopyFromCompany from "../components/CopyFromCompany";
 
 const FIELD_LABEL = {
   email: "API user email",
@@ -2326,9 +2327,12 @@ function Couriers({ carriers }) {
     <div className="card form" id="couriers" style={{ marginTop: 18 }}>
       <h4 className="section-title" style={{ marginTop: 0 }}>
         Couriers
-        <button className="btn btn-sm btn-primary" onClick={() => setEdit({})}>
-          + Add Courier
-        </button>
+        <span style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+          <CopyFromCompany what="couriers" onDone={load} />
+          <button className="btn btn-sm btn-primary" onClick={() => setEdit({})}>
+            + Add Courier
+          </button>
+        </span>
       </h4>
       <p className="muted small">
         Book shipments straight from an order: Shiprocket, Delhivery, Blue Dart,
