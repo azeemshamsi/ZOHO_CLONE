@@ -114,14 +114,19 @@ Before **every** step:
 - **Invoice:** an app order gives the same invoice as a website order (lines, rates, GST, ledgers, total). ✅
 - **Stock out:** an app order takes stock out the same way as a website order. ✅
 - **Switch off:** with new returns switched off, a scanned return makes the credit note at once and no return record, as today. ✅
-- **RTO, Shopify-synced product:** today's scan vs the quality check (books and stock). See the test report.
-- **RTO, product without Shopify sync:** today's scan puts **no** stock back; the QC puts it back (inventory +₹800 / cost of goods −₹800 on the test item). This is the difference in question 1.
-- **Moving existing returns:**
+- **RTO, Shopify-synced product, quantity:** today's scan and the quality check put back the same quantity (+1 each). ✅
+- **RTO, Shopify-synced product, trial balance:** **not yet matched.**
+  - On the test copy, today's scan left Inventory −₹800 / Cost of goods +₹800 more than the quality check did.
+  - Run on the same documents here, OrdexaGo's stock-value calculation gives identical books both ways (credit note at cost vs QC adjustment at cost, FIFO and average, same day or days later).
+  - So the gap comes from something in the test copy's data. It's being traced, and this must be ✅ before Step 5.
+- **RTO, product without Shopify sync:** today's scan puts **no** stock back; the QC puts it back. This is the difference in question 1.
+- **Moving existing returns (unit test):**
   - a dry run saves nothing
   - finished returns become completed history, with their credit note recorded as done
   - ones in progress become accepted
   - a second run makes no doubles
   - no credit note is made
+- **All tests:** OrdexaGo's own tests 339/339; test-copy API check 265/266 (the open item above); screen check 73/73.
 
 ## Questions
 
