@@ -703,9 +703,13 @@ async function main() {
         // The normal case: a product with Shopify stock sync on, and the store's inventory sync on (put back after).
         const ShopifyStore = require("../src/models/ShopifyStore");
         const st0 = await ShopifyStore.findOne({ organization: org._id }, { inventorySync: 1 }).lean();
-        const it0 = await Item.findById(it._id, { shopifySync: 1 }).lean();
+        // A fresh product for this run (clean stock history: 10 in at ₹800), Shopify stock sync on.
+        const gsku = `TEST-GL-${runId.toUpperCase()}`;
+        const gvar = 980000 + Math.floor(Math.random() * 9999);
+        const git = await Item.create({ organization: org._id, name: `Go-live check product ${runId} (TEST)`, sku: gsku, type: "goods", unit: "pcs", rate: 1999, taxRate: 18, hsnSac: "940360", trackInventory: true, shopifySync: true });
+        await callR(require("../src/routes/inventoryAdjustments"), "POST", "/", { org: org._id, user: null }, { mode: "quantity", date: new Date().toISOString().slice(0, 10), reason: "Stocktaking results", reference: "go-live check stock", account: "cogs", status: "adjusted", lines: [{ item: String(git._id), quantityAdjusted: 10, costPrice: 800 }] });
+        const gsv = async () => (await stockView(org._id, { itemIds: [git._id] })).rows[0] || {};
         await ShopifyStore.updateOne({ organization: org._id }, { $set: { inventorySync: true } });
-        await Item.updateOne({ _id: it._id }, { $set: { shopifySync: true } });
         const sigInv = (inv) => JSON.stringify({ pos: inv.placeOfSupply, ledger: String(inv.ledger || ""), total: inv.total, lines: inv.lineItems.map((l) => [l.name, l.quantity, l.rate, l.discount || 0, l.taxRate, String(l.account || ""), String(l.item || "")]) });
         // The whole trial balance, account by account (movements of everything in the company).
         const { movements } = require("../src/utils/ledger");
@@ -738,22 +742,22 @@ async function main() {
           const off = await staff("PUT", "/switches", { newReturns: false });
           const t0 = await tb();
           const d0 = tb.docs;
-          const s0 = await sv();
-          const oW = await mk(PH(18), "prepaid_cashfree", [{ sku: "TEST-QC-08", price: 1999, variantId: 970008 }], 3 * 1440);
+          const s0 = await gsv();
+          const oW = await mk(PH(18), "prepaid_cashfree", [{ sku: gsku, price: 1999, variantId: gvar }], 3 * 1440);
           const iW = await api2("POST", "/shopify/orders/invoice", { ids: [oW.id] });
-          const s1 = await sv();
+          const s1 = await gsv();
           for (const to of ["shipped", "rto"]) await call("POST", `/sandbox/orders/${oW.id}/advance`, { body: { to, days_ago: 1 } });
           await api2("POST", "/shopify/returns/scan", { codes: [oW.name] });
           const w = await settled(oW.id);
-          const s2 = await sv();
+          const s2 = await gsv();
           const t1 = await tb();
           const d1 = tb.docs;
           check("switch off: the scan closes the return as today — credit note at once, no return record", off.status === 200 && off.body.values?.newReturns === false && !!w.returnCreditNote && !(await staff("GET", `/returns-board?tab=all&q=${encodeURIComponent(oW.name)}`)).body.list?.length, `HTTP ${off.status} · CN ${w.returnCreditNote || "none"} · ${w.returnSync?.message || ""}`);
           // 2) the same as an app order, new returns on: scan, then the quality check
           await staff("PUT", "/switches", { newReturns: true });
-          const oA = await mk(PH(18), "prepaid_cashfree", [{ sku: "TEST-QC-08", price: 1999, variantId: 970008 }], 3 * 1440, ["from-app", "mobile-app"]);
+          const oA = await mk(PH(18), "prepaid_cashfree", [{ sku: gsku, price: 1999, variantId: gvar }], 3 * 1440, ["from-app", "mobile-app"]);
           const iA = await api2("POST", "/shopify/orders/invoice", { ids: [oA.id] });
-          const s3 = await sv();
+          const s3 = await gsv();
           const invW = iW.body.results?.[0]?.invoiceId ? await Invoice.findById(iW.body.results[0].invoiceId).lean() : null;
           const invA = iA.body.results?.[0]?.invoiceId ? await Invoice.findById(iA.body.results[0].invoiceId).lean() : null;
           check("go-live: an app order is invoiced exactly like a website order (lines, rates, GST, ledgers, total)", !!invW && !!invA && sigInv(invW) === sigInv(invA), `${invW ? sigInv(invW) : JSON.stringify(iW.body)} | ${invA ? sigInv(invA) : JSON.stringify(iA.body)}`);
@@ -764,7 +768,7 @@ async function main() {
           const rA = (await staff("GET", `/returns-board?tab=all&q=${encodeURIComponent(oA.name)}`)).body.list?.[0];
           const q = rA ? await staff("GET", `/returns/${rA._id}/qc`) : { body: { lines: [] } };
           const dq = rA ? await staff("PUT", `/returns/${rA._id}/qc`, { complete: true, lines: q.body.lines.map((l) => ({ lineId: l.lineId, good: l.expected, damaged: 0, missing: 0 })) }) : { status: 0, body: {} };
-          const s4 = await sv();
+          const s4 = await gsv();
           const t2 = await tb();
           const d2 = tb.docs;
           const dW = delta(t0, t1);
@@ -784,7 +788,7 @@ async function main() {
         } finally {
           await staff("PUT", "/switches", { newReturns: true });
           await ShopifyStore.updateOne({ organization: org._id }, { $set: { inventorySync: !!st0?.inventorySync } });
-          await Item.updateOne({ _id: it._id }, { $set: { shopifySync: it0?.shopifySync === true } });
+          await Item.updateOne({ _id: git._id }, { $set: { active: false } });
         }
       }
 
