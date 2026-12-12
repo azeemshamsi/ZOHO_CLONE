@@ -617,6 +617,18 @@ router.put(
   })
 );
 
+// Go-live: the returns OrdexaGo already has get a return record (dry run first). No credit notes, stock or Shopify.
+router.post(
+  "/move-old-returns",
+  adminOnly,
+  ah(async (req, res) => {
+    const d = validate(Joi.object({ commit: Joi.boolean().default(false) }), req.body);
+    const out = await require("../utils/returns/moveExisting").moveExisting(storeOrg(req), { commit: d.commit, by: req.user?.name || "staff" });
+    if (d.commit) audit.log(req, "old_returns_moved", { organization: storeOrg(req), meta: { made: out.made, finished: out.finished, inProgress: out.inProgress } });
+    res.send(out);
+  })
+);
+
 router.get(
   "/policy",
   ah(async (req, res) => res.send(await R.policyOf(storeOrg(req))))

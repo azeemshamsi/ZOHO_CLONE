@@ -1655,6 +1655,47 @@ const SWITCH_HELP = {
   newReturns: "Off: returns work exactly as today — scanning a returned parcel makes the credit note and puts stock back. On: return records with steps; the credit note and stock follow the quality check.",
   eventMarketing: "Comes with the journeys (Milestone 2). Until then app events are only recorded.",
 };
+// Go-live step: returns already in OrdexaGo get a return record (check first, then move). Books untouched.
+function MoveOldReturns() {
+  const [r, setR] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [ask, setAsk] = useState(false);
+  const run = async (commit) => {
+    setBusy(true);
+    try {
+      const x = await api.post("/app-requests/move-old-returns", { commit });
+      setR({ ...x.data, committed: commit });
+      if (commit) toast(`${x.data.made} return records made`);
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+    setBusy(false);
+    setAsk(false);
+  };
+  return (
+    <div style={{ marginTop: 18, borderTop: "1px solid var(--border)", paddingTop: 14 }}>
+      <h4 style={{ margin: "0 0 4px" }}>Existing returns → the new list</h4>
+      <p className="muted small" style={{ marginTop: 0 }}>Before switching the new returns process on: returns already in OrdexaGo get a return record — finished ones as completed history, ones still on their way as accepted. No credit notes, no stock, nothing in Shopify. Running it again makes no doubles.</p>
+      <div className="row-actions">
+        <button className="btn btn-sm" disabled={busy} onClick={() => run(false)}>{busy ? "…" : "Check (nothing saved)"}</button>
+        {r && !r.committed && (r.finished + r.inProgress > 0) && <button className="btn btn-sm btn-primary" disabled={busy} onClick={() => setAsk(true)}>Move {r.finished + r.inProgress}</button>}
+      </div>
+      {r && (
+        <div className="small" style={{ marginTop: 8 }}>
+          <b>{r.committed ? `Made ${r.made}` : `Would make ${r.finished + r.inProgress}`}</b>: {r.finished} finished · {r.inProgress} in progress · {r.skipped} already have a record{r.problems.length ? ` · ${r.problems.length} problems` : ""}
+          {r.sample?.length > 0 && (
+            <table className="table" style={{ marginTop: 6 }}>
+              <tbody>{r.sample.map((x) => <tr key={x.order}><td>{x.order}</td><td>{x.as}</td><td>{x.items}</td><td className="muted">{x.creditNote ? `CN ${x.creditNote}` : ""}{x.pickup ? ` · ${x.pickup}` : ""}</td></tr>)}</tbody>
+            </table>
+          )}
+          {r.problems.map((p) => <div key={p.order} className="text-danger">{p.order}: {p.why}</div>)}
+        </div>
+      )}
+      <Confirm open={ask} title="Move the existing returns?" text="Take a backup first (Superadmin → Backups). This only makes return records; it doesn't touch credit notes, stock or Shopify." confirmLabel="Move" danger={false} onConfirm={() => run(true)} onCancel={() => setAsk(false)} />
+    </div>
+  );
+}
+
 function Switches() {
   const [d, setD] = useState(null);
   const [busy, setBusy] = useState("");
@@ -1701,6 +1742,7 @@ function Switches() {
         </tbody>
       </table>
       {d.changedAt && <p className="muted small">Last changed {when(d.changedAt)}{d.changedBy ? ` by ${d.changedBy}` : ""}.</p>}
+      <MoveOldReturns />
       <Confirm
         open={!!ask}
         title={ask ? `${ask.v ? "Switch on" : "Switch off"}: ${d.labels[ask.k]}?` : ""}

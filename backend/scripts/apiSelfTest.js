@@ -700,6 +700,12 @@ async function main() {
         const Invoice = require("../src/models/Invoice");
         const InventoryAdjustment = require("../src/models/InventoryAdjustment");
         const { buildEntries } = require("../src/utils/ledger");
+        // The normal case: a product with Shopify stock sync on, and the store's inventory sync on (put back after).
+        const ShopifyStore = require("../src/models/ShopifyStore");
+        const st0 = await ShopifyStore.findOne({ organization: org._id }, { inventorySync: 1 }).lean();
+        const it0 = await Item.findById(it._id, { shopifySync: 1 }).lean();
+        await ShopifyStore.updateOne({ organization: org._id }, { $set: { inventorySync: true } });
+        await Item.updateOne({ _id: it._id }, { $set: { shopifySync: true } });
         const sigInv = (inv) => JSON.stringify({ pos: inv.placeOfSupply, ledger: String(inv.ledger || ""), total: inv.total, lines: inv.lineItems.map((l) => [l.name, l.quantity, l.rate, l.discount || 0, l.taxRate, String(l.account || ""), String(l.item || "")]) });
         const s0 = await sv();
         const oW = await mk(PH(18), "prepaid_cashfree", [{ sku: "TEST-QC-08", price: 1999, variantId: 970008 }], 3 * 1440);
@@ -747,10 +753,12 @@ async function main() {
           };
           const mW = books([w.invoice, w.returnCreditNote]);
           const mA = books([a2.invoice, a2.returnCreditNote, ...adj]);
-          check("go-live: an RTO gives the same books via today's scan and via the quality check", dq.status === 200 && mW === mA, `scan ${mW} | QC ${mA} · QC HTTP ${dq.status} ${dq.body.message || ""}`);
+          check("go-live: an RTO of a Shopify-synced product gives the same books via today's scan and via the quality check", dq.status === 200 && mW === mA, `scan ${mW} | QC ${mA} · QC HTTP ${dq.status} ${dq.body.message || ""}`);
           check("go-live: …and the same stock back", b1.onHand - b0.onHand === b2.onHand - b1.onHand, `scan +${b1.onHand - b0.onHand} · QC +${b2.onHand - b1.onHand}`);
         } finally {
           await staff("PUT", "/switches", { newReturns: true });
+          await ShopifyStore.updateOne({ organization: org._id }, { $set: { inventorySync: !!st0?.inventorySync } });
+          await Item.updateOne({ _id: it._id }, { $set: { shopifySync: it0?.shopifySync === true } });
         }
       }
 
