@@ -709,10 +709,20 @@ async function main() {
         const sigInv = (inv) => JSON.stringify({ pos: inv.placeOfSupply, ledger: String(inv.ledger || ""), total: inv.total, lines: inv.lineItems.map((l) => [l.name, l.quantity, l.rate, l.discount || 0, l.taxRate, String(l.account || ""), String(l.item || "")]) });
         // The whole trial balance, account by account (movements of everything in the company).
         const { movements } = require("../src/utils/ledger");
+        let lastStockDocs = {};
         const tb = async () => {
-          const m = movements(await buildEntries(org._id));
+          const ents0 = await buildEntries(org._id);
+          // each document's inventory value (to say which document moved it)
+          const docs = {};
+          for (const e of ents0) {
+            const v = e.lines.filter((l) => l.account === "inventory").reduce((a, l) => a + l.debit - l.credit, 0);
+            if (v) docs[`${e.type} ${e.number}`] = Math.round(v * 100) / 100;
+          }
+          tb.docs = docs;
+          const m = movements(ents0);
           return Object.fromEntries(Object.entries(m).map(([k, v]) => [k, Math.round((v.debit - v.credit) * 100) / 100]));
         };
+        const docDelta = (a, b) => [...new Set([...Object.keys(a), ...Object.keys(b)])].filter((k) => (a[k] || 0) !== (b[k] || 0)).map((k) => `${k}: ${a[k] || 0}→${b[k] || 0}`).join("; ");
         const delta = (a, b) => JSON.stringify([...new Set([...Object.keys(a), ...Object.keys(b)])].sort().map((k) => [k, Math.round(((b[k] || 0) - (a[k] || 0)) * 100) / 100]).filter(([, v]) => v));
         const settled = async (id) => {
           let x = null;
@@ -727,6 +737,7 @@ async function main() {
           // 1) website order, invoiced, comes back as an RTO, today's scan (new returns off)
           const off = await staff("PUT", "/switches", { newReturns: false });
           const t0 = await tb();
+          const d0 = tb.docs;
           const s0 = await sv();
           const oW = await mk(PH(18), "prepaid_cashfree", [{ sku: "TEST-QC-08", price: 1999, variantId: 970008 }], 3 * 1440);
           const iW = await api2("POST", "/shopify/orders/invoice", { ids: [oW.id] });
@@ -736,6 +747,7 @@ async function main() {
           const w = await settled(oW.id);
           const s2 = await sv();
           const t1 = await tb();
+          const d1 = tb.docs;
           check("switch off: the scan closes the return as today — credit note at once, no return record", off.status === 200 && off.body.values?.newReturns === false && !!w.returnCreditNote && !(await staff("GET", `/returns-board?tab=all&q=${encodeURIComponent(oW.name)}`)).body.list?.length, `HTTP ${off.status} · CN ${w.returnCreditNote || "none"} · ${w.returnSync?.message || ""}`);
           // 2) the same as an app order, new returns on: scan, then the quality check
           await staff("PUT", "/switches", { newReturns: true });
@@ -754,6 +766,7 @@ async function main() {
           const dq = rA ? await staff("PUT", `/returns/${rA._id}/qc`, { complete: true, lines: q.body.lines.map((l) => ({ lineId: l.lineId, good: l.expected, damaged: 0, missing: 0 })) }) : { status: 0, body: {} };
           const s4 = await sv();
           const t2 = await tb();
+          const d2 = tb.docs;
           const dW = delta(t0, t1);
           const dA = delta(t1, t2);
           // what each document did to stock value (to explain any difference)
@@ -765,7 +778,7 @@ async function main() {
           };
           const cnW = w.returnCreditNote ? await CN.findById(w.returnCreditNote).lean() : null;
           const a2 = await ShopifyOrder.findById(oA.id).lean();
-          const why = [docOf(w.invoice), docOf(w.returnCreditNote), `CN lines ${JSON.stringify((cnW?.lineItems || []).map((l) => [l.name, l.quantity, String(l.item || "")]))}`, `CN date ${cnW?.date && new Date(cnW.date).toISOString()}`, docOf(a2.invoice), docOf(a2.returnCreditNote)].join(" · ");
+          const why = [`stock value by document — scan: ${docDelta(d0, d1) || "none"} | QC: ${docDelta(d1, d2) || "none"}`, docOf(w.invoice), docOf(w.returnCreditNote), `CN lines ${JSON.stringify((cnW?.lineItems || []).map((l) => [l.name, l.quantity, String(l.item || "")]))}`, `CN date ${cnW?.date && new Date(cnW.date).toISOString()}`, docOf(a2.invoice), docOf(a2.returnCreditNote)].join(" · ");
           check("go-live: sale + RTO of a Shopify-synced product moves the trial balance the same via today's scan and via the quality check", dq.status === 200 && dW === dA, `scan ${dW} | QC ${dA} · QC HTTP ${dq.status} ${dq.body.message || ""} · ${why}`);
           check("go-live: …and the same stock back", s2.onHand - s1.onHand === s4.onHand - s3.onHand, `scan +${s2.onHand - s1.onHand} · QC +${s4.onHand - s3.onHand}`);
         } finally {
