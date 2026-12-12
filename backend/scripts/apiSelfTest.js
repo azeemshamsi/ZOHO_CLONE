@@ -707,18 +707,13 @@ async function main() {
         await ShopifyStore.updateOne({ organization: org._id }, { $set: { inventorySync: true } });
         await Item.updateOne({ _id: it._id }, { $set: { shopifySync: true } });
         const sigInv = (inv) => JSON.stringify({ pos: inv.placeOfSupply, ledger: String(inv.ledger || ""), total: inv.total, lines: inv.lineItems.map((l) => [l.name, l.quantity, l.rate, l.discount || 0, l.taxRate, String(l.account || ""), String(l.item || "")]) });
-        const s0 = await sv();
-        const oW = await mk(PH(18), "prepaid_cashfree", [{ sku: "TEST-QC-08", price: 1999, variantId: 970008 }], 3 * 1440);
-        const oA = await mk(PH(18), "prepaid_cashfree", [{ sku: "TEST-QC-08", price: 1999, variantId: 970008 }], 3 * 1440, ["from-app", "mobile-app"]);
-        const iW = await api2("POST", "/shopify/orders/invoice", { ids: [oW.id] });
-        const s1 = await sv();
-        const iA = await api2("POST", "/shopify/orders/invoice", { ids: [oA.id] });
-        const s2 = await sv();
-        const invW = iW.body.results?.[0]?.invoiceId ? await Invoice.findById(iW.body.results[0].invoiceId).lean() : null;
-        const invA = iA.body.results?.[0]?.invoiceId ? await Invoice.findById(iA.body.results[0].invoiceId).lean() : null;
-        check("go-live: an app order is invoiced exactly like a website order (lines, rates, GST, ledgers, total)", !!invW && !!invA && sigInv(invW) === sigInv(invA), `${invW ? sigInv(invW) : JSON.stringify(iW.body)} | ${invA ? sigInv(invA) : JSON.stringify(iA.body)}`);
-        check("go-live: …and takes stock out the same way", s0.onHand - s1.onHand === s1.onHand - s2.onHand, `${s0.onHand} → ${s1.onHand} → ${s2.onHand}`);
-        for (const o of [oW, oA]) for (const to of ["shipped", "rto"]) await call("POST", `/sandbox/orders/${o.id}/advance`, { body: { to, days_ago: 1 } });
+        // The whole trial balance, account by account (movements of everything in the company).
+        const { movements } = require("../src/utils/ledger");
+        const tb = async () => {
+          const m = movements(await buildEntries(org._id));
+          return Object.fromEntries(Object.entries(m).map(([k, v]) => [k, Math.round((v.debit - v.credit) * 100) / 100]));
+        };
+        const delta = (a, b) => JSON.stringify([...new Set([...Object.keys(a), ...Object.keys(b)])].sort().map((k) => [k, Math.round(((b[k] || 0) - (a[k] || 0)) * 100) / 100]).filter(([, v]) => v));
         const settled = async (id) => {
           let x = null;
           for (let i = 0; i < 12; i++) {
@@ -729,32 +724,40 @@ async function main() {
           return x;
         };
         try {
+          // 1) website order, invoiced, comes back as an RTO, today's scan (new returns off)
           const off = await staff("PUT", "/switches", { newReturns: false });
-          const b0 = await sv();
+          const t0 = await tb();
+          const s0 = await sv();
+          const oW = await mk(PH(18), "prepaid_cashfree", [{ sku: "TEST-QC-08", price: 1999, variantId: 970008 }], 3 * 1440);
+          const iW = await api2("POST", "/shopify/orders/invoice", { ids: [oW.id] });
+          const s1 = await sv();
+          for (const to of ["shipped", "rto"]) await call("POST", `/sandbox/orders/${oW.id}/advance`, { body: { to, days_ago: 1 } });
           await api2("POST", "/shopify/returns/scan", { codes: [oW.name] });
           const w = await settled(oW.id);
-          const b1 = await sv();
+          const s2 = await sv();
+          const t1 = await tb();
           check("switch off: the scan closes the return as today — credit note at once, no return record", off.status === 200 && off.body.values?.newReturns === false && !!w.returnCreditNote && !(await staff("GET", `/returns-board?tab=all&q=${encodeURIComponent(oW.name)}`)).body.list?.length, `HTTP ${off.status} · CN ${w.returnCreditNote || "none"} · ${w.returnSync?.message || ""}`);
+          // 2) the same as an app order, new returns on: scan, then the quality check
           await staff("PUT", "/switches", { newReturns: true });
+          const oA = await mk(PH(18), "prepaid_cashfree", [{ sku: "TEST-QC-08", price: 1999, variantId: 970008 }], 3 * 1440, ["from-app", "mobile-app"]);
+          const iA = await api2("POST", "/shopify/orders/invoice", { ids: [oA.id] });
+          const s3 = await sv();
+          const invW = iW.body.results?.[0]?.invoiceId ? await Invoice.findById(iW.body.results[0].invoiceId).lean() : null;
+          const invA = iA.body.results?.[0]?.invoiceId ? await Invoice.findById(iA.body.results[0].invoiceId).lean() : null;
+          check("go-live: an app order is invoiced exactly like a website order (lines, rates, GST, ledgers, total)", !!invW && !!invA && sigInv(invW) === sigInv(invA), `${invW ? sigInv(invW) : JSON.stringify(iW.body)} | ${invA ? sigInv(invA) : JSON.stringify(iA.body)}`);
+          check("go-live: …and takes stock out the same way", s0.onHand - s1.onHand === s2.onHand - s3.onHand, `website −${s0.onHand - s1.onHand} · app −${s2.onHand - s3.onHand}`);
+          for (const to of ["shipped", "rto"]) await call("POST", `/sandbox/orders/${oA.id}/advance`, { body: { to, days_ago: 1 } });
           await api2("POST", "/shopify/returns/scan", { codes: [oA.name] });
           await settled(oA.id);
           const rA = (await staff("GET", `/returns-board?tab=all&q=${encodeURIComponent(oA.name)}`)).body.list?.[0];
           const q = rA ? await staff("GET", `/returns/${rA._id}/qc`) : { body: { lines: [] } };
           const dq = rA ? await staff("PUT", `/returns/${rA._id}/qc`, { complete: true, lines: q.body.lines.map((l) => ({ lineId: l.lineId, good: l.expected, damaged: 0, missing: 0 })) }) : { status: 0, body: {} };
-          const b2 = await sv();
-          const a2 = await ShopifyOrder.findById(oA.id).lean();
-          const adj = (await InventoryAdjustment.find({ organization: org._id }, { reference: 1 }).lean()).filter((x) => rA && String(x.reference || "").startsWith(rA.number)).map((x) => String(x._id));
-          const entries = await buildEntries(org._id);
-          const books = (ids) => {
-            const set = new Set(ids.filter(Boolean).map(String));
-            const m = {};
-            for (const e of entries) if (set.has(String(e.id))) for (const l of e.lines) m[l.account] = Math.round(((m[l.account] || 0) + l.debit - l.credit) * 100) / 100;
-            return JSON.stringify(Object.keys(m).sort().filter((k) => m[k]).map((k) => [k, m[k]]));
-          };
-          const mW = books([w.invoice, w.returnCreditNote]);
-          const mA = books([a2.invoice, a2.returnCreditNote, ...adj]);
-          check("go-live: an RTO of a Shopify-synced product gives the same books via today's scan and via the quality check", dq.status === 200 && mW === mA, `scan ${mW} | QC ${mA} · QC HTTP ${dq.status} ${dq.body.message || ""}`);
-          check("go-live: …and the same stock back", b1.onHand - b0.onHand === b2.onHand - b1.onHand, `scan +${b1.onHand - b0.onHand} · QC +${b2.onHand - b1.onHand}`);
+          const s4 = await sv();
+          const t2 = await tb();
+          const dW = delta(t0, t1);
+          const dA = delta(t1, t2);
+          check("go-live: sale + RTO of a Shopify-synced product moves the trial balance the same via today's scan and via the quality check", dq.status === 200 && dW === dA, `scan ${dW} | QC ${dA} · QC HTTP ${dq.status} ${dq.body.message || ""}`);
+          check("go-live: …and the same stock back", s2.onHand - s1.onHand === s4.onHand - s3.onHand, `scan +${s2.onHand - s1.onHand} · QC +${s4.onHand - s3.onHand}`);
         } finally {
           await staff("PUT", "/switches", { newReturns: true });
           await ShopifyStore.updateOne({ organization: org._id }, { $set: { inventorySync: !!st0?.inventorySync } });
