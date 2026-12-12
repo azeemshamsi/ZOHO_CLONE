@@ -756,7 +756,17 @@ async function main() {
           const t2 = await tb();
           const dW = delta(t0, t1);
           const dA = delta(t1, t2);
-          check("go-live: sale + RTO of a Shopify-synced product moves the trial balance the same via today's scan and via the quality check", dq.status === 200 && dW === dA, `scan ${dW} | QC ${dA} · QC HTTP ${dq.status} ${dq.body.message || ""}`);
+          // what each document did to stock value (to explain any difference)
+          const CN = require("../src/models/CreditNote");
+          const ents = await buildEntries(org._id);
+          const docOf = (id) => {
+            const e = ents.find((x) => String(x.id) === String(id));
+            return e ? `${e.type} ${e.number}: ${e.lines.filter((l) => ["inventory", "cogs"].includes(l.account)).map((l) => `${l.account} ${l.debit - l.credit}`).join(" ")}` : `${id}: no entry`;
+          };
+          const cnW = w.returnCreditNote ? await CN.findById(w.returnCreditNote).lean() : null;
+          const a2 = await ShopifyOrder.findById(oA.id).lean();
+          const why = [docOf(w.invoice), docOf(w.returnCreditNote), `CN lines ${JSON.stringify((cnW?.lineItems || []).map((l) => [l.name, l.quantity, String(l.item || "")]))}`, `CN date ${cnW?.date && new Date(cnW.date).toISOString()}`, docOf(a2.invoice), docOf(a2.returnCreditNote)].join(" · ");
+          check("go-live: sale + RTO of a Shopify-synced product moves the trial balance the same via today's scan and via the quality check", dq.status === 200 && dW === dA, `scan ${dW} | QC ${dA} · QC HTTP ${dq.status} ${dq.body.message || ""} · ${why}`);
           check("go-live: …and the same stock back", s2.onHand - s1.onHand === s4.onHand - s3.onHand, `scan +${s2.onHand - s1.onHand} · QC +${s4.onHand - s3.onHand}`);
         } finally {
           await staff("PUT", "/switches", { newReturns: true });
