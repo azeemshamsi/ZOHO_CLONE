@@ -1648,6 +1648,72 @@ function Reviews() {
   );
 }
 
+// The owner's switches: each part of the app connection is off on live until turned on here.
+const SWITCH_HELP = {
+  api: "Off: the app's keys don't work at all; OrdexaGo is untouched.",
+  orderChanges: "Off: the app shows orders but can't cancel them or change an address.",
+  newReturns: "Off: returns work exactly as today — scanning a returned parcel makes the credit note and puts stock back. On: return records with steps; the credit note and stock follow the quality check.",
+  eventMarketing: "Comes with the journeys (Milestone 2). Until then app events are only recorded.",
+};
+function Switches() {
+  const [d, setD] = useState(null);
+  const [busy, setBusy] = useState("");
+  const [ask, setAsk] = useState(null);
+  const load = () => api.get("/app-requests/switches").then((r) => setD(r.data)).catch((e) => toast(errMsg(e), "error"));
+  useEffect(() => {
+    load();
+  }, []);
+  const flip = async (k, v) => {
+    setBusy(k);
+    try {
+      const r = await api.put("/app-requests/switches", { [k]: v });
+      setD((x) => ({ ...x, ...r.data }));
+      toast(`${d.labels[k]}: ${v ? "on" : "off"}`);
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+    setBusy("");
+    setAsk(null);
+  };
+  if (!d) return <Spinner />;
+  return (
+    <div className="card">
+      <p className="muted small" style={{ marginTop: 0 }}>
+        Each part of the customer app is switched on separately. Before turning one on: take a backup (Superadmin → Backups) and note the trial balance. Turning a switch off again goes back to how OrdexaGo worked before; nothing is deleted.
+        {d.testCopy && " On the test copy everything is on unless switched off here."}
+      </p>
+      <table className="table">
+        <tbody>
+          {Object.keys(d.labels).map((k) => (
+            <tr key={k}>
+              <td>
+                <b>{d.labels[k]}</b>
+                <div className="muted small">{SWITCH_HELP[k]}</div>
+              </td>
+              <td style={{ whiteSpace: "nowrap", textAlign: "right" }}>
+                <span className={`pill ${d.values[k] ? "pill-green" : ""}`}>{d.values[k] ? "On" : "Off"}</span>{" "}
+                <button className="btn btn-sm" disabled={!!busy || k === "eventMarketing"} onClick={() => setAsk({ k, v: !d.values[k] })}>
+                  {busy === k ? "…" : d.values[k] ? "Switch off" : "Switch on"}
+                </button>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {d.changedAt && <p className="muted small">Last changed {when(d.changedAt)}{d.changedBy ? ` by ${d.changedBy}` : ""}.</p>}
+      <Confirm
+        open={!!ask}
+        title={ask ? `${ask.v ? "Switch on" : "Switch off"}: ${d.labels[ask.k]}?` : ""}
+        text={ask ? SWITCH_HELP[ask.k] : ""}
+        confirmLabel={ask?.v ? "Switch on" : "Switch off"}
+        danger={false}
+        onConfirm={() => flip(ask.k, ask.v)}
+        onCancel={() => setAsk(null)}
+      />
+    </div>
+  );
+}
+
 function Keys() {
   const [d, setD] = useState(null);
   const [name, setName] = useState("");
@@ -2388,6 +2454,7 @@ export default function CustomerApp() {
     ["policy", "Rules"],
     ...(admin
       ? [
+          ["switches", "Switches"],
           ["keys", "API keys"],
           ["webhooks", "Webhooks"],
         ]
@@ -2420,6 +2487,7 @@ export default function CustomerApp() {
       {tab === "cancels" && <Cancels />}
       {tab === "reviews" && <Reviews />}
       {tab === "policy" && <Policy admin={admin} />}
+      {tab === "switches" && admin && <Switches />}
       {tab === "keys" && admin && <Keys />}
       {tab === "webhooks" && admin && <Webhooks />}
     </div>

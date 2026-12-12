@@ -159,8 +159,22 @@ router.get(
 );
 
 // Update the delivery address / contact before the courier is booked (written to Shopify too).
+const SW = require("../utils/integration/switches");
+// The owner's switches: off → the app gets a clear code and OrdexaGo does nothing.
+const needSwitch = (name, code, message) => async (req, res, next) => {
+  try {
+    if (!(await SW.isOn(req.org, name))) throw new ApiError(403, code, message);
+    next();
+  } catch (e) {
+    next(e);
+  }
+};
+const orderChangesOn = needSwitch("orderChanges", "order_changes_off", "Cancelling or changing an order from the app isn't open yet — please contact us");
+const returnsOn = needSwitch("newReturns", "returns_off", "Returns through the app aren't open yet — please contact us");
+
 router.patch(
   "/orders/:ref",
+  orderChangesOn,
   ah(async (req, res) => {
     const d = check(
       Joi.object({
@@ -209,6 +223,7 @@ router.patch(
 // Cancel: only within the window, before the courier is booked, no sale products (all settings).
 router.post(
   "/orders/:ref/cancel",
+  orderChangesOn,
   ah(async (req, res) => {
     const d = check(Joi.object({ phone: phoneJ.required(), reason: Joi.string().trim().allow("").max(300).default("") }), req.body);
     const o = await findOrder(req.org, req.params.ref);
@@ -462,6 +477,7 @@ router.get(
     const q = check(Joi.object({ phone: phoneJ.required() }), req.query);
     const o = await findOrder(req.org, req.params.ref);
     samePhone(o, q.phone);
+    if (!(await SW.isOn(req.org, "newReturns"))) return res.json({ data: { eligible: false, reason: "Returns through the app aren't open yet — please contact us", code: "returns_off", deadline: null, lines: [], reasons: [] } });
     res.json({ data: await R.eligibility(o.toObject(), await R.policyOf(req.org)) });
   })
 );
@@ -473,6 +489,7 @@ const nextNumber = async (org) => {
 
 router.post(
   "/orders/:ref/returns",
+  returnsOn,
   ah(async (req, res) => {
     const d = check(
       Joi.object({
@@ -554,6 +571,7 @@ router.patch(
 );
 router.post(
   "/returns/:id/cancel",
+  returnsOn,
   ah(async (req, res) => {
     const d = check(Joi.object({ phone: phoneJ.required(), reason: Joi.string().trim().allow("").max(300).default("") }), req.body);
     const r = await findReturn(req.org, req.params.id);

@@ -168,6 +168,15 @@ const AppPolicy = mongoose.model(
       },
       reviews: { enabled: { type: Boolean, default: true }, maxPhotos: { type: Number, default: 5 } },
       delivery: { minDays: { type: Number, default: 5 }, maxDays: { type: Number, default: 10 } },
+      // The owner's switches (utils/integration/switches.js). Not set = off on live, on on the test copy.
+      switches: {
+        api: Boolean,
+        orderChanges: Boolean,
+        newReturns: Boolean,
+        eventMarketing: Boolean,
+        changedAt: Date,
+        changedBy: String,
+      },
     },
     { timestamps: true }
   )

@@ -68,6 +68,8 @@ async function keyAuth(req, res, next) {
       res.setHeader("Retry-After", String(lim.retry));
       throw new ApiError(429, "rate_limited", `Too many requests: wait ${lim.retry} s`);
     }
+    // The owner's switch: while the customer app is switched off, no key works (OrdexaGo itself is untouched).
+    if (!(await require("./switches").isOn(key.organization, "api"))) throw new ApiError(503, "api_switched_off", "The customer app connection is switched off in OrdexaGo");
     req.appKey = key;
     req.org = key.organization;
     if (!key.lastUsedAt || Date.now() - key.lastUsedAt > 60000) AppKey.updateOne({ _id: key._id }, { $set: { lastUsedAt: new Date(), lastIp: req.ip } }).catch(() => {});

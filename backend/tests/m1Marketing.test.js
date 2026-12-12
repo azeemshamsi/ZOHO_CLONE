@@ -235,6 +235,8 @@ test("POST /events and /push-devices: validation, statuses and codes", async () 
   const Core = require("../src/utils/integration/core");
   const { AppKey } = require("../src/models/Integration_App");
   const key = "oxk_live_" + "a".repeat(40);
+  const SWm = require("../src/utils/integration/switches");
+  SWm.isOn = async () => true; // the owner's switches: on for this test
   AppKey.findOne = async () => ({ _id: new mongoose.Types.ObjectId(), organization: org, active: true, scopes: ["read", "write"], prefix: "oxk_live_aaaaaa", name: "t", lastUsedAt: new Date() });
   require("../src/utils/audit").log = async () => {};
   const app = express();

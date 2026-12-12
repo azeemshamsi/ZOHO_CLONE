@@ -589,6 +589,34 @@ router.post(
   })
 );
 
+// The owner's switches (utils/integration/switches.js): read by anyone with Customer App access, changed by admins.
+router.get(
+  "/switches",
+  ah(async (req, res) => {
+    const SW = require("../utils/integration/switches");
+    const p = await R.policyOf(storeOrg(req));
+    res.send({ values: await SW.all(storeOrg(req)), labels: SW.LABELS, changedAt: p.switches?.changedAt || null, changedBy: p.switches?.changedBy || "", testCopy: require("../config/sandbox").on });
+  })
+);
+router.put(
+  "/switches",
+  adminOnly,
+  ah(async (req, res) => {
+    const SW = require("../utils/integration/switches");
+    const d = validate(Joi.object(Object.fromEntries(SW.NAMES.map((n) => [n, Joi.boolean()]))).min(1), req.body);
+    const before = await SW.all(storeOrg(req));
+    if (d.eventMarketing) throw new HttpError(400, "Messages from app events come with the journeys (Milestone 2) — not ready to switch on yet");
+    const set = { "switches.changedAt": new Date(), "switches.changedBy": req.user?.name || "" };
+    for (const [k, v] of Object.entries(d)) set[`switches.${k}`] = v;
+    await R.policyOf(storeOrg(req));
+    await AppPolicy.updateOne({ organization: storeOrg(req) }, { $set: set });
+    SW.forget(storeOrg(req));
+    const changed = Object.entries(d).filter(([k, v]) => before[k] !== v).map(([k, v]) => `${k}: ${v ? "on" : "off"}`);
+    audit.log(req, "app_switches_changed", { organization: storeOrg(req), meta: { changed } });
+    res.send({ values: await SW.all(storeOrg(req)), labels: SW.LABELS });
+  })
+);
+
 router.get(
   "/policy",
   ah(async (req, res) => res.send(await R.policyOf(storeOrg(req))))
