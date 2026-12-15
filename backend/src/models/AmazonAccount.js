@@ -41,6 +41,9 @@ const amazonAccountSchema = new mongoose.Schema(
     // Invoices: "ordexago" — OrdexaGo invoices each order when it's shipped (the monthly MTR import then skips
     // those orders); "amazon" — Amazon issues the invoices (Amazon tax invoicing) and the MTR import brings them in.
     invoiceBy: { type: String, enum: ["ordexago", "amazon"], default: "ordexago" },
+    // When OrdexaGo invoices: "staff" — staff press Invoice in Store → Orders, as for Shopify orders (default);
+    // "auto" — each order is invoiced by itself when it's shipped.
+    invoiceWhen: { type: String, enum: ["staff", "auto"], default: "staff" },
     invoiceFrom: { type: Date }, // orders placed from this date are invoiced by OrdexaGo (set when connected)
     invoiceStatus: { type: String, enum: ["draft", "sent"], default: "sent" },
     ledger: { type: String, default: "" }, // sales ledger id; blank = "Amazon Sales"

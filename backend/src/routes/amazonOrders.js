@@ -40,6 +40,7 @@ router.put(
         autoSync: Joi.boolean(),
         invoiceBy: Joi.string().valid("ordexago", "amazon"),
         invoiceStatus: Joi.string().valid("draft", "sent"),
+        invoiceWhen: Joi.string().valid("staff", "auto"),
         ledger: Joi.string().allow(""),
         shippingSac: Joi.string().trim().max(10).allow(""),
         appId: Joi.string().trim().max(120).allow("").pattern(/^(amzn1\.(sp\.solution|sellerapps\.app)\.[A-Za-z0-9-]+)?$/).messages({ "string.pattern.base": "The app ID starts with amzn1.sp.solution… (Solution Provider Portal → your app)" }),
@@ -49,7 +50,7 @@ router.put(
     let a = await AmazonAccount.findOne({ organization: req.org });
     if (!a) a = new AmazonAccount({ organization: req.org });
     const credsChanged = ["clientId", "clientSecret", "refreshToken"].some((k) => d[k] && d[k] !== a[k]);
-    for (const k of ["name", "sellerId", "clientId", "appId", "autoSync", "invoiceBy", "invoiceStatus", "ledger", "shippingSac"]) if (d[k] !== undefined) a[k] = d[k];
+    for (const k of ["name", "sellerId", "clientId", "appId", "autoSync", "invoiceBy", "invoiceWhen", "invoiceStatus", "ledger", "shippingSac"]) if (d[k] !== undefined) a[k] = d[k];
     if (d.clientSecret) a.clientSecret = d.clientSecret;
     if (d.refreshToken) a.refreshToken = d.refreshToken;
     if (d.syncFrom !== undefined) a.syncFrom = d.syncFrom || undefined;
