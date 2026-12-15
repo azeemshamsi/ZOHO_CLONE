@@ -40,6 +40,7 @@ function call(router, method, url, ctx, body) {
       get: () => undefined,
       org: ctx.org,
       user: ctx.user,
+      allowLedger: ctx.allowLedger, // a receipt ledger (not cash / bank) a payment may be recorded into
     };
     const res = {
       statusCode: 200,
