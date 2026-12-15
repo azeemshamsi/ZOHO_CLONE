@@ -199,8 +199,9 @@ async function upsert(acc, storeOrg, o, cache = {}) {
   return { result: "updated", doc };
 }
 
-// Invoice by OrdexaGo: orders from the day Amazon was connected (older ones come in through the MTR import).
-const shouldInvoice = (acc, doc) => acc.invoiceBy === "ordexago" && !doc.invoice && ["ready_to_ship", "shipped", "delivered"].includes(doc.status) && (!acc.invoiceFrom || doc.orderDate >= acc.invoiceFrom);
+// Invoice by OrdexaGo by itself only when set to "auto"; otherwise staff invoice from Store → Orders (as Shopify
+// orders). Orders from the day Amazon was connected (older ones come in through the MTR import).
+const shouldInvoice = (acc, doc) => acc.invoiceBy === "ordexago" && acc.invoiceWhen === "auto" && !doc.invoice && ["ready_to_ship", "shipped", "delivered"].includes(doc.status) && (!acc.invoiceFrom || doc.orderDate >= acc.invoiceFrom);
 
 async function autoInvoice(acc, doc) {
   if (!shouldInvoice(acc, doc)) return false;

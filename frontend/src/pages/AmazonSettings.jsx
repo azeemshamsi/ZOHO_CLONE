@@ -415,7 +415,7 @@ export default function AmazonSettings() {
   };
   const fill = (x) => {
     setA(x);
-    setF({ name: x?.name || "Amazon.in", sellerId: x?.sellerId || "", clientId: x?.clientId || "", appId: x?.appId || "", clientSecret: "", refreshToken: "", syncFrom: day(x?.syncFrom) || day(Date.now() - 7 * 86400000), autoSync: x?.autoSync !== false, invoiceBy: x?.invoiceBy || "ordexago", invoiceStatus: x?.invoiceStatus || "sent", ledger: x?.ledger || "", shippingSac: x?.shippingSac || "996812" });
+    setF({ name: x?.name || "Amazon.in", sellerId: x?.sellerId || "", clientId: x?.clientId || "", appId: x?.appId || "", clientSecret: "", refreshToken: "", syncFrom: day(x?.syncFrom) || day(Date.now() - 7 * 86400000), autoSync: x?.autoSync !== false, invoiceBy: x?.invoiceBy || "ordexago", invoiceStatus: x?.invoiceStatus || "sent", invoiceWhen: x?.invoiceWhen || "staff", ledger: x?.ledger || "", shippingSac: x?.shippingSac || "996812" });
   };
   const load = () => api.get("/amazon-orders/account").then((r) => (fill(r.data), r.data));
   useEffect(() => {
@@ -574,20 +574,20 @@ export default function AmazonSettings() {
         <div className="form-grid">
           <Field label="Who issues the invoice to the buyer">
             <select value={f.invoiceBy} onChange={set("invoiceBy")}>
-              <option value="ordexago">OrdexaGo — invoice each order when it ships</option>
+              <option value="ordexago">OrdexaGo — invoice the orders here</option>
               <option value="amazon">Amazon (Amazon tax invoicing) — bring them in with the monthly MTR import</option>
             </select>
           </Field>
           {f.invoiceBy === "ordexago" ? (
             <div className="alert alert-info small">
-              Orders placed from {a?.invoiceFrom ? new Date(a.invoiceFrom).toLocaleDateString("en-IN") : "today"} are invoiced in this company when you book the courier or schedule the Easy Ship pickup (or when Amazon reports them shipped). Consumers go to customer "Amazon B2C", Amazon Business buyers to their GSTIN. The monthly MTR import (Sales → Amazon Sales) then skips these orders and only tags them with Amazon's invoice number for the GSTR-1 check. If Amazon also issues invoices for you (Amazon tax invoicing is on in Seller Central), choose Amazon instead so the sale isn't invoiced twice.
+              Orders placed from {a?.invoiceFrom ? new Date(a.invoiceFrom).toLocaleDateString("en-IN") : "today"} are invoiced in this company — {f.invoiceWhen === "auto" ? "by themselves when you book the courier or schedule the Easy Ship pickup (or when Amazon reports them shipped)" : "by staff with Invoice in Store → Orders, as for Shopify orders"}. Each line goes to the Invoice Sale ledger for its GST rate (registered or not, UP or outside UP), as Store invoices. Consumers go to customer "Amazon B2C", Amazon Business buyers to their GSTIN. The monthly MTR import (Sales → Amazon Sales) then skips these orders and only tags them with Amazon's invoice number for the GSTR-1 check. If Amazon also issues invoices for you (Amazon tax invoicing is on in Seller Central), choose Amazon instead so the sale isn't invoiced twice.
             </div>
           ) : (
             <div className="alert alert-info small">Orders are processed here but not invoiced; import Amazon's MTR every month under Sales → Amazon Sales.</div>
           )}
           {f.invoiceBy === "ordexago" && (
             <div className="row-2">
-              <Field label="Sales ledger" hint="Blank uses (or creates) Amazon Sales">
+              <Field label="Sales ledger for lines without a GST-rate ledger" hint="Lines normally go to their Invoice Sale @ x% ledger; blank uses (or creates) Amazon Sales">
                 <select value={f.ledger} onChange={set("ledger")}>
                   <option value="">Amazon Sales</option>
                   {ledgers
@@ -597,6 +597,12 @@ export default function AmazonSettings() {
                         {l.name}
                       </option>
                     ))}
+                </select>
+              </Field>
+              <Field label="When to invoice">
+                <select value={f.invoiceWhen} onChange={set("invoiceWhen")}>
+                  <option value="staff">Staff press Invoice (as Shopify orders)</option>
+                  <option value="auto">By itself when the order ships</option>
                 </select>
               </Field>
               <Field label="Create invoices as">
