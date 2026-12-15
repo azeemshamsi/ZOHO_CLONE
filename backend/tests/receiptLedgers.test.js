@@ -1,0 +1,67 @@
+// Store invoices are marked paid from the receipt ledger the money comes into, only when it has the money.
+const test = require("node:test");
+const assert = require("node:assert");
+const mongoose = require("mongoose");
+const Account = require("../src/models/Account");
+const ledger = require("../src/utils/ledger");
+const commit = require("../src/utils/import/commit");
+const RL = require("../src/utils/receiptLedgers");
+
+const org = new mongoose.Types.ObjectId();
+const ids = { cf: new mongoose.Types.ObjectId(), bd: new mongoose.Types.ObjectId(), dl: new mongoose.Types.ObjectId(), pf: new mongoose.Types.ObjectId() };
+Account.find = () => ({ lean: async () => [
+  { _id: ids.cf, name: "Cash free reciept" },
+  { _id: ids.bd, name: "Bluedart Reciept" },
+  { _id: ids.dl, name: "Delhivery receipt" },
+  { _id: ids.pf, name: "Pepperfry Reciept" },
+  { _id: new mongoose.Types.ObjectId(), name: "Cashfree charges" },
+] });
+let balances = {};
+ledger.buildEntries = async () => [];
+ledger.movements = () => Object.fromEntries(Object.entries(balances).map(([k, v]) => [k, { debit: v < 0 ? -v : 0, credit: v > 0 ? v : 0 }]));
+const calls = [];
+commit.call = async (router, m, url, ctx, body) => calls.push({ ctx, body });
+
+test("receipt ledgers are found by name (reciept / receipt, spaces ignored)", async () => {
+  const l = await RL.ledgersOf(org);
+  assert.equal(l.cashfree.code, String(ids.cf));
+  assert.equal(l.bluedart.code, String(ids.bd));
+  assert.equal(l.delhivery.code, String(ids.dl));
+  assert.equal(l.pepperfry.code, String(ids.pf));
+});
+
+test("which ledger: prepaid → Cash free; COD → the courier's; Pepperfry → Pepperfry; others none", () => {
+  assert.equal(RL.kindFor({ channel: "shopify", paymentMode: "prepaid" }), "cashfree");
+  assert.equal(RL.kindFor({ channel: "shopify", paymentMode: "cod", shipment: { carrier: "bluedart" } }), "bluedart");
+  assert.equal(RL.kindFor({ channel: "shopify", paymentMode: "cod", shipment: { courierName: "Delhivery Surface" } }), "delhivery");
+  assert.equal(RL.kindFor({ channel: "shopify", paymentMode: "cod", shipment: {} }), null);
+  assert.equal(RL.kindFor({ channel: "other", marketplace: "Pepperfry" }), "pepperfry");
+  assert.equal(RL.kindFor({ channel: "other", marketplace: "Urban Ladder" }), null);
+  assert.equal(RL.kindFor({ channel: "amazon" }), null);
+});
+
+const inv = { _id: new mongoose.Types.ObjectId() };
+const customer = { _id: new mongoose.Types.ObjectId() };
+test("paid only when the ledger's money covers it; the cached balance goes down as invoices use it", async () => {
+  RL.forget();
+  calls.length = 0;
+  balances = { [String(ids.cf)]: 1500 };
+  const ctx = { org, user: null };
+  const a = await RL.payFromReceipt(ctx, { order: { channel: "shopify", paymentMode: "prepaid" }, inv, customer, amount: 1000, date: "2026-12-15", reference: "Shopify #1" });
+  assert.equal(a.paid, 1000);
+  assert.equal(calls[0].body.bankAccount, String(ids.cf));
+  assert.equal(calls[0].ctx.allowLedger, String(ids.cf));
+  const b = await RL.payFromReceipt(ctx, { order: { channel: "shopify", paymentMode: "prepaid" }, inv, customer, amount: 1000, date: "2026-12-15", reference: "Shopify #2" });
+  assert.equal(b.paid, 0);
+  assert.match(b.note, /₹500 available/);
+  assert.equal(calls.length, 1);
+});
+
+test("a ledger with a debit balance (nothing received) marks nothing", async () => {
+  RL.forget();
+  calls.length = 0;
+  balances = { [String(ids.bd)]: -200 };
+  const r = await RL.payFromReceipt({ org }, { order: { channel: "shopify", paymentMode: "cod", shipment: { carrier: "bluedart" } }, inv, customer, amount: 100, date: "2026-12-15", reference: "x" });
+  assert.equal(r.paid, 0);
+  assert.equal(calls.length, 0);
+});
