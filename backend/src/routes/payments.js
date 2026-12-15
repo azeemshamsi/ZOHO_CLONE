@@ -37,7 +37,7 @@ router.post(
   "/",
   ah(async (req, res) => {
     const data = validate(schema, req.body);
-    if (!(await require("../utils/ledger").isBankAccount(req.org, data.bankAccount))) throw new HttpError(400, "Pick a cash or bank account");
+    if (!(req.allowLedger && data.bankAccount === req.allowLedger) && !(await require("../utils/ledger").isBankAccount(req.org, data.bankAccount))) throw new HttpError(400, "Pick a cash or bank account");
     const customer = await Customer.findOne({ _id: data.customer, organization: req.org });
     if (!customer) throw new HttpError(400, "Choose a valid customer");
 

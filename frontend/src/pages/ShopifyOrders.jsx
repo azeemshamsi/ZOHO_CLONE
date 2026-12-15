@@ -173,6 +173,9 @@ function ResultsModal({ results, title, onClose }) {
                     r.charge != null ? money(r.charge) : "",
                     r.text,
                     r.warning,
+                    r.paid ? `paid ${money(r.paid)}` : "",
+                    r.paymentNote,
+                    r.ledgerWarning,
                     r.note,
                   ]
                     .filter(Boolean)
@@ -2516,7 +2519,7 @@ function OrderModal({ id, couriers, onClose, onChanged, onShip, readOnly: roIn, 
       const r = await fn();
       const res = r?.data?.results?.[0];
       if (res?.error) toast(res.error, "error");
-      else if (msg) toast(msg);
+      else if (msg) toast([msg, res?.paid ? `marked paid ${money(res.paid)}` : "", res?.paymentNote].filter(Boolean).join(" · "));
       await load();
       onChanged();
     } catch (e) {
