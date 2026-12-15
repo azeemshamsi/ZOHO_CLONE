@@ -131,7 +131,7 @@ require(B + "routes/invoices").createInvoice = async (ctx, body) => {
 };
 
 const acc = {
-  _id: oid(), organization: oid(), clientId: "c", clientSecret: "s", refreshToken: "r", sellerId: "A2SELLER", marketplaceId: "A21TJRUUN4KGV", connected: true, invoiceBy: "ordexago",
+  _id: oid(), organization: oid(), clientId: "c", clientSecret: "s", refreshToken: "r", sellerId: "A2SELLER", marketplaceId: "A21TJRUUN4KGV", connected: true, invoiceBy: "ordexago", invoiceWhen: "auto",
   syncFrom: new Date(now - 10 * 86400e3), invoiceFrom: new Date(now - 30 * 86400e3), sync: {}, pii: {}, async save() {}, markModified() {},
 };
 AmazonAccount.findById = async () => acc;
@@ -266,4 +266,12 @@ test("consumer invoices under ₹50,000 carry no buyer name, phone or street", (
   assert.ok(!/Ravi/.test(inv.body.customerNotes));
   // its lines go to the sales ledger for 18%, unregistered, outside the state
   assert.ok(inv.body.lineItems.filter((l) => l.taxRate === 18).every((l) => l.account === "inv-18-ex-unreg"), JSON.stringify(inv.body.lineItems.map((l) => [l.taxRate, l.account])));
+});
+
+test("by default staff invoice Amazon orders (as Shopify orders): nothing is invoiced by itself", () => {
+  const { shouldInvoice } = require("../src/utils/amazon/orders");
+  const doc = { status: "shipped", orderDate: new Date(), invoice: null };
+  assert.equal(shouldInvoice({ ...acc, invoiceWhen: undefined }, doc), false);
+  assert.equal(shouldInvoice({ ...acc, invoiceWhen: "staff" }, doc), false);
+  assert.equal(shouldInvoice({ ...acc, invoiceWhen: "auto" }, doc), true);
 });
