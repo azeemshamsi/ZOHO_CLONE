@@ -200,6 +200,8 @@ async function preview(org, files, source = "amazon") {
     return ids.every(Boolean) ? [...new Set(ids.map(String))] : null;
   };
   const match = skuMatcher(items);
+  const daily = S.key === "amazon" ? await require("../marketStock").handledLines(org, docs.flatMap((d) => d.lines.map((l) => l.orderId))) : new Set();
+  const dailyLines = () => docs.reduce((t, d) => t + (d.state === "ordexago" ? 0 : d.lines.filter((l) => l.kind === "product" && daily.has(require("../marketStock").lineKey(l.orderId, l.sku))).length), 0);
   const unmatched = new Map();
   for (const d of docs) {
     const h = have.get(`${d.kind === "invoice" ? "i" : "c"}|${d.number}`);
@@ -236,6 +238,8 @@ async function preview(org, files, source = "amazon") {
     fromOrders: docs.filter((d) => d.state === "ordexago").length,
     conflicts: docs.filter((d) => d.state === "conflict").map((d) => d.number),
     skipped: p.skipped,
+    // lines whose stock the daily upload already moved: imported money-only
+    dailyStockLines: dailyLines(),
     unmatchedSkus: [...unmatched.entries()].map(([sku, n]) => ({ sku, lines: n })).sort((a, b) => b.lines - a.lines),
     newBuyers,
     posting,
@@ -333,6 +337,9 @@ async function run(ctx, pl, docs, opts, job) {
   const party = opts.party ? await Customer.findOne({ _id: opts.party, organization: ctx.org }) : null;
   if (opts.party && !party) throw new Error(`The party ledger chosen for ${S.label} wasn't found`);
   const match = skuMatcher(await Item.find({ organization: ctx.org }, { sku: 1, amazonSkus: 1, name: 1, hsnSac: 1 }).lean());
+  // Amazon order lines whose stock the daily upload already took out / put back: money only here (no stock twice).
+  const MS = require("../marketStock");
+  const daily = S.key === "amazon" ? await MS.handledLines(ctx.org, docs.flatMap((d) => d.lines.map((l) => l.orderId))) : new Set();
   const cache = new Map();
   // Invoices first, so credit notes can link to them.
   docs.sort((a, b) => (a.kind === b.kind ? a.date - b.date || String(a.number).localeCompare(String(b.number)) : a.kind === "invoice" ? -1 : 1));
@@ -366,12 +373,13 @@ async function run(ctx, pl, docs, opts, job) {
       const c = party && !d.b2b ? party : await customerFor(ctx.org, d, cache, S);
       const sign = d.kind === "creditNote" ? -1 : 1;
       const lineItems = d.lines.map((l) => {
+        const viaDaily = l.kind === "product" && daily.has(MS.lineKey(l.orderId, l.sku));
         const it = l.kind === "product" ? match(l.sku) : null;
         const taxable = sign * l.taxable;
         return {
-          item: it ? String(it._id) : "",
+          item: it && !viaDaily ? String(it._id) : "",
           name: l.name.slice(0, 250),
-          description: [l.kind === "product" && l.sku ? `SKU ${l.sku}` : "", l.orderId ? `${S.label} order ${l.orderId}` : ""].filter(Boolean).join(" · "),
+          description: [l.kind === "product" && l.sku ? `SKU ${l.sku}` : "", l.orderId ? `${S.label} order ${l.orderId}` : "", viaDaily ? "stock via daily upload" : ""].filter(Boolean).join(" · "),
           hsnSac: l.hsn || it?.hsnSac || "",
           unit: "pcs",
           quantity: l.quantity,
