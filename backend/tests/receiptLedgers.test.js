@@ -8,12 +8,13 @@ const commit = require("../src/utils/import/commit");
 const RL = require("../src/utils/receiptLedgers");
 
 const org = new mongoose.Types.ObjectId();
-const ids = { cf: new mongoose.Types.ObjectId(), bd: new mongoose.Types.ObjectId(), dl: new mongoose.Types.ObjectId(), pf: new mongoose.Types.ObjectId() };
+const ids = { cf: new mongoose.Types.ObjectId(), bd: new mongoose.Types.ObjectId(), dl: new mongoose.Types.ObjectId(), pf: new mongoose.Types.ObjectId(), ks: new mongoose.Types.ObjectId() };
 Account.find = () => ({ lean: async () => [
   { _id: ids.cf, name: "Cash free reciept" },
   { _id: ids.bd, name: "Bluedart Reciept" },
   { _id: ids.dl, name: "Delhivery receipt" },
   { _id: ids.pf, name: "Pepperfry Reciept" },
+  { _id: ids.ks, name: "Krishna Services" },
   { _id: new mongoose.Types.ObjectId(), name: "Cashfree charges" },
 ] });
 let balances = {};
@@ -28,6 +29,7 @@ test("receipt ledgers are found by name (reciept / receipt, spaces ignored)", as
   assert.equal(l.bluedart.code, String(ids.bd));
   assert.equal(l.delhivery.code, String(ids.dl));
   assert.equal(l.pepperfry.code, String(ids.pf));
+  assert.equal(l.krishna.code, String(ids.ks));
 });
 
 test("which ledger: prepaid → Cash free; COD → the courier's; Pepperfry → Pepperfry; others none", () => {
@@ -35,6 +37,8 @@ test("which ledger: prepaid → Cash free; COD → the courier's; Pepperfry → 
   assert.equal(RL.kindFor({ channel: "shopify", paymentMode: "cod", shipment: { carrier: "bluedart" } }), "bluedart");
   assert.equal(RL.kindFor({ channel: "shopify", paymentMode: "cod", shipment: { courierName: "Delhivery Surface" } }), "delhivery");
   assert.equal(RL.kindFor({ channel: "shopify", paymentMode: "cod", shipment: {} }), null);
+  assert.equal(RL.kindFor({ channel: "shopify", paymentMode: "cod", shipment: { carrier: "dtdc" } }), "krishna");
+  assert.equal(RL.kindFor({ channel: "shopify", paymentMode: "cod", shipment: { courierName: "Shadowfax" } }), "krishna");
   assert.equal(RL.kindFor({ channel: "other", marketplace: "Pepperfry" }), "pepperfry");
   assert.equal(RL.kindFor({ channel: "other", marketplace: "Urban Ladder" }), null);
   assert.equal(RL.kindFor({ channel: "amazon" }), null);
@@ -63,5 +67,51 @@ test("a ledger with a debit balance (nothing received) marks nothing", async () 
   balances = { [String(ids.bd)]: -200 };
   const r = await RL.payFromReceipt({ org }, { order: { channel: "shopify", paymentMode: "cod", shipment: { carrier: "bluedart" } }, inv, customer, amount: 100, date: "2026-12-15", reference: "x" });
   assert.equal(r.paid, 0);
+  assert.equal(calls.length, 0);
+});
+
+/* ---------- once delivered ---------- */
+const { install } = require("./helpers/fakeModel");
+const orders = install(require("../src/models/ShopifyOrder"));
+const invoices = install(require("../src/models/Invoice"));
+install(require("../src/models/ShopifyStore"));
+const mk = (o, inv) => {
+  const i = { _id: new mongoose.Types.ObjectId(), organization: org, customer: customer._id, status: "sent", amountPaid: 0, ...inv };
+  invoices.push(i);
+  const x = { _id: new mongoose.Types.ObjectId(), organization: org, name: `#${orders.length + 1}`, channel: "shopify", status: "delivered", invoice: i._id, ...o };
+  orders.push(x);
+  return x;
+};
+
+test("not delivered yet → nothing; delivered prepaid → Cash free receipt", async () => {
+  RL.forget();
+  calls.length = 0;
+  balances = { [String(ids.cf)]: 10000 };
+  const a = mk({ status: "shipped", paymentMode: "prepaid", financialStatus: "PAID" }, { total: 2000, balance: 2000 });
+  assert.equal((await RL.settleOrder(a._id)).skipped, "not delivered / not invoiced");
+  const b = mk({ paymentMode: "prepaid", financialStatus: "PAID" }, { total: 2000, balance: 2000 });
+  const r = await RL.settleOrder(b._id);
+  assert.equal(r.paid, 2000);
+  assert.equal(calls[0].body.bankAccount, String(ids.cf));
+  assert.equal(orders.find((x) => x._id === b._id).paymentSync.paid, 2000);
+});
+
+test("DTDC COD → Krishna Services; partly prepaid → prepaid part from Cash free, rest from the courier", async () => {
+  RL.forget();
+  calls.length = 0;
+  balances = { [String(ids.cf)]: 10000, [String(ids.ks)]: 10000, [String(ids.bd)]: 10000 };
+  const c = mk({ paymentMode: "cod", shipment: { carrier: "dtdc" } }, { total: 3000, balance: 3000 });
+  await RL.settleOrder(c._id);
+  assert.deepEqual(calls.map((x) => [x.body.bankAccount, x.body.amount]), [[String(ids.ks), 3000]]);
+  calls.length = 0;
+  const d = mk({ paymentMode: "prepaid", prepaidAmount: 500, financialStatus: "PARTIALLY_PAID", shipment: { carrier: "bluedart" } }, { total: 4000, balance: 4000 });
+  await RL.settleOrder(d._id);
+  assert.deepEqual(calls.map((x) => [x.body.bankAccount, x.body.amount]), [[String(ids.cf), 500], [String(ids.bd), 3500]]);
+});
+
+test("nothing due on the invoice → nothing paid (never twice)", async () => {
+  calls.length = 0;
+  const e = mk({ paymentMode: "prepaid", financialStatus: "PAID" }, { total: 1000, balance: 0, status: "paid" });
+  assert.equal((await RL.settleOrder(e._id)).skipped, "nothing due");
   assert.equal(calls.length, 0);
 });
