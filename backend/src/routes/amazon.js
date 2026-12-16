@@ -51,6 +51,46 @@ router.get(
   })
 );
 
+// Daily stock: upload Amazon's daily MTR report → stock out per order line (once), quick refunds back at once,
+// later refunds back when the parcel is scanned (or "Received").
+const MS = require("../utils/marketStock");
+router.post(
+  "/daily-stock/preview",
+  ah(async (req, res) => {
+    const d = validate(Joi.object({ files: filesJoi, ownWarehouses: Joi.string().trim().allow("").max(200).default("KNSF") }), req.body);
+    try {
+      res.send(await MS.preview(req.org, decode(d.files), { ownWarehouses: d.ownWarehouses }));
+    } catch (e) {
+      throw fail(e);
+    }
+  })
+);
+router.post(
+  "/daily-stock/apply",
+  ah(async (req, res) => {
+    const d = validate(Joi.object({ planId: Joi.string().required() }), req.body);
+    try {
+      res.send(await MS.apply({ org: req.org, user: req.user }, d.planId));
+    } catch (e) {
+      throw fail(e);
+    }
+  })
+);
+router.get(
+  "/daily-stock",
+  ah(async (req, res) => res.send(await MS.list(req.org, { state: String(req.query.state || "awaiting_scan"), q: String(req.query.q || "") })))
+);
+router.post(
+  "/daily-stock/:id/received",
+  ah(async (req, res) => {
+    try {
+      res.send({ done: await MS.receive(req.org, req.params.id, req.user) });
+    } catch (e) {
+      throw fail(e);
+    }
+  })
+);
+
 // B2B documents imported under the Amazon party: list (preview) and move to their buyers.
 router.get(
   "/move-b2b",

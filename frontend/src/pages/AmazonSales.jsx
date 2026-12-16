@@ -89,6 +89,7 @@ function MarketplaceSales({ S }) {
   return (
     <>
       <PageHeader title={S.title} subtitle={S.subtitle} />
+      {S.key === "amazon" && <DailyStock />}
       <ImportBox
         S={S}
         onImported={(month, gstr1Files) => {
@@ -188,6 +189,220 @@ function MarketplaceSales({ S }) {
         ))}
       {moveFor && <MoveB2b month={moveFor} onClose={() => setMoveFor(null)} />}
     </>
+  );
+}
+
+// Daily stock: Amazon's daily MTR report → stock out per order line once; quick refunds back at once; later
+// refunds wait for the return parcel (scan the Amazon order ID at Close Returns, or press Received here).
+const fmtDate = (d) =>
+  d
+    ? new Date(d).toLocaleString("en-IN", {
+        timeZone: "Asia/Kolkata",
+        day: "2-digit",
+        month: "short",
+        hour: "2-digit",
+        minute: "2-digit",
+      })
+    : "";
+const STATE_LABEL = {
+  out: "Stock out",
+  awaiting_scan: "Waiting for return parcel",
+  back: "Stock back",
+  no_item: "SKU not linked — no stock moved",
+  closed: "Refunded before SKU linked",
+  failed: "Failed — upload again",
+  pending: "In progress",
+};
+function DailyStock() {
+  const [raw, setRaw] = useState([]);
+  const [own, setOwn] = useState("KNSF");
+  const [pv, setPv] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [state, setState] = useState("awaiting_scan");
+  const [q, setQ] = useState("");
+  const [data, setData] = useState(null);
+  const inputRef = useRef(null);
+  const load = () =>
+    api
+      .get("/amazon/daily-stock", { params: { state, q } })
+      .then((r) => setData(r.data))
+      .catch((e) => toast(errMsg(e), "error"));
+  useEffect(() => {
+    load();
+  }, [state]);
+  const choose = async (e) => {
+    setPv(null);
+    setRaw(await Promise.all([...(e.target.files || [])].map(readFile)));
+  };
+  const preview = async () => {
+    setBusy(true);
+    try {
+      const { data } = await api.post("/amazon/daily-stock/preview", {
+        files: raw,
+        ownWarehouses: own,
+      });
+      setPv(data);
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+    setBusy(false);
+  };
+  const apply = async () => {
+    setBusy(true);
+    try {
+      const { data: r } = await api.post("/amazon/daily-stock/apply", {
+        planId: pv.planId,
+      });
+      toast(
+        `Stock out: ${r.out} lines · back: ${r.back} · waiting for parcel: ${r.waiting}${r.adjustments.length ? ` · ${r.adjustments.join(", ")}` : ""}${r.errors.length ? ` · ${r.errors.join("; ")}` : ""}`,
+        r.errors.length ? "error" : undefined,
+      );
+      setPv(null);
+      setRaw([]);
+      if (inputRef.current) inputRef.current.value = "";
+      load();
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+    setBusy(false);
+  };
+  const received = async (row) => {
+    if (!window.confirm(`Amazon ${row.orderId}: the return parcel came back? ${row.quantity} × ${row.name} goes back into stock.`)) return;
+    try {
+      await api.post(`/amazon/daily-stock/${row._id}/received`);
+      toast(`${row.orderId}: stock back`);
+      load();
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+  };
+  const sk = pv?.skipped;
+  return (
+    <div className="card" style={{ marginBottom: 16, overflowX: "auto" }}>
+      <div className="card-head">
+        <h3>Daily stock (Amazon orders)</h3>
+      </div>
+      <p className="small muted">
+        Upload Amazon's daily MTR report (B2C and B2B, zips are fine) every day.
+        Orders shipped from your own premises — self-ship, or Amazon-fulfilled
+        from your own warehouse ({own || "KNSF"}) — take stock out once per
+        order line. Amazon's own warehouses and other GSTINs are skipped. A
+        refund within 24 hours of shipping puts stock back at once; a later
+        refund waits for the parcel: scan or type the Amazon order ID at Close
+        Returns (marketplace: Amazon), or press Received below. Stock never goes
+        back twice, and the month-end import doesn't move stock again for these
+        orders. Shopify stock updates automatically.
+      </p>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "flex-end" }}>
+        <Field label="Daily MTR report(s)">
+          <input ref={inputRef} type="file" multiple accept=".zip,.csv" onChange={choose} />
+        </Field>
+        <Field label="Your own warehouse codes" hint="Comma-separated, e.g. KNSF">
+          <input className="input" value={own} onChange={(e) => setOwn(e.target.value)} style={{ width: 140 }} />
+        </Field>
+        <button className="btn" disabled={!raw.length || busy} onClick={preview}>
+          {busy && !pv ? "Reading…" : "Check file"}
+        </button>
+      </div>
+      {pv && (
+        <div style={{ marginTop: 12 }}>
+          <ul className="small">
+            <li>
+              <b>Stock out:</b> {pv.stockOut.lines} lines ({pv.stockOut.quantity} pcs)
+            </li>
+            <li>
+              <b>Stock back now</b> (cancelled or refunded within 24 h): {pv.backNow.lines} lines
+            </li>
+            <li>
+              <b>Waiting for the return parcel:</b> {pv.waitForScan.lines} lines
+              {pv.waitForScan.orders.length > 0 && ` (${pv.waitForScan.orders.slice(0, 5).join(", ")}${pv.waitForScan.orders.length > 5 ? "…" : ""})`}
+            </li>
+            {pv.noProduct > 0 && (
+              <li className="red">
+                {pv.noProduct} lines: SKU not linked to a stock product — no stock moved (link the SKU in the item, then upload the file again):{" "}
+                {pv.unmatchedSkus.map((s) => s.sku).join(", ")}
+              </li>
+            )}
+            <li className="muted">
+              Skipped: {sk.already} already counted
+              {Object.entries(sk.amazonWarehouse).map(([w, n]) => ` · ${n} from Amazon warehouse ${w}`)}
+              {Object.entries(sk.otherGstin).map(([g, n]) => ` · ${n} of GSTIN ${g}`)}
+              {sk.cancelNotCounted > 0 && ` · ${sk.cancelNotCounted} cancelled before shipping`}
+              {sk.refundNotCounted > 0 && ` · ${sk.refundNotCounted} refunds of orders shipped before daily uploads (the month-end import handles those as before)`}
+              {sk.refundAlready > 0 && ` · ${sk.refundAlready} refunds already recorded`}
+            </li>
+          </ul>
+          {pv.lines.length > 0 && (
+            <details>
+              <summary className="small">Lines ({pv.lines.length})</summary>
+              <table className="table">
+                <thead>
+                  <tr><th>Order</th><th>SKU</th><th>Product</th><th className="num">Qty</th><th>What happens</th></tr>
+                </thead>
+                <tbody>
+                  {pv.lines.map((l, i) => (
+                    <tr key={i}>
+                      <td className="small">{l.orderId}</td>
+                      <td className="small">{l.sku}</td>
+                      <td className="small">{l.name}</td>
+                      <td className="num">{l.quantity}</td>
+                      <td className="small">{l.action}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </details>
+          )}
+          <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+            <button className="btn btn-primary" disabled={busy} onClick={apply}>
+              {busy ? "Updating stock…" : "Update stock"}
+            </button>
+            <button className="btn btn-ghost" onClick={() => setPv(null)}>Cancel</button>
+          </div>
+        </div>
+      )}
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginTop: 16 }}>
+        {["awaiting_scan", "out", "back", "no_item", "all"].map((k) => (
+          <button key={k} className={`btn btn-sm ${state === k ? "btn-primary" : "btn-ghost"}`} onClick={() => setState(k)}>
+            {k === "all" ? "All" : STATE_LABEL[k]}
+            {k !== "all" && data?.counts?.[k] ? ` (${data.counts[k]})` : ""}
+          </button>
+        ))}
+        <input className="input" placeholder="Order ID / SKU" value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={(e) => e.key === "Enter" && load()} style={{ width: 200 }} />
+      </div>
+      {!data ? (
+        <Spinner />
+      ) : !data.rows.length ? (
+        <p className="small muted" style={{ marginTop: 8 }}>Nothing here.</p>
+      ) : (
+        <table className="table" style={{ marginTop: 8 }}>
+          <thead>
+            <tr><th>Order</th><th>SKU</th><th>Product</th><th className="num">Qty</th><th>Shipped</th><th>Status</th><th /></tr>
+          </thead>
+          <tbody>
+            {data.rows.map((r) => (
+              <tr key={r._id}>
+                <td className="small">{r.orderId}{r.type === "FreeReplacement" ? " (free replacement)" : ""}</td>
+                <td className="small">{r.sku}</td>
+                <td className="small">{r.name}</td>
+                <td className="num">{r.quantity}</td>
+                <td className="small">{fmtDate(r.shippedAt)}</td>
+                <td className="small">
+                  {STATE_LABEL[r.state] || r.state}
+                  {r.refund?.at ? ` · refunded ${fmtDate(r.refund.at)}` : ""}
+                  {r.back?.at ? ` · ${r.back.how === "scan" ? "scanned" : r.back.how === "manual" ? `received by ${r.back.by || "staff"}` : r.back.how === "cancel" ? "cancelled" : "quick refund"} ${fmtDate(r.back.at)}${r.back.number ? ` (${r.back.number})` : ""}` : ""}
+                </td>
+                <td className="num">
+                  {["out", "awaiting_scan"].includes(r.state) && (
+                    <button className="btn btn-sm" onClick={() => received(r)}>Received</button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
   );
 }
 
@@ -618,6 +833,13 @@ function ImportBox({ S, onImported }) {
                   )}
                 </li>
               )
+            )}
+            {pv.dailyStockLines > 0 && (
+              <li>
+                {pv.dailyStockLines} order lines already had their stock moved by
+                the daily stock upload — imported money-only (no stock moved
+                again)
+              </li>
             )}
             {pv.newBuyers.length > 0 && (
               <li>
