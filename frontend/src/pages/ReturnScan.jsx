@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import api, { errMsg } from "../lib/api";
 import { money } from "../lib/format";
-import { PageHeader } from "../components/ui";
+import { PageHeader, Confirm, toast } from "../components/ui";
+import { useAuth } from "../lib/auth";
 import { MarketplaceSelect, ScanHistory } from "./AwbScan";
 
 // Short beep: high for success, low for a problem.
@@ -288,6 +289,75 @@ export function ReturnScan() {
       <p className="muted small" style={{ marginTop: 16 }}>
         Closing a return marks the order Returned, closes it in Shopify, and for invoiced orders makes a credit note so the stock comes back. <Link to="/shopify-orders?tab=returned">Returned orders</Link>
       </p>
+      <NoStockBack />
+    </div>
+  );
+}
+
+// Returns whose credit note didn't put the stock back (before 16 Dec 2026 only Shopify-synced products came back):
+// check, then put the stock back with an inventory adjustment per order (admins).
+function NoStockBack() {
+  const { user } = useAuth();
+  const admin = user?.superadmin || ["admin", "owner"].includes(user?.role);
+  const [list, setList] = useState(null);
+  const [pick, setPick] = useState(new Set());
+  const [busy, setBusy] = useState(false);
+  const [ask, setAsk] = useState(false);
+  if (!admin) return null;
+  const check = async () => {
+    setBusy(true);
+    try {
+      const r = await api.get("/shopify/returns/no-stock");
+      setList(r.data);
+      setPick(new Set(r.data.map((x) => x.id)));
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+    setBusy(false);
+  };
+  const fix = async () => {
+    setBusy(true);
+    try {
+      const r = await api.post("/shopify/returns/no-stock/fix", { ids: [...pick] });
+      const ok = r.data.done.filter((x) => !x.error).length;
+      const bad = r.data.done.filter((x) => x.error);
+      toast(`Stock put back for ${ok} return${ok === 1 ? "" : "s"}${bad.length ? ` · ${bad.length} failed: ${bad[0].order} ${bad[0].error}` : ""}`, bad.length ? "error" : undefined);
+      await check();
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+    setBusy(false);
+    setAsk(false);
+  };
+  const units = (list || []).filter((x) => pick.has(x.id)).reduce((s, x) => s + x.lines.reduce((a, l) => a + l.quantity, 0), 0);
+  return (
+    <div className="card" style={{ marginTop: 18 }}>
+      <h3 style={{ marginTop: 0 }}>Returns without stock back</h3>
+      <p className="muted small">Returned orders whose credit note was made but whose stock never came back (before 16 Dec 2026 only products with “push stock to Shopify” on came back). Putting it back adds an inventory adjustment per order, dated the day the parcel came back, at the product's cost. Credit notes aren't changed.</p>
+      <button className="btn btn-sm" disabled={busy} onClick={check}>{busy && !list ? "Checking…" : "Check"}</button>
+      {list && !list.length && <p className="small" style={{ marginTop: 8 }}>None — every return's stock is back.</p>}
+      {list && list.length > 0 && (
+        <>
+          <div className="table-wrap" style={{ maxHeight: 360, overflowY: "auto", marginTop: 10 }}>
+            <table className="table">
+              <thead><tr><th><input type="checkbox" checked={pick.size === list.length} onChange={(e) => setPick(new Set(e.target.checked ? list.map((x) => x.id) : []))} /></th><th>Order</th><th>Came back</th><th>Credit note</th><th>Products</th></tr></thead>
+              <tbody>
+                {list.map((x) => (
+                  <tr key={x.id}>
+                    <td><input type="checkbox" checked={pick.has(x.id)} onChange={(e) => setPick((p) => { const n = new Set(p); e.target.checked ? n.add(x.id) : n.delete(x.id); return n; })} /></td>
+                    <td>{x.order}</td>
+                    <td>{x.date}</td>
+                    <td>{x.creditNote}</td>
+                    <td className="small">{x.lines.map((l) => `${l.quantity} × ${l.sku || l.name}`).join(", ")}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <button className="btn btn-primary" style={{ marginTop: 10 }} disabled={busy || !pick.size} onClick={() => setAsk(true)}>Put stock back for {pick.size} return{pick.size === 1 ? "" : "s"} ({units} units)</button>
+        </>
+      )}
+      <Confirm open={ask} title={`Put stock back for ${pick.size} returns?`} text={`Adds ${units} units to stock with an inventory adjustment per order (reason “Sales return”, at cost). Take a backup first (Superadmin → Backups).`} confirmLabel="Put stock back" danger={false} onConfirm={fix} onCancel={() => setAsk(false)} />
     </div>
   );
 }
