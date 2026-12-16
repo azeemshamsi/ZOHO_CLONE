@@ -115,3 +115,26 @@ test("nothing due on the invoice → nothing paid (never twice)", async () => {
   assert.equal((await RL.settleOrder(e._id)).skipped, "nothing due");
   assert.equal(calls.length, 0);
 });
+
+/* ---------- a credit note reverses the automatic payment ---------- */
+test("a return's credit note reverses the payment: refund to the same ledger, up to the credit note", async () => {
+  const CreditNote = require("../src/models/CreditNote");
+  const cns = install(CreditNote);
+  calls.length = 0;
+  const inv2 = { _id: new mongoose.Types.ObjectId(), organization: org, total: 3000, balance: 0, status: "paid" };
+  invoices.push(inv2);
+  const o = { _id: new mongoose.Types.ObjectId(), organization: org, name: "#R1", status: "returned", invoice: inv2._id, paymentSync: { open: true, payments: [{ code: String(ids.ks), ledger: "Krishna Services", amount: 3000 }], reversed: [] } };
+  orders.push(o);
+  cns.push({ _id: new mongoose.Types.ObjectId(), organization: org, invoice: inv2._id, number: "CN-9", status: "open", balance: 1200, createdAt: new Date() });
+  const r = await RL.reverseForInvoice(inv2._id);
+  assert.deepEqual(r.reversed, [{ ledger: "Krishna Services", amount: 1200, creditNote: "CN-9" }]);
+  assert.equal(calls[0].body.bankAccount, String(ids.ks));
+  assert.equal(calls[0].ctx.allowLedger, String(ids.ks));
+  const saved = orders.find((x) => x._id === o._id).paymentSync;
+  assert.equal(saved.open, true, "1800 still marked paid (partial return)");
+  // the same credit note again: nothing more (its balance is now 0)
+  cns[0].balance = 0;
+  calls.length = 0;
+  assert.deepEqual((await RL.reverseForInvoice(inv2._id)).reversed, []);
+  assert.equal(calls.length, 0);
+});
