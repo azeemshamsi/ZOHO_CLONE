@@ -40,6 +40,7 @@ test("Blue Dart: reverse flag, customer as shipper, godown as consignee", async 
   assert.strictEqual(out.awb, "BD9");
   const r = calls.find((c) => c.url.includes("GenerateWayBill")).json.Request;
   assert.strictEqual(r.Services.IsReversePickup, true);
+  assert.strictEqual(r.Shipper.IsToPayCustomer, true, "reverse pickups are to-pay");
   assert.strictEqual(r.Shipper.CustomerPincode, "416001");
   assert.strictEqual(r.Consignee.ConsigneePincode, "247001");
   assert.strictEqual(r.Services.CreditReferenceNo, "201265RT");
