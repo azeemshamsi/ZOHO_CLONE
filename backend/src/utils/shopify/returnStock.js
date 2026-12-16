@@ -4,6 +4,8 @@
  * was made without stock. This finds those returns and, on the owner's OK, puts the stock back with an inventory
  * adjustment dated the day the parcel came back (reason "Sales return", valued at the product's cost by the stock
  * engine). Posted credit notes are not changed; each order is fixed once (order.returnRestock).
+ * Also: orders scanned back before they were invoiced, and invoiced afterwards, have no return credit note at all —
+ * the sale stands and the stock went out. Those get their return credit note (with stock back).
  */
 const ShopifyOrder = require("../../models/ShopifyOrder");
 const CreditNote = require("../../models/CreditNote");
@@ -14,9 +16,16 @@ const istDate = (d) => new Date(new Date(d).getTime() + 5.5 * 3600000).toISOStri
 
 // The returned orders (of this store) with stock-tracked products their credit note didn't put back.
 async function missing(storeOrg) {
-  const orders = await ShopifyOrder.find({ organization: storeOrg, status: "returned", returnCreditNote: { $exists: true } }, { name: 1, returnCreditNote: 1, invoice: 1, invoiceOrg: 1, returnedAt: 1, returnRestock: 1, statusChangedAt: 1 }).lean();
+  const orders = await ShopifyOrder.find({ organization: storeOrg, status: "returned" }, { name: 1, returnCreditNote: 1, invoice: 1, invoiceOrg: 1, returnedAt: 1, returnRestock: 1, statusChangedAt: 1 }).lean();
   const out = [];
   for (const o of orders) {
+    // invoiced after it came back: no return credit note at all
+    if (o.invoice && !o.returnCreditNote) {
+      const inv = await Invoice.findById(o.invoice, { lineItems: 1, status: 1, invoiceNumber: 1 }).lean();
+      if (inv && !["void", "draft"].includes(inv.status))
+        out.push({ id: String(o._id), kind: "no_credit_note", order: o.name, org: String(o.invoiceOrg || storeOrg), creditNote: "", invoiceNumber: inv.invoiceNumber, date: istDate(o.returnedAt || o.statusChangedAt || new Date()), lines: inv.lineItems.filter((l) => l.item).map((l) => ({ item: String(l.item), name: l.name, sku: "", quantity: l.quantity })) });
+      continue;
+    }
     if (o.returnRestock?.adjustment || !o.returnCreditNote) continue;
     const cn = await CreditNote.findById(o.returnCreditNote, { lineItems: 1, status: 1, number: 1, organization: 1 }).lean();
     if (!cn || cn.status === "void" || cn.status === "draft") continue;
@@ -33,7 +42,7 @@ async function missing(storeOrg) {
     const items = await Item.find({ _id: { $in: [...want.keys()] }, trackInventory: true }, { name: 1, sku: 1, seller: 1 }).lean();
     const lines = items.filter((i) => !i.seller).map((i) => ({ item: String(i._id), name: i.name, sku: i.sku || "", quantity: want.get(String(i._id)) })).filter((l) => l.quantity > 0);
     if (!lines.length) continue;
-    out.push({ id: String(o._id), order: o.name, org: String(cn.organization), creditNote: cn.number, date: istDate(o.returnedAt || o.statusChangedAt || new Date()), lines });
+    out.push({ id: String(o._id), kind: "no_stock", order: o.name, org: String(cn.organization), creditNote: cn.number, date: istDate(o.returnedAt || o.statusChangedAt || new Date()), lines });
   }
   return out.sort((a, b) => a.date.localeCompare(b.date));
 }
@@ -44,6 +53,22 @@ async function fix(storeOrg, ids, user) {
   const { call } = require("../import/commit");
   const done = [];
   for (const x of list) {
+    if (x.kind === "no_credit_note") {
+      const order = await ShopifyOrder.findById(x.id);
+      if (!order || order.returnCreditNote) continue;
+      const store = await require("../../models/ShopifyStore").findOne({ organization: storeOrg });
+      try {
+        const cn = await require("./returns").creditNoteFor({ org: x.org, user }, order, store);
+        if (cn) {
+          order.returnCreditNote = cn._id;
+          await order.save();
+          done.push({ order: x.order, creditNote: cn.number });
+        }
+      } catch (e) {
+        done.push({ order: x.order, error: e.message });
+      }
+      continue;
+    }
     // claim first, so two clicks never add the stock twice
     const claim = await ShopifyOrder.updateOne({ _id: x.id, "returnRestock.adjustment": { $exists: false } }, { $set: { returnRestock: { claimedAt: new Date() } } });
     if (!claim.modifiedCount) continue;
