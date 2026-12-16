@@ -86,9 +86,9 @@ async function payFromReceipt(ctx, { order, inv, customer, amount, date, referen
   const have = await available(ctx.org, led.code);
   if (have < amt) return { paid: 0, ledger: led.name, note: `${led.name} has ₹${have.toLocaleString("en-IN")} available, less than ₹${amt.toLocaleString("en-IN")} — not marked paid` };
   const { call } = require("./import/commit");
-  await call(require("../routes/payments"), "POST", "/", { ...ctx, allowLedger: led.code }, { customer: String(customer._id), date, amount: amt, mode: "bank_transfer", reference, bankAccount: led.code, allocations: [{ invoice: String(inv._id), amount: amt }] });
+  const payment = await call(require("../routes/payments"), "POST", "/", { ...ctx, allowLedger: led.code }, { customer: String(customer._id), date, amount: amt, mode: "bank_transfer", reference, bankAccount: led.code, allocations: [{ invoice: String(inv._id), amount: amt }] });
   used(ctx.org, led.code, amt);
-  return { paid: amt, ledger: led.name, note: "" };
+  return { paid: amt, ledger: led.name, code: led.code, payment: payment?._id ? String(payment._id) : "", note: "" };
 }
 
 /**
@@ -115,12 +115,13 @@ async function settleOrder(orderId) {
     const ctx = { org: inv.organization, user: null };
     const customer = { _id: inv.customer };
     const date = todayIst();
-    const out = { paid: 0, notes: [] };
+    const out = { paid: 0, notes: [], payments: [] };
     const pay = async (order, amount) => {
       if (!(amount > 0.009)) return;
       const r = await payFromReceipt(ctx, { order, inv, customer, amount: Math.round(amount * 100) / 100, date, reference: `${o.channel === "other" ? o.marketplace || "Order" : "Shopify"} ${o.name}` }).catch((e) => ({ paid: 0, note: `Not marked paid: ${e.message}` }));
       out.paid += r.paid || 0;
       if (r.note) out.notes.push(r.note);
+      if (r.paid) out.payments.push({ payment: r.payment, code: r.code, ledger: r.ledger, amount: r.paid, at: new Date() });
       return r;
     };
     let due = inv.balance;
@@ -148,8 +149,53 @@ async function settleOrder(orderId) {
       const codDue = Math.round((inv.balance - prepaidDue) * 100) / 100;
       if (codDue > 0.009 && (o.paymentMode === "cod" || online > 0)) await pay({ ...o, paymentMode: "cod" }, codDue);
     }
-    await ShopifyOrder.updateOne({ _id: o._id }, { $set: { paymentSync: { at: new Date(), paid: out.paid, note: out.notes.join(" · ") } } });
+    const earlier = o.paymentSync?.payments || [];
+    const payments = [...earlier, ...out.payments];
+    await ShopifyOrder.updateOne({ _id: o._id }, { $set: { paymentSync: { at: new Date(), paid: payments.reduce((s, p) => s + p.amount, 0), note: out.notes.join(" · "), payments, reversed: o.paymentSync?.reversed || [], open: payments.length > 0 } } });
     return out;
+  } finally {
+    running.delete(k);
+  }
+}
+
+/**
+ * A credit note made for an order's invoice (a return / RTO, or one staff made against the invoice) reverses the
+ * payment OrdexaGo marked from the receipt ledger: a refund on the credit note back to that same ledger, up to what
+ * was marked paid (nothing is deleted). Partial returns reverse only the credit note's amount.
+ */
+async function reverseForInvoice(invoiceId) {
+  const ShopifyOrder = require("../models/ShopifyOrder");
+  const CreditNote = require("../models/CreditNote");
+  const o = await ShopifyOrder.findOne({ invoice: invoiceId, "paymentSync.open": true }).lean();
+  if (!o) return { skipped: "no automatic payment on this invoice" };
+  const k = `rev:${o._id}`;
+  if (running.has(k)) return { skipped: "running" };
+  running.add(k);
+  try {
+    const ps = o.paymentSync;
+    const reversed = [...(ps.reversed || [])];
+    const left = new Map(); // ledger code → amount still to reverse
+    for (const p of ps.payments || []) left.set(p.code, Math.round(((left.get(p.code) || 0) + p.amount) * 100) / 100);
+    for (const r of reversed) left.set(r.code, Math.round(((left.get(r.code) || 0) - r.amount) * 100) / 100);
+    const cns = await CreditNote.find({ invoice: invoiceId, status: "open" }).sort({ createdAt: 1 });
+    const { call } = require("./import/commit");
+    const out = [];
+    for (const cn of cns) {
+      // COD / courier ledgers first (that cash wasn't kept), then Cash free receipt
+      for (const [code, amt] of [...left.entries()].sort((a, b) => ((ps.payments.find((p) => p.code === a[0])?.ledger || "").match(/cash ?free/i) ? 1 : 0) - ((ps.payments.find((p) => p.code === b[0])?.ledger || "").match(/cash ?free/i) ? 1 : 0))) {
+        const fresh = await CreditNote.findById(cn._id).lean();
+        const can = Math.round(Math.min(amt, fresh.balance || 0) * 100) / 100;
+        if (!(can > 0.009)) continue;
+        await call(require("../routes/creditNotes"), "POST", `/${cn._id}/refund`, { org: cn.organization, user: null, allowLedger: code }, { date: todayIst(), amount: can, mode: "bank_transfer", reference: `Reversal of the payment marked for ${o.name}`, bankAccount: code });
+        left.set(code, Math.round((amt - can) * 100) / 100);
+        const ledger = ps.payments.find((p) => p.code === code)?.ledger || "";
+        reversed.push({ code, ledger, amount: can, creditNote: String(cn._id), creditNoteNumber: cn.number, at: new Date() });
+        out.push({ ledger, amount: can, creditNote: cn.number });
+      }
+    }
+    const open = [...left.values()].some((v) => v > 0.009);
+    await ShopifyOrder.updateOne({ _id: o._id }, { $set: { "paymentSync.reversed": reversed, "paymentSync.open": open } });
+    return { reversed: out };
   } finally {
     running.delete(k);
   }
@@ -168,6 +214,8 @@ function start() {
     const since = new Date(Math.max(Date.now() - 45 * 86400000, FROM.getTime()));
     const list = await ShopifyOrder.find({ status: "delivered", invoice: { $exists: true }, deliveredAt: { $gt: since } }, { _id: 1, paymentSync: 1 }).lean();
     forget();
+    // credit notes made since: reverse the automatic payments on their invoices
+    for (const o of await ShopifyOrder.find({ "paymentSync.open": true }, { invoice: 1 }).lean()) await reverseForInvoice(o.invoice).catch((e) => console.error(`[receipts] reverse: ${e.message}`));
     for (const o of list) {
       if (o.paymentSync && !o.paymentSync.note && o.paymentSync.paid > 0) continue; // done
       await settleOrder(o._id).catch((e) => console.error(`[receipts] sweep: ${e.message}`));
@@ -177,4 +225,4 @@ function start() {
   setInterval(() => sweep().catch((e) => console.error("Receipt sweep failed:", e.message)), 6 * 3600000).unref();
 }
 
-module.exports = { ledgersOf, kindFor, available, payFromReceipt, settleOrder, start, forget, LABEL, norm };
+module.exports = { ledgersOf, kindFor, available, payFromReceipt, settleOrder, reverseForInvoice, start, forget, LABEL, norm };
