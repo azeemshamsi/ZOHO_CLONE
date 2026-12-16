@@ -90,6 +90,8 @@ function startScheduler() {
   };
   setTimeout(tick, 5000);
   setInterval(tick, 60 * 60 * 1000).unref();
+  // Store invoices: marked paid from their receipt ledger once delivered.
+  require("./receiptLedgers").start();
   // Shopify: new orders every 15 minutes, courier tracking every 2 hours.
   const shopify = () => require("./shopify/sync").autoSyncAll().catch((e) => console.error("Shopify sync failed:", e.message));
   setTimeout(shopify, 20000);

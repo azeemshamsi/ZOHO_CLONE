@@ -178,45 +178,17 @@ async function invoiceOrder(ctx, order, store, { po } = {}) {
   };
   const { createInvoice } = require("../../routes/invoices");
   const inv = await createInvoice({ org: ctx.org, user: ctx.user }, body);
-  // Money already received online (full prepaid, or the prepaid part of a partly paid order).
-  let paid = 0;
-  const payNotes = [];
-  const online = Math.min(inv.total, order.paymentMode === "cod" ? 0 : order.prepaidAmount || (order.financialStatus === "PAID" ? inv.total : 0));
-  // Marked received from the receipt ledger the money comes into (utils/receiptLedgers.js), when that ledger has
-  // the money available: prepaid → Cash free receipt, COD → the courier's receipt ledger, Pepperfry → Pepperfry receipt.
-  if (sameOrg && inv.status !== "draft") {
-    const RL = require("../receiptLedgers");
-    const plain = order.toObject ? order.toObject() : order;
-    const pay = async (o, amount) => {
-      const r = await RL.payFromReceipt(ctx, { order: o, inv, customer, amount, date: iso, reference: `${o.channel === "other" ? order.marketplace || "Order" : "Shopify"} ${order.name}` }).catch((e) => ({ paid: 0, note: `Not marked paid: ${e.message}` }));
-      paid += r.paid || 0;
-      if (r.note) payNotes.push(r.note);
-      return r;
-    };
-    if (order.channel === "other") {
-      if (RL.kindFor(plain) === "pepperfry") await pay(plain, inv.total);
-    } else {
-      if (online > 0) {
-        const r = await pay({ ...plain, paymentMode: "prepaid" }, online);
-        // no Cash free receipt ledger: the store's own payment account, as before
-        if (!r.paid && /No “/.test(r.note || "") && store.invoice?.recordPayment && store.invoice.paymentAccount) {
-          payNotes.pop();
-          const { call } = require("../import/commit");
-          await call(require("../../routes/payments"), "POST", "/", ctx, { customer: String(customer._id), date: iso, amount: online, mode: "bank_transfer", reference: `Shopify ${order.name}`, bankAccount: store.invoice.paymentAccount, allocations: [{ invoice: String(inv._id), amount: online }] });
-          paid += online;
-        }
-      }
-      const due = Math.round((inv.total - online) * 100) / 100;
-      if (due > 0 && (order.paymentMode === "cod" || online > 0)) await pay({ ...plain, paymentMode: "cod" }, due);
-    }
-  }
+  const paid = 0;
+  // Payment is marked received once the order is delivered (utils/receiptLedgers.js settleOrder), from the
+  // receipt ledger the money comes into. Already delivered → right after this invoice is saved.
+  if (inv.status !== "draft" && order.status === "delivered") setTimeout(() => require("../receiptLedgers").settleOrder(order._id).catch((e) => console.error(`[receipts] ${order.name}: ${e.message}`)), 1500);
   order.invoice = inv._id;
   order.invoiceNumber = inv.invoiceNumber;
   order.invoiceOrg = ctx.org;
   order.invoiceError = "";
   order.markModified("lines");
   await order.save();
-  return { invoiceNumber: inv.invoiceNumber, invoiceId: inv._id, total: inv.total, adjustment, paid, ...(payNotes.length ? { paymentNote: payNotes.join(" · ") } : {}), itemsCreated: created, ...(noLedger.length ? { ledgerWarning: `No sales ledger for ${noLedger.join(", ")} — posted to Sales` } : {}) };
+  return { invoiceNumber: inv.invoiceNumber, invoiceId: inv._id, total: inv.total, adjustment, paid, ...(order.status === "delivered" ? { paymentNote: "payment is being marked from the receipt ledger" } : {}), itemsCreated: created, ...(noLedger.length ? { ledgerWarning: `No sales ledger for ${noLedger.join(", ")} — posted to Sales` } : {}) };
 }
 
 // Make sure every line has an OrdexaGo item (used when orders are synced, so items appear straight away).
