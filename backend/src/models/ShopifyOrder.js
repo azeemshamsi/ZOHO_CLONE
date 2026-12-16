@@ -176,6 +176,8 @@ const shopifyOrderSchema = new mongoose.Schema(
     bookingAt: Date, // a courier booking started (the sync leaves the status alone for a while)
     partBooked: Boolean, // booked in parts: some products still to book (maybe with another courier)
     deliveredAt: Date, // when it was delivered (for sellers' monthly purchase orders)
+    // Invoice payment marked from the receipt ledger after delivery (utils/receiptLedgers.js): { at, paid, note }
+    paymentSync: { type: mongoose.Schema.Types.Mixed },
     deliveredChecked: Boolean, // deliveredAt confirmed from Shopify's fulfilment
     // Marketplace sellers whose products are on this order (from each line's Shopify Vendor) and what was settled.
     sellers: { type: [mongoose.Schema.Types.ObjectId], default: [] },
