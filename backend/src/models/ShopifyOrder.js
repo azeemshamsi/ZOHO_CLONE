@@ -185,6 +185,8 @@ const shopifyOrderSchema = new mongoose.Schema(
     deliveredAt: Date, // when it was delivered (for sellers' monthly purchase orders)
     // Invoice payment marked from the receipt ledger after delivery (utils/receiptLedgers.js): { at, paid, note }
     paymentSync: { type: mongoose.Schema.Types.Mixed },
+    // Stock put back later for a return whose credit note didn't (utils/shopify/returnStock.js): { adjustment, number, at, by }
+    returnRestock: { type: mongoose.Schema.Types.Mixed },
     deliveredChecked: Boolean, // deliveredAt confirmed from Shopify's fulfilment
     // Marketplace sellers whose products are on this order (from each line's Shopify Vendor) and what was settled.
     sellers: { type: [mongoose.Schema.Types.ObjectId], default: [] },

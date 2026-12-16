@@ -2300,6 +2300,22 @@ router.get(
   }),
 );
 
+// Returns whose stock never came back (credit note made without stock): list, then put back on the owner's OK.
+router.get(
+  "/returns/no-stock",
+  ah(async (req, res) => res.send(await require("../utils/shopify/returnStock").missing(req.storeOrg))),
+);
+router.post(
+  "/returns/no-stock/fix",
+  ah(async (req, res) => {
+    if (!["admin", "owner"].includes(req.user?.role) && !req.user?.superadmin) throw new HttpError(403, "Only an admin can put stock back");
+    const d = validate(Joi.object({ ids: Joi.array().items(Joi.string()).min(1).max(2000).required() }), req.body);
+    const done = await require("../utils/shopify/returnStock").fix(req.storeOrg, d.ids, req.user);
+    audit.log(req, "return_stock_put_back", { meta: { orders: done.filter((x) => !x.error).length } });
+    res.send({ done });
+  }),
+);
+
 // How the background Shopify return / credit note went, for the scan screen.
 router.get(
   "/returns/:id/sync",

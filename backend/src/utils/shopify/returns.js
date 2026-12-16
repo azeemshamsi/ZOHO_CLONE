@@ -146,11 +146,11 @@ async function creditPlan(order, inv) {
 async function creditNoteFor(ctx, order, store, { plan, restock: putBack = true, reason = "Sales Return", note = "" } = {}) {
   const inv = await Invoice.findById(order.invoice).lean();
   if (!inv || ["void", "draft"].includes(inv.status)) return null;
-  // Items whose stock comes back: store-wide inventory sync on and the item's own Shopify sync on.
+  // Stock comes back for every stock-tracked product (not a marketplace seller's), whatever its Shopify setting.
   const Item = require("../../models/Item");
   const ids = inv.lineItems.filter((l) => l.item).map((l) => l.item);
   const restock = new Set(
-    putBack && store?.inventorySync && ids.length ? (await Item.find({ _id: { $in: ids }, shopifySync: true }, { _id: 1 }).lean()).map((i) => String(i._id)) : []
+    putBack && ids.length ? (await Item.find({ _id: { $in: ids }, trackInventory: true }, { _id: 1, seller: 1 }).lean()).filter((i) => !i.seller).map((i) => String(i._id)) : []
   );
   const { call } = require("../import/commit");
   const iso = new Date(Date.now() + 5.5 * 3600000).toISOString().slice(0, 10);
@@ -212,7 +212,7 @@ async function finishReturn(ctx, order, store, was, { shopifyDone = false, credi
       if (cn) {
         order.returnCreditNote = cn._id;
         out.creditNote = cn.number;
-        if (!cn.lineItems?.some((l) => l.item)) out.warning = [out.warning, "No stock put back (inventory sync or the item's Shopify sync is off)"].filter(Boolean).join(" · ");
+        if (!cn.lineItems?.some((l) => l.item)) out.warning = [out.warning, "No stock put back (the products don't track stock)"].filter(Boolean).join(" · ");
       }
     } catch (e) {
       out.error = `Credit note not made: ${e.message}`;

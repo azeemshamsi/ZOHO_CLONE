@@ -71,7 +71,7 @@ function install(Model) {
     const r = rows.find((x) => match(x, q));
     if (r) upd(r, u);
     else if (opt.upsert) rows.push(Object.assign({ _id: new mongoose.Types.ObjectId() }, q, u.$set || {}));
-    return { matchedCount: r ? 1 : 0 };
+    return { matchedCount: r ? 1 : 0, modifiedCount: r ? 1 : 0 };
   };
   Model.updateMany = async (q, u) => {
     const list = rows.filter((x) => match(x, q));
