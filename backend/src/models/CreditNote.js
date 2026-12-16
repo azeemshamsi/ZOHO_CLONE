@@ -57,4 +57,15 @@ creditNoteSchema.virtual("displayStatus").get(function () {
   return this.status;
 });
 
+// A new credit note against an invoice OrdexaGo marked paid from a receipt ledger: reverse that payment
+// (utils/receiptLedgers.js). Also caught by the 6-hourly sweep.
+creditNoteSchema.pre("save", function (next) {
+  this.$locals.wasNew = this.isNew || this.isModified("status");
+  next();
+});
+creditNoteSchema.post("save", function (doc) {
+  if (doc.$locals?.wasNew && doc.invoice && doc.status === "open")
+    setTimeout(() => require("../utils/receiptLedgers").reverseForInvoice(doc.invoice).catch((e) => console.error(`[receipts] reverse ${doc.number}: ${e.message}`)), 2000).unref?.();
+});
+
 module.exports = mongoose.model("CreditNote", creditNoteSchema);

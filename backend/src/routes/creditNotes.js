@@ -203,7 +203,7 @@ router.post(
     const cn = await findCN(req);
     if (cn.status !== "open") throw new HttpError(400, "This credit note has no credit left to refund");
     if (round2(data.amount) > cn.balance) throw new HttpError(400, "The refund is more than the credit available");
-    if (!(await require("../utils/ledger").isBankAccount(req.org, data.bankAccount))) throw new HttpError(400, "Pick a cash or bank account");
+    if (!(req.allowLedger && data.bankAccount === req.allowLedger) && !(await require("../utils/ledger").isBankAccount(req.org, data.bankAccount))) throw new HttpError(400, "Pick a cash or bank account");
     cn.refunds.push({ ...data, amount: round2(data.amount) });
     refreshStatus(cn);
     await cn.save();
