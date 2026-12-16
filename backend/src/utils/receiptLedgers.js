@@ -97,6 +97,8 @@ async function payFromReceipt(ctx, { order, inv, customer, amount, date, referen
  * Saves the outcome on the order (paymentSync). Never pays more than the invoice's balance; runs once at a time.
  */
 const running = new Set();
+// Only orders delivered from this day are marked paid automatically (older unpaid ones are left to staff).
+const FROM = new Date(process.env.RECEIPTS_FROM || "2026-12-16T00:00:00+05:30");
 const todayIst = () => new Date(Date.now() + 5.5 * 3600000).toISOString().slice(0, 10);
 async function settleOrder(orderId) {
   const k = String(orderId);
@@ -107,6 +109,7 @@ async function settleOrder(orderId) {
     const Invoice = require("../models/Invoice");
     const o = await ShopifyOrder.findById(orderId).lean();
     if (!o || o.status !== "delivered" || !o.invoice) return { skipped: "not delivered / not invoiced" };
+    if (o.deliveredAt && new Date(o.deliveredAt) < FROM) return { skipped: "delivered before automatic payments began" };
     const inv = await Invoice.findById(o.invoice).lean();
     if (!inv || ["draft", "void"].includes(inv.status) || !(inv.balance > 0)) return { skipped: "nothing due" };
     const ctx = { org: inv.organization, user: null };
@@ -162,7 +165,7 @@ function start() {
   });
   const sweep = async () => {
     const ShopifyOrder = require("../models/ShopifyOrder");
-    const since = new Date(Date.now() - 45 * 86400000);
+    const since = new Date(Math.max(Date.now() - 45 * 86400000, FROM.getTime()));
     const list = await ShopifyOrder.find({ status: "delivered", invoice: { $exists: true }, deliveredAt: { $gt: since } }, { _id: 1, paymentSync: 1 }).lean();
     forget();
     for (const o of list) {
