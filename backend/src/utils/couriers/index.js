@@ -312,7 +312,7 @@ const bluedart = {
     const body = {
       Request: {
         Consignee: { ConsigneeName: s.consignee.name.slice(0, 30), ConsigneeAddress1: c1, ConsigneeAddress2: c2, ConsigneeAddress3: c3, ConsigneePincode: s.consignee.pincode, ConsigneeMobile: s.consignee.phone, ConsigneeEmailID: s.consignee.email, ConsigneeAttention: s.consignee.name.slice(0, 30) },
-        Shipper: { CustomerCode: acc.options.customerCode, CustomerName: (p.name || s.seller.name).slice(0, 30), CustomerAddress1: p1, CustomerAddress2: p2, CustomerAddress3: p3, CustomerPincode: p.pincode, CustomerMobile: phone10(p.phone), OriginArea: area, Sender: s.seller.name.slice(0, 30), VendorCode: acc.options.vendorCode || "", IsToPayCustomer: false, CustomerGSTNumber: s.seller.gstin || "" },
+        Shipper: { CustomerCode: acc.options.customerCode, CustomerName: (p.name || s.seller.name).slice(0, 30), CustomerAddress1: p1, CustomerAddress2: p2, CustomerAddress3: p3, CustomerPincode: p.pincode, CustomerMobile: phone10(p.phone), OriginArea: area, Sender: s.seller.name.slice(0, 30), VendorCode: acc.options.vendorCode || "", IsToPayCustomer: !!s.reverse, CustomerGSTNumber: s.seller.gstin || "" },
         Returnadds: { ReturnAddress1: p1, ReturnAddress2: p2, ReturnAddress3: p3, ReturnPincode: p.pincode, ReturnMobile: phone10(p.phone), ReturnContact: p.name || s.seller.name },
         Services: {
           ProductCode: acc.options.productCode || "A",
@@ -329,6 +329,8 @@ const bluedart = {
           PickupDate: `/Date(${when.ms})/`,
           PickupTime: "1600",
           RegisterPickup: wantPickup,
+          // Blue Dart (Yogesh Pandey, IT-Ops, 9 Dec 2026): a reverse pickup is the normal waybill with
+          // IsReversePickup and "to pay" set — the freight is billed to us, not collected from the customer.
           IsReversePickup: !!s.reverse,
           PDFOutputNotRequired: false,
           Commodity: { CommodityDetail1: s.description.slice(0, 30) },
