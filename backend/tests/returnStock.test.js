@@ -46,3 +46,19 @@ test("put back once: one adjustment dated the return day; a second click does no
   assert.equal(calls.length, 1);
   assert.equal((await RS.missing(org)).length, 0);
 });
+
+test("invoiced after it came back: listed without a credit note, and fixing makes the return credit note", async () => {
+  const returns = require("../src/utils/shopify/returns");
+  const made = [];
+  returns.creditNoteFor = async (ctx, order) => (made.push(order.name), { _id: new mongoose.Types.ObjectId(), number: "CN-77" });
+  install(require("../src/models/ShopifyStore"));
+  const inv2 = { _id: new mongoose.Types.ObjectId(), status: "sent", invoiceNumber: "SH-9", lineItems: [{ item: tracked._id, name: "Coffee table", quantity: 1 }] };
+  invs.push(inv2);
+  const late = { _id: new mongoose.Types.ObjectId(), organization: org, name: "#201443B", status: "returned", invoice: inv2._id, returnedAt: new Date("2026-12-12T10:00:00Z") };
+  orders.push(late);
+  const m = (await RS.missing(org)).find((x) => x.order === "#201443B");
+  assert.equal(m.kind, "no_credit_note");
+  const d = await RS.fix(org, [String(late._id)], {});
+  assert.deepEqual(d, [{ order: "#201443B", creditNote: "CN-77" }]);
+  assert.deepEqual(made, ["#201443B"]);
+});

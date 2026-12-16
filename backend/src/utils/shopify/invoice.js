@@ -188,7 +188,22 @@ async function invoiceOrder(ctx, order, store, { po } = {}) {
   order.invoiceError = "";
   order.markModified("lines");
   await order.save();
-  return { invoiceNumber: inv.invoiceNumber, invoiceId: inv._id, total: inv.total, adjustment, paid, ...(order.status === "delivered" ? { paymentNote: "payment is being marked from the receipt ledger" } : {}), itemsCreated: created, ...(noLedger.length ? { ledgerWarning: `No sales ledger for ${noLedger.join(", ")} — posted to Sales` } : {}) };
+  // Invoiced after the parcel already came back (scanned while not invoiced): the return's credit note now,
+  // so the sale is reversed and the stock comes back.
+  let returnNote = "";
+  if (order.status === "returned" && !order.returnCreditNote && inv.status !== "draft" && store?.returnCreditNote !== false) {
+    try {
+      const cn = await require("./returns").creditNoteFor(ctx, order, store);
+      if (cn) {
+        order.returnCreditNote = cn._id;
+        await order.save();
+        returnNote = `already returned — credit note ${cn.number} made, stock back`;
+      }
+    } catch (e) {
+      returnNote = `already returned — credit note not made: ${e.message}`;
+    }
+  }
+  return { invoiceNumber: inv.invoiceNumber, invoiceId: inv._id, total: inv.total, adjustment, paid, ...(returnNote ? { warning: returnNote } : {}), ...(order.status === "delivered" ? { paymentNote: "payment is being marked from the receipt ledger" } : {}), itemsCreated: created, ...(noLedger.length ? { ledgerWarning: `No sales ledger for ${noLedger.join(", ")} — posted to Sales` } : {}) };
 }
 
 // Make sure every line has an OrdexaGo item (used when orders are synced, so items appear straight away).

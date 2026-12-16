@@ -321,7 +321,7 @@ function NoStockBack() {
       const r = await api.post("/shopify/returns/no-stock/fix", { ids: [...pick] });
       const ok = r.data.done.filter((x) => !x.error).length;
       const bad = r.data.done.filter((x) => x.error);
-      toast(`Stock put back for ${ok} return${ok === 1 ? "" : "s"}${bad.length ? ` · ${bad.length} failed: ${bad[0].order} ${bad[0].error}` : ""}`, bad.length ? "error" : undefined);
+      toast(`Fixed ${ok} return${ok === 1 ? "" : "s"}${bad.length ? ` · ${bad.length} failed: ${bad[0].order} ${bad[0].error}` : ""}`, bad.length ? "error" : undefined);
       await check();
     } catch (e) {
       toast(errMsg(e), "error");
@@ -333,7 +333,7 @@ function NoStockBack() {
   return (
     <div className="card" style={{ marginTop: 18 }}>
       <h3 style={{ marginTop: 0 }}>Returns without stock back</h3>
-      <p className="muted small">Returned orders whose credit note was made but whose stock never came back (before 16 Dec 2026 only products with “push stock to Shopify” on came back). Putting it back adds an inventory adjustment per order, dated the day the parcel came back, at the product's cost. Credit notes aren't changed.</p>
+      <p className="muted small">Returned orders whose stock never came back: (a) the credit note was made without stock (before 16 Dec 2026 only products with “push stock to Shopify” on came back) — an inventory adjustment per order puts it back, dated the day the parcel came back, at cost; (b) the order was invoiced only after it came back, so it has no return credit note — its credit note is made now, which reverses the sale and puts the stock back.</p>
       <button className="btn btn-sm" disabled={busy} onClick={check}>{busy && !list ? "Checking…" : "Check"}</button>
       {list && !list.length && <p className="small" style={{ marginTop: 8 }}>None — every return's stock is back.</p>}
       {list && list.length > 0 && (
@@ -347,7 +347,7 @@ function NoStockBack() {
                     <td><input type="checkbox" checked={pick.has(x.id)} onChange={(e) => setPick((p) => { const n = new Set(p); e.target.checked ? n.add(x.id) : n.delete(x.id); return n; })} /></td>
                     <td>{x.order}</td>
                     <td>{x.date}</td>
-                    <td>{x.creditNote}</td>
+                    <td>{x.kind === "no_credit_note" ? <span className="text-red">none — will be made (invoice {x.invoiceNumber})</span> : x.creditNote}</td>
                     <td className="small">{x.lines.map((l) => `${l.quantity} × ${l.sku || l.name}`).join(", ")}</td>
                   </tr>
                 ))}

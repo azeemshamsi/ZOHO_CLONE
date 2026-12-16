@@ -224,4 +224,4 @@ async function findByCode(org, codes) {
 }
 
 module.exports = {
-  returnTrackingToShopify, markReturnCreated, markReturnClosed, findByCode, awbOf };
+  returnTrackingToShopify, markReturnCreated, markReturnClosed, findByCode, awbOf, creditNoteFor };
