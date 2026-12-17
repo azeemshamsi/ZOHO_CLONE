@@ -200,7 +200,7 @@ async function preview(org, files, source = "amazon") {
     return ids.every(Boolean) ? [...new Set(ids.map(String))] : null;
   };
   const match = skuMatcher(items);
-  const daily = S.key === "amazon" ? await require("../marketStock").handledLines(org, docs.flatMap((d) => d.lines.map((l) => l.orderId))) : new Set();
+  const daily = ["amazon", "flipkart"].includes(S.key) ? await require("../marketStock").handledLines(org, docs.flatMap((d) => d.lines.map((l) => l.orderId)), S.key) : new Set();
   const dailyLines = () => docs.reduce((t, d) => t + (d.state === "ordexago" ? 0 : d.lines.filter((l) => l.kind === "product" && daily.has(require("../marketStock").lineKey(l.orderId, l.sku))).length), 0);
   const unmatched = new Map();
   for (const d of docs) {
@@ -339,7 +339,7 @@ async function run(ctx, pl, docs, opts, job) {
   const match = skuMatcher(await Item.find({ organization: ctx.org }, { sku: 1, amazonSkus: 1, name: 1, hsnSac: 1 }).lean());
   // Amazon order lines whose stock the daily upload already took out / put back: money only here (no stock twice).
   const MS = require("../marketStock");
-  const daily = S.key === "amazon" ? await MS.handledLines(ctx.org, docs.flatMap((d) => d.lines.map((l) => l.orderId))) : new Set();
+  const daily = ["amazon", "flipkart"].includes(S.key) ? await MS.handledLines(ctx.org, docs.flatMap((d) => d.lines.map((l) => l.orderId)), S.key) : new Set();
   const cache = new Map();
   // Invoices first, so credit notes can link to them.
   docs.sort((a, b) => (a.kind === b.kind ? a.date - b.date || String(a.number).localeCompare(String(b.number)) : a.kind === "invoice" ? -1 : 1));

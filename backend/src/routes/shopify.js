@@ -2208,7 +2208,7 @@ router.post(
     if (!o) {
       // Not an order here (Pepperfry / Amazon / Flipkart / Urban Ladder… sold outside OrdexaGo): recorded once,
       // with the marketplace, so it can be found later. Nothing else changes.
-      // An Amazon order counted by the daily stock upload (its order ID scanned or typed): stock back, once.
+      // An Amazon / Flipkart order counted by the daily stock upload (its order ID scanned or typed): stock back, once.
       {
         const MS = require("../utils/marketStock");
         if (MS.orderIdsIn(codes).length) {
@@ -2216,14 +2216,14 @@ router.post(
           const st = await ShopifyStore.findOne({ organization: req.storeOrg }, { sharedWith: 1 }).lean().catch(() => null);
           const orgs = [req.storeOrg, ...((st && st.sharedWith) || [])];
           const r = await MS.backOnScan(orgs, codes, req.user).catch((e) => {
-            throw new HttpError(400, `Amazon ${MS.orderIdsIn(codes)[0]}: ${e.message}`);
+            throw new HttpError(400, `${MS.orderIdsIn(codes)[0]}: ${e.message}`);
           });
           if (r) {
             const id = r.orderIds[0];
-            if (!r.done.length) return res.send({ already: true, unmatched: true, message: `Amazon ${id}: ${r.already ? "stock is already back" : "nothing taken out for this order (SKU not linked)"}` });
+            if (!r.done.length) return res.send({ already: true, unmatched: true, message: `${r.label} ${id}: ${r.already ? "stock is already back" : "nothing taken out for this order (SKU not linked)"}` });
             const now = new Date();
-            await ReturnScan.create({ organization: req.storeOrg, code: id, at: now, by: req.user._id, byName: req.user.name || "", channel: "amazon", matched: false, note: `Stock back (${r.done[0].adjustment})` }).catch(() => {});
-            return res.send({ recorded: true, unmatched: true, scannedAt: now, message: `Amazon ${id} return — stock back: ${r.done.map((x) => `${x.quantity} × ${x.name}`).join(", ")}` });
+            await ReturnScan.create({ organization: req.storeOrg, code: id, at: now, by: req.user._id, byName: req.user.name || "", channel: r.source, matched: false, note: `Stock back (${r.done[0].adjustment})` }).catch(() => {});
+            return res.send({ recorded: true, unmatched: true, scannedAt: now, message: `${r.label} ${id} return — stock back: ${r.done.map((x) => `${x.quantity} × ${x.name}`).join(", ")}` });
           }
         }
       }
