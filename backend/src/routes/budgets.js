@@ -86,7 +86,7 @@ router.put(
   "/:id",
   ah(async (req, res) => {
     const data = await prepare(req, validate(schema, req.body));
-    const b = await Budget.findOneAndUpdate({ _id: req.params.id, organization: req.org }, data, { new: true });
+    const b = await Budget.findOneAndUpdate({ _id: req.params.id, organization: req.org }, data, { returnDocument: "after" });
     if (!b) throw new HttpError(404, "Budget not found");
     res.send(b);
   })

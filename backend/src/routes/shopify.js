@@ -3548,7 +3548,7 @@ router.put(
     const pt = await PackageType.findOneAndUpdate(
       { _id: req.params.id, organization: req.storeOrg },
       d,
-      { new: true },
+      { returnDocument: "after" },
     );
     if (!pt) throw new HttpError(404, "Package type not found");
     res.send(pt);

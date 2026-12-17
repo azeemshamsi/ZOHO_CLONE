@@ -59,7 +59,7 @@ router.put(
   "/:id",
   ah(async (req, res) => {
     const data = await prepare(req, validate(schema, req.body), req.params.id);
-    const t = await TransferOrder.findOneAndUpdate({ _id: req.params.id, organization: req.org }, data, { new: true });
+    const t = await TransferOrder.findOneAndUpdate({ _id: req.params.id, organization: req.org }, data, { returnDocument: "after" });
     if (!t) throw new HttpError(404, "Transfer order not found");
     res.send(t);
   })

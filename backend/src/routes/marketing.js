@@ -352,7 +352,7 @@ router.patch(
   "/templates/:id/archive",
   ah(async (req, res) => {
     const d = validate(Joi.object({ archived: Joi.boolean().required() }), req.body);
-    const doc = await WaTemplate.findOneAndUpdate({ _id: idOk(req.params.id), organization: req.org }, { $set: { archived: d.archived, archivedAt: d.archived ? new Date() : null } }, { new: true });
+    const doc = await WaTemplate.findOneAndUpdate({ _id: idOk(req.params.id), organization: req.org }, { $set: { archived: d.archived, archivedAt: d.archived ? new Date() : null } }, { returnDocument: "after" });
     if (!doc) throw new HttpError(404, "Template not found");
     await audit.log(req, d.archived ? "wa_template_archived" : "wa_template_restored", { target: `marketing/templates/${doc._id}`, meta: { name: doc.name } });
     res.send(doc);

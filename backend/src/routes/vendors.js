@@ -103,7 +103,7 @@ router.put(
   "/:id",
   ah(async (req, res) => {
     const data = validate(schema, req.body);
-    const vendor = await Vendor.findOneAndUpdate({ _id: req.params.id, organization: req.org }, data, { new: true, runValidators: true });
+    const vendor = await Vendor.findOneAndUpdate({ _id: req.params.id, organization: req.org }, data, { returnDocument: "after", runValidators: true });
     if (!vendor) throw new HttpError(404, "Vendor not found");
     res.send(vendor);
   })

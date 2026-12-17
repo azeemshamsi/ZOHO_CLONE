@@ -745,7 +745,7 @@ router.delete(
   "/webhooks/:id",
   ah(async (req, res) => {
     if (!mongoose.isValidObjectId(req.params.id)) throw new ApiError(404, "not_found", "Webhook not found");
-    const h = await AppWebhook.findOneAndUpdate({ _id: req.params.id, organization: req.org }, { $set: { active: false, disabledAt: new Date(), disabledBy: `api (${req.appKey.prefix})` } }, { new: true });
+    const h = await AppWebhook.findOneAndUpdate({ _id: req.params.id, organization: req.org }, { $set: { active: false, disabledAt: new Date(), disabledBy: `api (${req.appKey.prefix})` } }, { returnDocument: "after" });
     if (!h) throw new ApiError(404, "not_found", "Webhook not found");
     res.locals.changed = { webhook: String(h._id), disabled: true };
     res.json({ data: hookOut(h) });

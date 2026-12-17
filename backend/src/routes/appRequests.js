@@ -561,7 +561,7 @@ router.post(
   "/keys/:id/revoke",
   adminOnly,
   ah(async (req, res) => {
-    const k = await AppKey.findOneAndUpdate({ _id: oid(req.params.id), organization: storeOrg(req), active: true }, { $set: { active: false, revokedAt: new Date(), revokedByName: who(req) } }, { new: true });
+    const k = await AppKey.findOneAndUpdate({ _id: oid(req.params.id), organization: storeOrg(req), active: true }, { $set: { active: false, revokedAt: new Date(), revokedByName: who(req) } }, { returnDocument: "after" });
     if (!k) throw new HttpError(404, "Key not found or already off");
     audit.log(req, "app_key_revoked", { organization: storeOrg(req), target: k.prefix });
     res.send(keyOut(k.toObject()));
@@ -582,7 +582,7 @@ router.post(
   adminOnly,
   ah(async (req, res) => {
     const on = req.params.action === "enable";
-    const h = await AppWebhook.findOneAndUpdate({ _id: oid(req.params.id), organization: storeOrg(req) }, { $set: on ? { active: true, failures: 0 } : { active: false, disabledAt: new Date(), disabledBy: who(req) } }, { new: true, projection: { secret: 0 } });
+    const h = await AppWebhook.findOneAndUpdate({ _id: oid(req.params.id), organization: storeOrg(req) }, { $set: on ? { active: true, failures: 0 } : { active: false, disabledAt: new Date(), disabledBy: who(req) } }, { returnDocument: "after", projection: { secret: 0 } });
     if (!h) throw new HttpError(404, "Webhook not found");
     audit.log(req, on ? "app_webhook_enabled" : "app_webhook_disabled", { organization: storeOrg(req), target: h.url.slice(0, 200) });
     res.send(h);
@@ -708,7 +708,7 @@ router.put(
     for (const x of rr.rules || []) for (const c of x.reasons) if (!codes.has(c)) throw new HttpError(400, `Rule "${x.name}": unknown reason "${c}"`);
     const set = {};
     for (const [sec, v] of Object.entries(d)) for (const [k, x] of Object.entries(v || {})) set[`${sec}.${k}`] = x;
-    const p = await AppPolicy.findOneAndUpdate({ organization: storeOrg(req) }, { $set: set }, { new: true });
+    const p = await AppPolicy.findOneAndUpdate({ organization: storeOrg(req) }, { $set: set }, { returnDocument: "after" });
     audit.log(req, "app_policy_changed", { organization: storeOrg(req), meta: { fields: Object.keys(set) } });
     res.send(p);
   })

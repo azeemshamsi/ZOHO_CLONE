@@ -27,7 +27,7 @@ router.put(
   "/settings",
   ah(async (req, res) => {
     const { autoUpdate } = validate(Joi.object({ autoUpdate: Joi.boolean().required() }), req.body);
-    const org = await require("../models/Organization").findByIdAndUpdate(req.org, { fxAutoUpdate: autoUpdate }, { new: true });
+    const org = await require("../models/Organization").findByIdAndUpdate(req.org, { fxAutoUpdate: autoUpdate }, { returnDocument: "after" });
     res.send(org);
   })
 );
