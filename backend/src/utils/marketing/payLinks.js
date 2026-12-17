@@ -49,7 +49,8 @@ const cfOf = (i) => {
   return c;
 };
 
-async function create(org, conv, { amount, purpose, phone, name, days = 3, user }) {
+async function create(org, conv, { amount, purpose, phone, name, email, days = 3, user, source = "" }) {
+  conv = conv || { contact: {} };
   const { integrationOf } = require("./integration");
   const i = await integrationOf(org);
   const cf = cfOf(i);
@@ -64,7 +65,7 @@ async function create(org, conv, { amount, purpose, phone, name, days = 3, user 
     link_amount: Math.round(Number(amount) * 100) / 100,
     link_currency: "INR",
     link_purpose: String(purpose || "Payment").slice(0, 500),
-    customer_details: { customer_phone: ph, ...(name || conv.contact?.name ? { customer_name: String(name || conv.contact?.name).slice(0, 100) } : {}), ...(conv.contact?.email ? { customer_email: conv.contact.email } : {}) },
+    customer_details: { customer_phone: ph, ...(name || conv.contact?.name ? { customer_name: String(name || conv.contact?.name).slice(0, 100) } : {}), ...(email || conv.contact?.email ? { customer_email: String(email || conv.contact.email).slice(0, 100) } : {}) },
     link_notify: { send_sms: false, send_email: false },
     link_auto_reminders: false,
     link_expiry_time: expiresAt.toISOString().replace(/\.\d{3}Z$/, "+00:00"),
@@ -74,6 +75,8 @@ async function create(org, conv, { amount, purpose, phone, name, days = 3, user 
   const doc = await PaymentLink.create({
     organization: org,
     conversation: conv._id,
+    source,
+    email: email || conv.contact?.email || "",
     linkId,
     cfLinkId: String(r.cf_link_id || ""),
     url: r.link_url || "",
