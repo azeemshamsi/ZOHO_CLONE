@@ -42,6 +42,28 @@ router.post(
   })
 );
 router.get(
+  "/:source/items",
+  ah(async (req, res) => {
+    src(req);
+    res.send(await MS.items(req.org));
+  })
+);
+router.post(
+  "/:source/link",
+  ah(async (req, res) => {
+    const source = src(req);
+    const d = validate(Joi.object({ sku: Joi.string().trim().max(100).required(), itemId: Joi.string().hex().length(24).required(), track: Joi.boolean().default(false) }), req.body);
+    let r;
+    try {
+      r = await MS.link(req.org, source, d.sku, d.itemId, { track: d.track });
+    } catch (e) {
+      throw fail(e);
+    }
+    await require("../utils/audit").log(req, `${source}_sku_link`, { target: d.sku, meta: { item: r.item.name, track: d.track } }).catch(() => {});
+    res.send(r);
+  })
+);
+router.get(
   "/:source",
   ah(async (req, res) => res.send(await MS.list(req.org, { source: src(req), state: String(req.query.state || "awaiting_scan"), q: String(req.query.q || "") })))
 );

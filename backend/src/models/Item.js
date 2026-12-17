@@ -8,6 +8,8 @@ const itemSchema = new mongoose.Schema(
     sku: { type: String, default: "" },
     // Amazon listing SKUs that are this item, when Amazon's SKU differs from the item's (linked in Store → Amazon)
     amazonSkus: { type: [String], default: undefined },
+    // Flipkart seller SKUs that are this item (daily stock upload / monthly import), when they differ from its SKU.
+    flipkartSkus: { type: [String], default: undefined },
     unit: { type: String, default: "pcs" },
     hsnSac: { type: String, default: "" },
     rate: { type: Number, default: 0 }, // selling price (excl. tax)
