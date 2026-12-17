@@ -175,6 +175,7 @@ app.use(
   require("./routes/integrations"),
 );
 app.use("/api/inbox", auth, permit("inbox"), require("./routes/inbox"));
+app.use("/api/payment-links", auth, permit("sales.payments"), require("./routes/paymentLinks"));
 app.use(
   "/api/marketing",
   auth,
