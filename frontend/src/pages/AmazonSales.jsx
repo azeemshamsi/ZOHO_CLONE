@@ -89,7 +89,7 @@ function MarketplaceSales({ S }) {
   return (
     <>
       <PageHeader title={S.title} subtitle={S.subtitle} />
-      {S.key === "amazon" && <DailyStock />}
+      {["amazon", "flipkart"].includes(S.key) && <DailyStock S={S} />}
       <ImportBox
         S={S}
         onImported={(month, gstr1Files) => {
@@ -213,7 +213,9 @@ const STATE_LABEL = {
   failed: "Failed — upload again",
   pending: "In progress",
 };
-function DailyStock() {
+function DailyStock({ S }) {
+  const isAmazon = S.key === "amazon";
+  const base = `/daily-stock/${S.key}`;
   const [raw, setRaw] = useState([]);
   const [own, setOwn] = useState("KNSF");
   const [pv, setPv] = useState(null);
@@ -224,7 +226,7 @@ function DailyStock() {
   const inputRef = useRef(null);
   const load = () =>
     api
-      .get("/amazon/daily-stock", { params: { state, q } })
+      .get(base, { params: { state, q } })
       .then((r) => setData(r.data))
       .catch((e) => toast(errMsg(e), "error"));
   useEffect(() => {
@@ -237,7 +239,7 @@ function DailyStock() {
   const preview = async () => {
     setBusy(true);
     try {
-      const { data } = await api.post("/amazon/daily-stock/preview", {
+      const { data } = await api.post(`${base}/preview`, {
         files: raw,
         ownWarehouses: own,
       });
@@ -250,7 +252,7 @@ function DailyStock() {
   const apply = async () => {
     setBusy(true);
     try {
-      const { data: r } = await api.post("/amazon/daily-stock/apply", {
+      const { data: r } = await api.post(`${base}/apply`, {
         planId: pv.planId,
       });
       toast(
@@ -267,9 +269,9 @@ function DailyStock() {
     setBusy(false);
   };
   const received = async (row) => {
-    if (!window.confirm(`Amazon ${row.orderId}: the return parcel came back? ${row.quantity} × ${row.name} goes back into stock.`)) return;
+    if (!window.confirm(`${S.label} ${row.orderId}: the return parcel came back? ${row.quantity} × ${row.name} goes back into stock.`)) return;
     try {
-      await api.post(`/amazon/daily-stock/${row._id}/received`);
+      await api.post(`${base}/${row._id}/received`);
       toast(`${row.orderId}: stock back`);
       load();
     } catch (e) {
@@ -280,26 +282,43 @@ function DailyStock() {
   return (
     <div className="card" style={{ marginBottom: 16, overflowX: "auto" }}>
       <div className="card-head">
-        <h3>Daily stock (Amazon orders)</h3>
+        <h3>Daily stock ({S.label} orders)</h3>
       </div>
-      <p className="small muted">
-        Upload Amazon's daily MTR report (B2C and B2B, zips are fine) every day.
-        Orders shipped from your own premises — self-ship, or Amazon-fulfilled
-        from your own warehouse ({own || "KNSF"}) — take stock out once per
-        order line. Amazon's own warehouses and other GSTINs are skipped. A
-        refund within 24 hours of shipping puts stock back at once; a later
-        refund waits for the parcel: scan or type the Amazon order ID at Close
-        Returns (marketplace: Amazon), or press Received below. Stock never goes
-        back twice, and the month-end import doesn't move stock again for these
-        orders. Shopify stock updates automatically.
-      </p>
+      {isAmazon ? (
+        <p className="small muted">
+          Upload Amazon's daily MTR report (B2C and B2B, zips are fine) every
+          day. Orders shipped from your own premises — self-ship, or
+          Amazon-fulfilled from your own warehouse ({own || "KNSF"}) — take
+          stock out once per order line. Amazon's own warehouses and other
+          GSTINs are skipped. A refund within 24 hours of shipping puts stock
+          back at once; a later refund waits for the parcel: scan or type the
+          Amazon order ID at Close Returns (marketplace: Amazon), or press
+          Received below. Stock never goes back twice, and the month-end import
+          doesn't move stock again for these orders. Shopify stock updates
+          automatically.
+        </p>
+      ) : (
+        <p className="small muted">
+          Upload Flipkart's Orders report (Seller Hub → Reports → Orders, last
+          few days) every day — the same orders appearing again are counted
+          only once. Orders dispatched from your premises (Non FBF and Self
+          Ship) take stock out once per order item; FBF (Flipkart's warehouses)
+          is skipped. Cancelled or returned within 24 hours of dispatch: stock
+          back at once; later returns wait for the parcel: scan or type the
+          Flipkart order ID (OD…) at Close Returns, or press Received below.
+          Stock never goes back twice, and the month-end import doesn't move
+          stock again for these orders. Shopify stock updates automatically.
+        </p>
+      )}
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "flex-end" }}>
-        <Field label="Daily MTR report(s)">
-          <input ref={inputRef} type="file" multiple accept=".zip,.csv" onChange={choose} />
+        <Field label={isAmazon ? "Daily MTR report(s)" : "Orders report"}>
+          <input ref={inputRef} type="file" multiple accept={isAmazon ? ".zip,.csv" : ".xlsx,.xls,.csv,.zip"} onChange={choose} />
         </Field>
-        <Field label="Your own warehouse codes" hint="Comma-separated, e.g. KNSF">
-          <input className="input" value={own} onChange={(e) => setOwn(e.target.value)} style={{ width: 140 }} />
-        </Field>
+        {isAmazon && (
+          <Field label="Your own warehouse codes" hint="Comma-separated, e.g. KNSF">
+            <input className="input" value={own} onChange={(e) => setOwn(e.target.value)} style={{ width: 140 }} />
+          </Field>
+        )}
         <button className="btn" disabled={!raw.length || busy} onClick={preview}>
           {busy && !pv ? "Reading…" : "Check file"}
         </button>
@@ -325,10 +344,11 @@ function DailyStock() {
             )}
             <li className="muted">
               Skipped: {sk.already} already counted
-              {Object.entries(sk.amazonWarehouse).map(([w, n]) => ` · ${n} from Amazon warehouse ${w}`)}
+              {Object.entries(sk.marketWarehouse).map(([w, n]) => ` · ${n} from ${S.label} warehouse ${w}`)}
+              {sk.inOrders > 0 && ` · ${sk.inOrders} already in OrdexaGo orders`}
               {Object.entries(sk.otherGstin).map(([g, n]) => ` · ${n} of GSTIN ${g}`)}
               {sk.cancelNotCounted > 0 && ` · ${sk.cancelNotCounted} cancelled before shipping`}
-              {sk.refundNotCounted > 0 && ` · ${sk.refundNotCounted} refunds of orders shipped before daily uploads (the month-end import handles those as before)`}
+              {sk.refundNotCounted > 0 && ` · ${sk.refundNotCounted} returns of orders shipped before daily uploads (the month-end import handles those as before)`}
               {sk.refundAlready > 0 && ` · ${sk.refundAlready} refunds already recorded`}
             </li>
           </ul>
