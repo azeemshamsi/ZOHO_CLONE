@@ -104,3 +104,21 @@ test("Blue Dart reverse: customer's area refused → our area, then the waybill 
   assert.strictEqual(out.awb, "BD10");
   assert.match(out.refs.pickupError, /register the pickup for this AWB on Blue Dart's portal/);
 });
+
+test("DTDC reverse pickup uses the reverse customer code; a forward-only code gets a clear message", async () => {
+  const seen = [];
+  override = async (url, opts) => {
+    if (!url.includes("consignment/softdata")) return null;
+    const c = opts.json.consignments[0];
+    seen.push(c);
+    if (c.customer_code === "FWD1") return { status: 200, data: { data: [{ success: false, message: "Invalid Consignment Type - 'reverse' for forward customer" }] } };
+    return { status: 200, data: { data: [{ success: true, reference_number: "D777" }] } };
+  };
+  const d = (opts) => acc("dtdc", { credentials: { apiKey: "k" }, options: opts });
+  await assert.rejects(CARRIERS.dtdc.reverse(d({ customerCode: "FWD1" }), s), /Reverse pickup customer code/);
+  const r = await CARRIERS.dtdc.reverse(d({ customerCode: "FWD1", reverseCustomerCode: "REV1" }), s);
+  assert.equal(r.awb, "D777");
+  assert.equal(seen.at(-1).customer_code, "REV1");
+  assert.equal(seen.at(-1).consignment_type, "reverse");
+  override = null;
+});

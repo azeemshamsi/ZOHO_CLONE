@@ -528,7 +528,7 @@ const bluedart = {
 /* ---------------- DTDC (Shipsy) ---------------- */
 const dtdc = {
   title: "DTDC",
-  fields: { credentials: ["apiKey", "trackingToken"], options: ["customerCode", "serviceType", "commodityId"] },
+  fields: { credentials: ["apiKey", "trackingToken"], options: ["customerCode", "reverseCustomerCode", "serviceType", "commodityId"] },
   help: "From your DTDC account manager: the API key and customer code for booking, and the tracking access token (looks like CUSTOMERCODE_trk_json:…). Service type as enabled on your account, e.g. B2C SMART EXPRESS, B2C PRIORITY, GROUND EXPRESS.",
   base: (acc) => (acc.baseUrl || (acc.test ? "https://demodashboardapi.shipsy.in" : "https://dtdcapi.shipsy.io")).replace(/\/$/, ""),
   addr(a) {
@@ -540,8 +540,10 @@ const dtdc = {
     pickupOk(acc);
     const p = acc.pickup;
     const origin = { name: p.name || s.seller.name, phone: phone10(p.phone), address1: p.address, address2: "", pincode: p.pincode, city: p.city, stateName: stateName(p.state) };
+    // DTDC gives reverse pickups their own customer code; a forward code is refused ("Invalid Consignment Type").
+    const code = s.reverse ? acc.options.reverseCustomerCode || acc.options.customerCode : acc.options.customerCode;
     const consignment = {
-      customer_code: acc.options.customerCode,
+      customer_code: code,
       service_type_id: acc.options.serviceType || "B2C SMART EXPRESS", // the settings form's first choice
       load_type: "NON-DOCUMENT",
       description: s.description,
@@ -569,6 +571,7 @@ const dtdc = {
     if (!r?.success || !r.reference_number) {
       const why = r?.message || r?.reason || data.error?.message || data.message || short(data);
       if (/NO_SERIES_AVAILABLE/i.test(why)) throw new Error(`DTDC has no AWB numbers left for customer code ${acc.options.customerCode} with service "${consignment.service_type_id}" (NO_SERIES_AVAILABLE). Try another service type in the courier settings, or ask DTDC to allot an AWB series for API bookings on this service.`);
+      if (s.reverse && /consignment type|forward customer/i.test(why)) throw new Error(`DTDC refused the reverse pickup: customer code ${code} is set up for forward shipments only. Ask DTDC for a reverse-pickup customer code and enter it as "Reverse pickup customer code" in Store settings → Couriers → DTDC.`);
       throw new Error(`DTDC didn't book the shipment (${status}): ${why}`);
     }
     return { awb: String(r.reference_number), courierName: "DTDC", trackingUrl: `https://www.dtdc.in/trace.asp?strCnno=${r.reference_number}`, refs: {} };

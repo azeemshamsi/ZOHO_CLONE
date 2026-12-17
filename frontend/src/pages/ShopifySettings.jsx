@@ -24,6 +24,7 @@ const FIELD_LABEL = {
   autoPickup: "Schedule pickup automatically",
   shippingMode: "Shipping mode",
   customerCode: "Customer code",
+  reverseCustomerCode: "Reverse pickup customer code (optional)",
   originArea: "Pickup area code",
   productCode: "Service type",
   vendorCode: "Vendor code (optional)",
@@ -44,6 +45,7 @@ const FIELD_LABEL = {
   returnType: "Failed deliveries go back to",
 };
 const OPTIONAL = [
+  "reverseCustomerCode",
   "courierId",
   "warehouseName",
   "cargoMode",
