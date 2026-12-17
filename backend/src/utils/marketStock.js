@@ -49,7 +49,7 @@ const squash = (s) => String(s || "").toLowerCase().replace(/\s+/g, "");
 function matcher(items) {
   const by = new Map();
   for (const i of items) if (i.sku) by.set(squash(i.sku), i);
-  for (const i of items) for (const a of i.amazonSkus || []) if (a) by.set(squash(a), i);
+  for (const i of items) for (const a of [...(i.amazonSkus || []), ...(i.flipkartSkus || [])]) if (a) by.set(squash(a), i);
   return (sku) => {
     const s = squash(sku);
     if (!s) return null;
@@ -63,6 +63,7 @@ function orderIdsIn(codes) {
   for (const c of [].concat(codes || [])) {
     const t = String(c || "").trim();
     for (const m of t.matchAll(/\d{3}-\d{7}-\d{7}/g)) out.add(m[0]);
+    for (const m of t.toUpperCase().matchAll(/\bOD\d{12,22}\b/g)) out.add(m[0]);
     const bare = t.replace(/\D/g, "");
     if (/^\d{17}$/.test(bare) && !out.size) out.add(`${bare.slice(0, 3)}-${bare.slice(3, 10)}-${bare.slice(10)}`);
   }
@@ -75,96 +76,208 @@ const ownList = (s) =>
     .map((x) => x.trim().toUpperCase())
     .filter(Boolean);
 
-/* ---------------- preview ---------------- */
-async function preview(org, files, { ownWarehouses } = {}) {
-  sweep();
-  const o = await Organization.findById(org, { gstin: 1 }).lean();
-  if (!o?.gstin) throw new Error("Add this company's GSTIN in Settings first: Amazon rows are matched by seller GSTIN");
-  const gstin = o.gstin.toUpperCase();
-  const own = ownList(ownWarehouses);
+/* ---------------- reading the reports ---------------- */
+// Every report becomes the same events: { type: "Shipment" | "FreeReplacement" | "Cancel" | "Refund", orderId, key
+// (one per order line), sku, quantity, name, shippedAt / at, creditNote, invoiceNumber, channel, warehouse } — or a
+// skip reason.
+const LABEL = { amazon: "Amazon", flipkart: "Flipkart" };
+
+function amazonEvents(files, { gstin, own }) {
   const u = A.unpack(files);
   if (!u.mtr.length) throw new Error(`No Amazon MTR (B2C / B2B) CSV found${u.unknown.length ? ` — not recognised: ${u.unknown.join(", ")}` : ""}. Download the daily MTR report (Reports → Tax Document Library).`);
-  const match = matcher(await Item.find({ organization: org }, { sku: 1, amazonSkus: 1, name: 1, trackInventory: 1, seller: 1 }).lean());
-  const rows = u.mtr;
-  const orderIds = [...new Set(rows.map((r) => String(r["Order Id"] || "").trim()).filter(Boolean))];
-  const existing = await Line.find({ organization: org, source: "amazon", orderId: { $in: orderIds } }).lean();
+  const ev = [];
+  for (const r of u.mtr) {
+    const type = String(r["Transaction Type"] || "").trim();
+    const orderId = String(r["Order Id"] || "").trim();
+    const g = String(r["Seller Gstin"] || "").trim().toUpperCase();
+    const channel = String(r["Fulfillment Channel"] || "").trim().toUpperCase();
+    const wh = String(r["Warehouse Id"] || "").trim().toUpperCase();
+    const e = {
+      type,
+      orderId,
+      key: String(r["Shipment Item Id"] || "").trim() || `${orderId}|${squash(r.Sku)}|${type}`,
+      sid: String(r["Shipment Item Id"] || "").trim(),
+      sku: String(r.Sku || "").trim(),
+      quantity: Math.abs(Number(r.Quantity)) || 1,
+      name: String(r["Item Description"] || "").replace(/\s+/g, " ").trim().slice(0, 200),
+      channel,
+      warehouse: wh,
+      invoiceNumber: String(r["Invoice Number"] || "").trim(),
+      shippedAt: dateOf(r["Shipment Date"]) || dateOf(r["Invoice Date"]) || dateOf(r["Order Date"]),
+      at: type === "Cancel" ? new Date() : dateOf(r["Credit Note Date"]) || dateOf(r["Invoice Date"]) || new Date(),
+      creditNote: String(r["Credit Note No"] || "").trim(),
+      action: channel === "MFN" ? "self-ship" : wh,
+    };
+    if (g && g !== gstin) e.skip = ["otherGstin", g];
+    else if ((type === "Shipment" || type === "FreeReplacement") && channel === "AFN" && !own.includes(wh)) e.skip = ["marketWarehouse", wh || "?"];
+    ev.push(e);
+  }
+  return { names: u.names, unknown: u.unknown, events: ev };
+}
+
+// Flipkart's Orders report (Reports → Orders, .xlsx / .csv / zipped): one row per order item, its latest status.
+// Dispatched (or later) → out; cancelled / returned after dispatch → refund (24-hour rule). FBF (Flipkart's
+// warehouses) is skipped: that stock isn't ours.
+function flipkartSheet(files) {
+  const XLSX = require("xlsx");
+  const { readZip, isZip } = require("./zip");
+  const flat = [];
+  for (const f of files) {
+    if (isZip(f.data) && !/\.xlsx$/i.test(f.name)) flat.push(...readZip(f.data));
+    else flat.push(f);
+  }
+  const rows = [];
+  const names = [];
+  const unknown = [];
+  for (const f of flat) {
+    let wb;
+    try {
+      wb = XLSX.read(f.data, { type: "buffer", cellDates: true });
+    } catch {
+      unknown.push(f.name);
+      continue;
+    }
+    const sheet = wb.SheetNames.find((n) => /^orders?$/i.test(n.trim())) || wb.SheetNames.find((n) => {
+      const h = XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, range: 0 })[0] || [];
+      return h.map((x) => String(x).trim().toLowerCase()).includes("order_item_id");
+    });
+    if (!sheet) {
+      unknown.push(f.name);
+      continue;
+    }
+    const all = XLSX.utils.sheet_to_json(wb.Sheets[sheet], { header: 1, defval: "", raw: true });
+    const head = (all[0] || []).map((h) => String(h).trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, ""));
+    if (!head.includes("order_item_id")) {
+      unknown.push(f.name);
+      continue;
+    }
+    const got = all.slice(1).filter((r) => r.some((x) => x !== "" && x != null)).map((r) => Object.fromEntries(head.map((k, i) => [k, r[i]])));
+    rows.push(...got);
+    names.push(`${f.name} (Flipkart Orders report, ${got.length} rows)`);
+  }
+  return { rows, names, unknown };
+}
+const fkDate = (v) => (v instanceof Date ? (isNaN(v) ? null : v) : typeof v === "number" ? new Date(Math.round((v - 25569) * 86400000) - 5.5 * 3600000) : dateOf(v));
+
+function flipkartEvents(files) {
+  const { rows, names, unknown } = flipkartSheet(files);
+  if (!names.length) throw new Error(`No Flipkart Orders report found${unknown.length ? ` — not recognised: ${unknown.join(", ")}` : ""}. Download it from Flipkart Seller Hub → Reports → Orders.`);
+  const ev = [];
+  for (const r of rows) {
+    const itemId = String(r.order_item_id || "").trim();
+    const orderId = String(r.order_id || "").trim();
+    if (!itemId || !orderId) continue;
+    const status = String(r.order_item_status || "").toLowerCase();
+    const type = String(r.fulfilment_type || "").trim();
+    const base = { orderId, key: `FK:${itemId}`, sid: `FK:${itemId}`, sku: String(r.sku || "").trim(), quantity: Math.abs(Number(r.quantity)) || 1, name: String(r.product_title || "").replace(/\s+/g, " ").trim().slice(0, 200), channel: type, warehouse: String(r.fulfilment_source || "").trim().slice(0, 60), invoiceNumber: "" };
+    const shippedAt = fkDate(r.dispatched_date) || (/self/i.test(type) ? fkDate(r.order_ready_for_dispatch_on_date) : null);
+    const dispatched = !!shippedAt || /ship|deliver|return|rto|in_transit|transit/.test(status);
+    if (/^\s*fbf\s*$/i.test(type) || /fulfil+ed by flipkart/i.test(type)) {
+      ev.push({ ...base, type: "Shipment", skip: ["marketWarehouse", "Flipkart (FBF)"] });
+      continue;
+    }
+    if (!dispatched) {
+      if (/cancel/.test(status)) ev.push({ ...base, type: "Cancel", at: fkDate(r.order_cancellation_date) || new Date() });
+      continue; // not dispatched yet: counted when it is
+    }
+    const when = shippedAt || fkDate(r.order_ready_for_dispatch_on_date) || fkDate(r.order_approval_date) || fkDate(r.order_date) || new Date();
+    ev.push({ ...base, type: "Shipment", shippedAt: when, action: /self/i.test(type) ? "self-ship" : "Flipkart pickup" });
+    const back = fkDate(r.order_return_approval_date) || (/cancel/.test(status) ? fkDate(r.order_cancellation_date) : null) || (/return|rto/.test(status) && String(r.return_id || "").trim() ? new Date() : null);
+    if (back) ev.push({ ...base, type: "Refund", at: back, creditNote: String(r.return_id || "").trim() });
+  }
+  return { names, unknown, events: ev };
+}
+
+/* ---------------- preview ---------------- */
+async function preview(org, files, { ownWarehouses, source = "amazon" } = {}) {
+  sweep();
+  if (!LABEL[source]) throw new Error("Unknown marketplace");
+  const o = await Organization.findById(org, { gstin: 1 }).lean();
+  let gstin = "";
+  if (source === "amazon") {
+    if (!o?.gstin) throw new Error("Add this company's GSTIN in Settings first: Amazon rows are matched by seller GSTIN");
+    gstin = o.gstin.toUpperCase();
+  }
+  const own = ownList(ownWarehouses);
+  const u = source === "amazon" ? amazonEvents(files, { gstin, own }) : flipkartEvents(files);
+  const match = matcher(await Item.find({ organization: org }, { sku: 1, amazonSkus: 1, flipkartSkus: 1, name: 1, trackInventory: 1, seller: 1 }).lean());
+  const events = u.events;
+  const orderIds = [...new Set(events.map((e) => e.orderId).filter(Boolean))];
+  const existing = await Line.find({ organization: org, source, orderId: { $in: orderIds } }).lean();
+  // Orders already in OrdexaGo's order list (marketplace API): their stock moves there, not here.
+  const ShopifyOrder = require("../models/ShopifyOrder");
+  const inApp = new Set((await ShopifyOrder.find({ shopifyId: { $in: orderIds.map((x) => `${source}:${x}`) } }, { shopifyId: 1 }).lean()).map((x) => x.shopifyId.slice(source.length + 1)));
   const byKey = new Map(existing.map((l) => [l.key, { ...l, id: String(l._id) }]));
-  const skipped = { otherGstin: {}, amazonWarehouse: {}, already: 0, cancelNotCounted: 0, refundNotCounted: 0, refundAlready: 0, other: 0 };
+  const skipped = { otherGstin: {}, marketWarehouse: {}, already: 0, cancelNotCounted: 0, refundNotCounted: 0, refundAlready: 0, other: 0 };
   const unmatched = new Map();
   const outs = [];
   const retries = [];
   const backs = [];
   const awaits = [];
-  const keyOf = (r) => String(r["Shipment Item Id"] || "").trim() || `${String(r["Order Id"] || "").trim()}|${squash(r.Sku)}|${r["Transaction Type"]}`;
   const order = { Shipment: 0, FreeReplacement: 0, Cancel: 1, Refund: 2 };
-  rows.sort((a, b) => (order[a["Transaction Type"]] ?? 3) - (order[b["Transaction Type"]] ?? 3));
-  for (const r of rows) {
-    const type = String(r["Transaction Type"] || "").trim();
-    const orderId = String(r["Order Id"] || "").trim();
-    const g = String(r["Seller Gstin"] || "").trim().toUpperCase();
-    if (g && g !== gstin) {
-      skipped.otherGstin[g] = (skipped.otherGstin[g] || 0) + 1;
+  events.sort((a, b) => (order[a.type] ?? 3) - (order[b.type] ?? 3));
+  for (const e of events) {
+    const { type, orderId } = e;
+    if (e.skip) {
+      skipped[e.skip[0]][e.skip[1]] = (skipped[e.skip[0]][e.skip[1]] || 0) + 1;
       continue;
     }
     if (!orderId) {
       skipped.other++;
       continue;
     }
+    if (inApp.has(orderId)) {
+      skipped.inOrders = (skipped.inOrders || 0) + 1;
+      continue;
+    }
     if (type === "Shipment" || type === "FreeReplacement") {
-      const channel = String(r["Fulfillment Channel"] || "").trim().toUpperCase();
-      const wh = String(r["Warehouse Id"] || "").trim().toUpperCase();
-      if (channel === "AFN" && !own.includes(wh)) {
-        skipped.amazonWarehouse[wh || "?"] = (skipped.amazonWarehouse[wh || "?"] || 0) + 1;
-        continue;
-      }
-      const key = keyOf(r);
-      const it = match(r.Sku);
+      const it = match(e.sku);
       const stockItem = it && it.trackInventory && !it.seller ? it : null;
-      const ex = byKey.get(key);
+      const ex = byKey.get(e.key);
       if (ex) {
         if (["no_item", "failed"].includes(ex.state) && stockItem && !ex.refund?.at) retries.push({ id: ex.id, item: String(stockItem._id), name: stockItem.name, quantity: ex.quantity, shippedAt: ex.shippedAt, orderId });
         else skipped.already++;
         continue;
       }
-      if (!stockItem) unmatched.set(String(r.Sku || "(no SKU)").trim(), (unmatched.get(String(r.Sku || "(no SKU)").trim()) || 0) + 1);
+      if (!stockItem) unmatched.set(e.sku || "(no SKU)", (unmatched.get(e.sku || "(no SKU)") || 0) + 1);
       const line = {
-        key,
+        key: e.key,
         orderId,
         type,
-        sku: String(r.Sku || "").trim(),
+        sku: e.sku,
         item: stockItem ? String(stockItem._id) : "",
-        name: stockItem?.name || String(r["Item Description"] || "").replace(/\s+/g, " ").trim().slice(0, 200),
-        quantity: Math.abs(Number(r.Quantity)) || 1,
-        channel,
-        warehouse: wh,
-        invoiceNumber: String(r["Invoice Number"] || "").trim(),
-        shippedAt: dateOf(r["Shipment Date"]) || dateOf(r["Invoice Date"]) || dateOf(r["Order Date"]) || new Date(),
+        name: stockItem?.name || e.name,
+        quantity: e.quantity,
+        channel: e.channel,
+        warehouse: e.warehouse,
+        invoiceNumber: e.invoiceNumber,
+        shippedAt: e.shippedAt || new Date(),
         state: stockItem ? "out" : "no_item",
+        action: e.action,
       };
       outs.push(line);
-      byKey.set(key, { ...line, id: "", planned: true });
+      byKey.set(e.key, { ...line, id: "", planned: true });
       continue;
     }
     if (type === "Cancel" || type === "Refund") {
-      // the counted line(s) of this order: same shipment item, else same SKU
-      const sid = String(r["Shipment Item Id"] || "").trim();
+      // the counted line(s) of this order: same order line, else same SKU
       const cands = [...byKey.values()].filter((l) => l.orderId === orderId && l.type === "Shipment");
-      let ls = cands.filter((l) => sid && l.key === sid);
-      if (!ls.length) ls = cands.filter((l) => squash(l.sku) === squash(r.Sku));
-      if (type === "Refund" && !ls.length) ls = cands;
+      let ls = cands.filter((l) => e.sid && l.key === e.sid);
+      if (!ls.length) ls = cands.filter((l) => squash(l.sku) === squash(e.sku));
+      if (type === "Refund" && !ls.length && source === "amazon") ls = cands;
       if (!ls.length) {
         if (type === "Cancel") skipped.cancelNotCounted++;
         else skipped.refundNotCounted++;
         continue;
       }
-      const at = type === "Cancel" ? new Date() : dateOf(r["Credit Note Date"]) || dateOf(r["Invoice Date"]) || new Date();
+      const at = e.at || new Date();
       for (const l of ls) {
         if (l.state === "back" || l.state === "awaiting_scan" || l.refund?.at) {
           skipped.refundAlready++;
           continue;
         }
         const quick = type === "Cancel" || (l.shippedAt && at - new Date(l.shippedAt) <= QUICK_HOURS * 3600000);
-        const op = { key: l.key, id: l.id, orderId, sku: l.sku, name: l.name, item: l.item ? String(l.item) : "", quantity: l.quantity, at, creditNote: String(r["Credit Note No"] || "").trim(), how: type === "Cancel" ? "cancel" : "quick", counted: l.state === "out" };
+        const op = { key: l.key, id: l.id, orderId, sku: l.sku, name: l.name, item: l.item ? String(l.item) : "", quantity: l.quantity, at, creditNote: e.creditNote || "", how: type === "Cancel" ? "cancel" : "quick", counted: l.state === "out" };
         if (quick) backs.push(op);
         else awaits.push(op);
         l.state = quick ? "back" : "awaiting_scan";
@@ -175,10 +288,11 @@ async function preview(org, files, { ownWarehouses } = {}) {
     skipped.other++;
   }
   const id = crypto.randomUUID();
-  plans.set(id, { org: String(org), at: Date.now(), outs, retries, backs, awaits, files: u.names });
+  plans.set(id, { org: String(org), source, at: Date.now(), outs, retries, backs, awaits, files: u.names });
   const qty = (xs) => xs.reduce((t, x) => t + (x.item ? x.quantity : 0), 0);
   return {
     planId: id,
+    source,
     gstin,
     ownWarehouses: own,
     files: u.names,
@@ -190,10 +304,10 @@ async function preview(org, files, { ownWarehouses } = {}) {
     skipped,
     unmatchedSkus: [...unmatched.entries()].map(([sku, n]) => ({ sku, lines: n })),
     lines: [
-      ...outs.map((x) => ({ orderId: x.orderId, sku: x.sku, name: x.name, quantity: x.quantity, action: x.item ? `Stock out (${x.type === "FreeReplacement" ? "free replacement" : x.channel === "MFN" ? "self-ship" : x.warehouse})` : "SKU not linked to a stock product — nothing taken out" })),
+      ...outs.map((x) => ({ orderId: x.orderId, sku: x.sku, name: x.name, quantity: x.quantity, action: x.item ? `Stock out (${x.type === "FreeReplacement" ? "free replacement" : x.action || "shipped"})` : "SKU not linked to a stock product — nothing taken out" })),
       ...retries.map((x) => ({ orderId: x.orderId, sku: "", name: x.name, quantity: x.quantity, action: "Stock out (SKU now linked)" })),
-      ...backs.map((x) => ({ orderId: x.orderId, sku: x.sku, name: x.name, quantity: x.quantity, action: x.how === "cancel" ? "Cancelled — stock back now" : "Refund within 24 h — stock back now" })),
-      ...awaits.map((x) => ({ orderId: x.orderId, sku: x.sku, name: x.name, quantity: x.quantity, action: "Refund — stock back when the parcel is scanned" })),
+      ...backs.map((x) => ({ orderId: x.orderId, sku: x.sku, name: x.name, quantity: x.quantity, action: x.how === "cancel" ? "Cancelled — stock back now" : "Cancelled / returned within 24 h — stock back now" })),
+      ...awaits.map((x) => ({ orderId: x.orderId, sku: x.sku, name: x.name, quantity: x.quantity, action: "Return — stock back when the parcel is scanned" })),
     ],
   };
 }
@@ -224,9 +338,9 @@ const byDay = (xs, f) => {
 };
 const fmtDay = (d) => new Date(`${d}T00:00:00Z`).toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric", timeZone: "UTC" });
 
-async function apply(ctx, planId) {
+async function apply(ctx, planId, source = "") {
   const p = plans.get(planId);
-  if (!p || p.org !== String(ctx.org)) throw new Error("This upload has expired — upload the file again");
+  if (!p || p.org !== String(ctx.org) || (source && p.source !== source)) throw new Error("This upload has expired — upload the file again");
   plans.delete(planId);
   const by = ctx.user?.name || "";
   const upload = planId;
@@ -235,7 +349,7 @@ async function apply(ctx, planId) {
   const fresh = [];
   for (const l of p.outs) {
     try {
-      const doc = await Line.create({ ...l, item: l.item || undefined, organization: ctx.org, source: "amazon", upload, state: l.item ? "pending" : "no_item" });
+      const doc = await Line.create({ ...l, item: l.item || undefined, organization: ctx.org, source: p.source, upload, state: l.item ? "pending" : "no_item" });
       if (l.item) fresh.push({ ...l, id: String(doc._id) });
       else res.noProduct++;
     } catch (e) {
@@ -249,7 +363,7 @@ async function apply(ctx, planId) {
   for (const [day, ls] of byDay(fresh, (x) => x.shippedAt)) {
     const ids = ls.map((x) => x.id);
     try {
-      const adj = await adjust(ctx, day, "Amazon orders", `Amazon orders shipped ${fmtDay(day)} (${new Set(ls.map((x) => x.orderId)).size}) — daily upload`, ls.map((x) => ({ item: x.item, quantity: -x.quantity })));
+      const adj = await adjust(ctx, day, `${LABEL[p.source]} orders`, `${LABEL[p.source]} orders shipped ${fmtDay(day)} (${new Set(ls.map((x) => x.orderId)).size}) — daily upload`, ls.map((x) => ({ item: x.item, quantity: -x.quantity })));
       await Line.updateMany({ _id: { $in: ids } }, { $set: { state: "out", out: { adjustment: adj._id, number: adj.number, at: new Date(), by } } });
       res.out += ls.length;
       res.adjustments.push(adj.number);
@@ -260,7 +374,7 @@ async function apply(ctx, planId) {
   }
   // 2. refunds / cancels: find the saved line by key now (it may have been made just above)
   const keys = [...p.backs, ...p.awaits].map((x) => x.key);
-  const saved = new Map((await Line.find({ organization: ctx.org, source: "amazon", key: { $in: keys } }).lean()).map((l) => [l.key, l]));
+  const saved = new Map((await Line.find({ organization: ctx.org, source: p.source, key: { $in: keys } }).lean()).map((l) => [l.key, l]));
   const toBack = [];
   for (const b of p.backs) {
     const l = saved.get(b.key);
@@ -272,7 +386,7 @@ async function apply(ctx, planId) {
   }
   for (const [day, ls] of byDay(toBack, (x) => x.at)) {
     try {
-      const adj = await adjust(ctx, day, "Sales return", `Amazon ${ls.some((x) => x.how === "cancel") ? "cancelled / " : ""}refunded within 24 h (${[...new Set(ls.map((x) => x.orderId))].join(", ")})`.slice(0, 200), ls.map((x) => ({ item: x.item, quantity: x.quantity })));
+      const adj = await adjust(ctx, day, "Sales return", `${LABEL[p.source]} ${ls.some((x) => x.how === "cancel") ? "cancelled / " : ""}refunded within 24 h (${[...new Set(ls.map((x) => x.orderId))].join(", ")})`.slice(0, 200), ls.map((x) => ({ item: x.item, quantity: x.quantity })));
       await Line.updateMany({ _id: { $in: ls.map((x) => x.id) } }, { $set: { "back.adjustment": adj._id, "back.number": adj.number } });
       res.back += ls.length;
       res.adjustments.push(adj.number);
@@ -294,7 +408,7 @@ async function apply(ctx, planId) {
 /* ---------------- return parcel ---------------- */
 // Put the stock back for the counted lines of an order (scan or "Received"). Returns the lines put back.
 async function putBack(orgs, filter, { how, code = "", user } = {}) {
-  const lines = await Line.find({ organization: { $in: orgs }, source: "amazon", state: { $in: ["out", "awaiting_scan"] }, ...filter }).lean();
+  const lines = await Line.find({ organization: { $in: orgs }, source: { $in: Object.keys(LABEL) }, state: { $in: ["out", "awaiting_scan"] }, ...filter }).lean();
   const done = [];
   const byOrg = new Map();
   for (const l of lines) {
@@ -306,7 +420,7 @@ async function putBack(orgs, filter, { how, code = "", user } = {}) {
   }
   for (const [org, ls] of byOrg) {
     try {
-      const adj = await adjust({ org, user }, istDay(new Date()), "Sales return", `Amazon return ${[...new Set(ls.map((x) => x.orderId))].join(", ")} — ${how === "scan" ? "parcel scanned" : "marked received"}`, ls.map((x) => ({ item: x.item, quantity: x.quantity })));
+      const adj = await adjust({ org, user }, istDay(new Date()), "Sales return", `${LABEL[ls[0].source] || "Marketplace"} return ${[...new Set(ls.map((x) => x.orderId))].join(", ")} — ${how === "scan" ? "parcel scanned" : "marked received"}`, ls.map((x) => ({ item: x.item, quantity: x.quantity })));
       await Line.updateMany({ _id: { $in: ls.map((x) => x._id) } }, { $set: { "back.adjustment": adj._id, "back.number": adj.number } });
       done.push(...ls.map((x) => ({ orderId: x.orderId, name: x.name, quantity: x.quantity, adjustment: adj.number })));
     } catch (e) {
@@ -321,35 +435,35 @@ async function putBack(orgs, filter, { how, code = "", user } = {}) {
 async function backOnScan(orgs, codes, user) {
   const ids = orderIdsIn(codes);
   if (!ids.length) return null;
-  const lines = await Line.find({ organization: { $in: orgs }, source: "amazon", orderId: { $in: ids } }, { state: 1, orderId: 1 }).lean();
+  const lines = await Line.find({ organization: { $in: orgs }, source: { $in: Object.keys(LABEL) }, orderId: { $in: ids } }, { state: 1, orderId: 1, source: 1 }).lean();
   if (!lines.length) return null;
   const done = await putBack(orgs, { orderId: { $in: ids } }, { how: "scan", code: ids[0], user });
-  return { orderIds: ids, done, already: !done.length && lines.some((l) => l.state === "back") };
+  return { orderIds: ids, source: lines[0].source, label: LABEL[lines[0].source] || "Marketplace", done, already: !done.length && lines.some((l) => l.state === "back") };
 }
 
-async function receive(org, id, user) {
-  const done = await putBack([org], { _id: id }, { how: "manual", user });
+async function receive(org, id, user, source = "") {
+  const done = await putBack([org], { _id: id, ...(source ? { source } : {}) }, { how: "manual", user });
   if (!done.length) throw new Error("This line's stock is already back (or wasn't taken out)");
   return done;
 }
 
-async function list(org, { state = "awaiting_scan", q = "" } = {}) {
-  const f = { organization: org, source: "amazon" };
+async function list(org, { state = "awaiting_scan", q = "", source = "amazon" } = {}) {
+  const f = { organization: org, source };
   if (state && state !== "all") f.state = state;
   const want = String(q || "").trim().toUpperCase();
   const rows = (await Line.find(f).sort({ shippedAt: -1 }).limit(want ? 3000 : 500).lean()).filter((l) => !want || l.orderId.includes(want) || l.sku.toUpperCase().includes(want) || l.name.toUpperCase().includes(want));
   const counts = {};
-  for (const c of await Line.find({ organization: org, source: "amazon" }, { state: 1 }).lean()) counts[c.state] = (counts[c.state] || 0) + 1;
+  for (const c of await Line.find({ organization: org, source }, { state: 1 }).lean()) counts[c.state] = (counts[c.state] || 0) + 1;
   return { counts, rows: rows.slice(0, 500) };
 }
 
 // Order lines whose stock the daily upload handles ("orderId|sku"): the month-end import makes them money-only.
 const lineKey = (orderId, sku) => `${String(orderId || "").trim()}|${squash(sku)}`;
-async function handledLines(org, orderIds) {
+async function handledLines(org, orderIds, source = "amazon") {
   const ids = [...new Set(orderIds.filter(Boolean))];
   if (!ids.length) return new Set();
-  const ls = await Line.find({ organization: org, source: "amazon", orderId: { $in: ids }, state: { $in: ["out", "awaiting_scan", "back", "pending"] } }, { orderId: 1, sku: 1 }).lean();
+  const ls = await Line.find({ organization: org, source, orderId: { $in: ids }, state: { $in: ["out", "awaiting_scan", "back", "pending"] } }, { orderId: 1, sku: 1 }).lean();
   return new Set(ls.map((l) => lineKey(l.orderId, l.sku)));
 }
 
-module.exports = { preview, apply, backOnScan, receive, list, handledLines, lineKey, dateOf, matcher, orderIdsIn, QUICK_HOURS };
+module.exports = { LABEL, preview, apply, backOnScan, receive, list, handledLines, lineKey, dateOf, matcher, orderIdsIn, QUICK_HOURS };

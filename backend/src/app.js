@@ -500,6 +500,12 @@ app.use(
   require("./routes/flipkartSales"),
 );
 app.use(
+  "/api/daily-stock",
+  auth,
+  permit((req) => (String(req.path).split("/")[1] === "flipkart" ? "sales.flipkart" : "sales.amazon")),
+  require("./routes/dailyStock"),
+);
+app.use(
   "/api/amazon",
   auth,
   permit((req) =>

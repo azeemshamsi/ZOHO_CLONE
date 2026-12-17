@@ -8,6 +8,8 @@ const { install } = require("./helpers/fakeModel");
 const Line = require("../src/models/MarketStockLine");
 const Item = require("../src/models/Item");
 const Organization = require("../src/models/Organization");
+const ShopifyOrder = require("../src/models/ShopifyOrder");
+install(ShopifyOrder);
 
 const lines = install(Line);
 const items = install(Item);
@@ -57,7 +59,7 @@ test("day 1: own premises out once (spaces in SKU ignored), Amazon FC / other GS
   assert.deepEqual(p.stockOut, { lines: 3, quantity: 4 });
   assert.equal(p.noProduct, 1);
   assert.equal(p.skipped.otherGstin["06ADVFS0745G1ZR"], 1);
-  assert.equal(p.skipped.amazonWarehouse.DED3, 1);
+  assert.equal(p.skipped.marketWarehouse.DED3, 1);
   assert.equal(p.skipped.cancelNotCounted, 1);
   const r = await MS.apply(ctx, p.planId);
   assert.equal(r.out, 3);
@@ -120,4 +122,43 @@ test("Received by hand: once", async () => {
   assert.equal(l.state, "awaiting_scan");
   await MS.receive(org, l._id, ctx.user);
   await assert.rejects(MS.receive(org, l._id, ctx.user));
+});
+
+test("Flipkart Orders report: dispatched non-FBF out once; FBF and not-yet-dispatched skipped; return after 24 h waits for the OD scan", async () => {
+  const XLSX = require("xlsx");
+  const H = ["order_item_id", "order_id", "fulfilment_source", "fulfilment_type", "order_date", "order_item_status", "sku", "product_title", "quantity", "order_cancellation_date", "order_return_approval_date", "return_id", "order_ready_for_dispatch_on_date", "dispatched_date"];
+  const book = (rows) => {
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([["help"]]), "Help");
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([H, ...rows.map((r) => H.map((h) => r[h] ?? ""))]), "Orders");
+    return [{ name: "orders.xlsx", data: XLSX.write(wb, { type: "buffer", bookType: "xlsx" }) }];
+  };
+  const d1 = [
+    { order_item_id: "111", order_id: "OD100000000000000001", fulfilment_type: "Non FBF", order_item_status: "SHIPPED", sku: "AFR9591", quantity: 1, dispatched_date: "2026-12-16 11:00:00" },
+    { order_item_id: "112", order_id: "OD100000000000000002", fulfilment_type: "FBF", order_item_status: "SHIPPED", sku: "AFR9591", quantity: 1, dispatched_date: "2026-12-16 11:00:00" },
+    { order_item_id: "113", order_id: "OD100000000000000003", fulfilment_type: "Non FBF", order_item_status: "APPROVED", sku: "AFR9591", quantity: 1 },
+    { order_item_id: "114", order_id: "OD100000000000000004", fulfilment_type: "Self Ship", order_item_status: "DELIVERED", sku: "AFR1449A", quantity: 2, order_ready_for_dispatch_on_date: "2026-12-15 10:00:00" },
+  ];
+  const n = adjustments.length;
+  const p = await MS.preview(org, book(d1), { source: "flipkart" });
+  assert.deepEqual(p.stockOut, { lines: 2, quantity: 3 });
+  assert.equal(p.skipped.marketWarehouse["Flipkart (FBF)"], 1);
+  await MS.apply(ctx, p.planId);
+  assert.equal(adjustments.length, n + 2, "one adjustment per dispatch day");
+  assert.equal(adjustments.at(-1).reason, "Flipkart orders");
+  assert.equal(lines.find((l) => l.key === "FK:111").source, "flipkart");
+  // next day's report: same rows again + 114 returned 3 days later
+  const d2 = d1.map((r) => (r.order_item_id === "114" ? { ...r, order_item_status: "RETURN_REQUESTED", return_id: "R1", order_return_approval_date: "2026-12-18 09:00:00" } : r));
+  const p2 = await MS.preview(org, book(d2), { source: "flipkart" });
+  assert.equal(p2.stockOut.lines, 0);
+  assert.equal(p2.waitForScan.lines, 1);
+  await MS.apply(ctx, p2.planId);
+  const m = adjustments.length;
+  const s = await MS.backOnScan([org], ["od100000000000000004"], ctx.user);
+  assert.equal(s.label, "Flipkart");
+  assert.deepEqual(adjustments.at(-1).lines, [{ item: String(A), quantityAdjusted: 2 }]);
+  assert.equal(adjustments.length, m + 1);
+  // month-end Flipkart import sees handled lines for Flipkart only
+  assert.ok((await MS.handledLines(org, ["OD100000000000000001"], "flipkart")).has(MS.lineKey("OD100000000000000001", "AFR9591")));
+  assert.equal((await MS.handledLines(org, ["OD100000000000000001"], "amazon")).size, 0);
 });
