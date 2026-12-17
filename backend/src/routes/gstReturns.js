@@ -165,7 +165,7 @@ router.post(
     );
     const org = await orgOf(req);
     const period = filingKey(org, d.form, d.period, freqOf(org));
-    const f = await GstFiling.findOneAndUpdate({ organization: req.org, form: d.form, period }, { ...d, period, by: req.user.name }, { upsert: true, new: true, setDefaultsOnInsert: true });
+    const f = await GstFiling.findOneAndUpdate({ organization: req.org, form: d.form, period }, { ...d, period, by: req.user.name }, { upsert: true, returnDocument: "after", setDefaultsOnInsert: true });
     res.status(201).send(f);
   })
 );
@@ -189,7 +189,7 @@ router.post(
     // The file knows its own period (MMYYYY); trust it over the picker.
     let p = d.period;
     if (/^\d{6}$/.test(period)) p = `${period.slice(2)}-${period.slice(0, 2)}`;
-    await Gstr2b.findOneAndUpdate({ organization: req.org, period: p }, { docs, fileName: d.name || "", by: req.user.name, accepted: [] }, { upsert: true, new: true });
+    await Gstr2b.findOneAndUpdate({ organization: req.org, period: p }, { docs, fileName: d.name || "", by: req.user.name, accepted: [] }, { upsert: true, returnDocument: "after" });
     res.status(201).send({ period: p, count: docs.length });
   })
 );

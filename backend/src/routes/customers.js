@@ -162,7 +162,7 @@ router.put(
   ah(async (req, res) => {
     const data = validate(schema, req.body);
     const customer = await Customer.findOneAndUpdate({ _id: req.params.id, organization: req.org }, data, {
-      new: true,
+      returnDocument: "after",
       runValidators: true,
     });
     if (!customer) throw new HttpError(404, "Customer not found");

@@ -31,7 +31,7 @@ const builtinKey = (req) => {
 };
 async function saveBuiltin(req, key, fields) {
   const r = (await Role.find({ organization: req.org }).lean()).find((x) => x.builtin === key);
-  if (r) return Role.findOneAndUpdate({ _id: r._id, organization: req.org }, fields, { new: true });
+  if (r) return Role.findOneAndUpdate({ _id: r._id, organization: req.org }, fields, { returnDocument: "after" });
   return Role.create({ name: ROLES[key].label, ...fields, organization: req.org, builtin: key });
 }
 const usersWith = async (req, key) => (await Membership.find({ organization: req.org }, { role: 1, extraRoles: 1 }).lean()).filter((m) => m.role === key || (m.extraRoles || []).includes(key)).length;
@@ -95,7 +95,7 @@ router.put(
   ah(async (req, res) => {
     const d = validate(schema, req.body);
     d.perms = tidy(d.perms);
-    const r = await Role.findOneAndUpdate({ _id: req.params.id, organization: req.org }, d, { new: true });
+    const r = await Role.findOneAndUpdate({ _id: req.params.id, organization: req.org }, d, { returnDocument: "after" });
     if (!r) throw new HttpError(404, "Role not found");
     roleAudit(req, "role_updated", r);
     res.send(r);

@@ -70,7 +70,7 @@ async function catchUp(organization, key, prefix) {
 // Numbers are padded to 2 digits: INV-01 … INV-09, INV-10, INV-123.
 async function nextNumber(organization, key, prefix, width = 2) {
   await catchUp(organization, key, prefix);
-  const doc = await Counter.findOneAndUpdate({ organization, key }, { $inc: { seq: 1 } }, { new: true, upsert: true });
+  const doc = await Counter.findOneAndUpdate({ organization, key }, { $inc: { seq: 1 } }, { returnDocument: "after", upsert: true });
   return `${prefix}${String(doc.seq).padStart(width, "0")}`;
 }
 

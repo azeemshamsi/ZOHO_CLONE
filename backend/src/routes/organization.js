@@ -48,7 +48,7 @@ router.put(
       req.body,
     );
     const org = await Organization.findByIdAndUpdate(req.org, data, {
-      new: true,
+      returnDocument: "after",
       runValidators: true,
     });
     res.send(org);
@@ -258,7 +258,7 @@ router.put(
           days: [...new Set(data.days)].sort((a, b) => a - b),
         },
       },
-      { new: true },
+      { returnDocument: "after" },
     );
     res.send(org);
   }),

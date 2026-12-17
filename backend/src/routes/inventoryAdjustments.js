@@ -175,7 +175,7 @@ router.put(
     const a = await InventoryAdjustment.findOneAndUpdate(
       { _id: req.params.id, organization: req.org },
       data,
-      { new: true },
+      { returnDocument: "after" },
     );
     if (!a) throw new HttpError(404, "Adjustment not found");
     res.send(a);

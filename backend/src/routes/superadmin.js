@@ -209,7 +209,7 @@ router.post(
 router.put(
   "/plans/:id",
   ah(async (req, res) => {
-    const p = await Plan.findByIdAndUpdate(req.params.id, planData(validate(planJoi, req.body)), { new: true });
+    const p = await Plan.findByIdAndUpdate(req.params.id, planData(validate(planJoi, req.body)), { returnDocument: "after" });
     if (!p) throw new HttpError(404, "Plan not found");
     clearCache();
     res.send(p);
