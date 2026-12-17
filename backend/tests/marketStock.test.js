@@ -162,3 +162,18 @@ test("Flipkart Orders report: dispatched non-FBF out once; FBF and not-yet-dispa
   assert.ok((await MS.handledLines(org, ["OD100000000000000001"], "flipkart")).has(MS.lineKey("OD100000000000000001", "AFR9591")));
   assert.equal((await MS.handledLines(org, ["OD100000000000000001"], "amazon")).size, 0);
 });
+
+test("linking a marketplace SKU: saved on the product, taken off any other, tracking turned on when asked", async () => {
+  const X = new mongoose.Types.ObjectId();
+  const Y = new mongoose.Types.ObjectId();
+  items.push({ _id: X, organization: org, sku: "X1", name: "Chair", trackInventory: false, save: async function () {} }, { _id: Y, organization: org, sku: "Y1", name: "Other", trackInventory: true, amazonSkus: ["R4267"] });
+  Item.findOne = async (f) => items.find((i) => String(i._id) === String(f._id) && String(i.organization) === String(f.organization)) || null;
+  const r = await MS.link(org, "amazon", "R4267", String(X), { track: true });
+  assert.equal(r.item.tracked, true);
+  assert.deepEqual(items.find((i) => i._id === X).amazonSkus, ["R4267"]);
+  assert.deepEqual(items.find((i) => i._id === Y).amazonSkus, []);
+  const u = MS.matcher(items)("r 4267");
+  assert.equal(String(u._id), String(X));
+  await MS.link(org, "flipkart", "FK-CHAIR", String(X));
+  assert.deepEqual(items.find((i) => i._id === X).flipkartSkus, ["FK-CHAIR"]);
+});

@@ -239,7 +239,12 @@ async function preview(org, files, { ownWarehouses, source = "amazon" } = {}) {
         else skipped.already++;
         continue;
       }
-      if (!stockItem) unmatched.set(e.sku || "(no SKU)", (unmatched.get(e.sku || "(no SKU)") || 0) + 1);
+      if (!stockItem) {
+        const k = e.sku || "(no SKU)";
+        const u0 = unmatched.get(k) || { lines: 0, name: e.name, why: !it ? "no product has this SKU" : it.seller ? `${it.name} is a seller's product` : `${it.name} doesn't track stock`, item: it ? String(it._id) : "" };
+        u0.lines++;
+        unmatched.set(k, u0);
+      }
       const line = {
         key: e.key,
         orderId,
@@ -302,7 +307,7 @@ async function preview(org, files, { ownWarehouses, source = "amazon" } = {}) {
     backNow: { lines: backs.filter((x) => x.item).length, quantity: qty(backs.filter((x) => x.counted || outs.some((o) => o.key === x.key))) },
     waitForScan: { lines: awaits.length, orders: [...new Set(awaits.map((x) => x.orderId))] },
     skipped,
-    unmatchedSkus: [...unmatched.entries()].map(([sku, n]) => ({ sku, lines: n })),
+    unmatchedSkus: [...unmatched.entries()].map(([sku, u0]) => ({ sku, ...u0 })),
     lines: [
       ...outs.map((x) => ({ orderId: x.orderId, sku: x.sku, name: x.name, quantity: x.quantity, action: x.item ? `Stock out (${x.type === "FreeReplacement" ? "free replacement" : x.action || "shipped"})` : "SKU not linked to a stock product — nothing taken out" })),
       ...retries.map((x) => ({ orderId: x.orderId, sku: "", name: x.name, quantity: x.quantity, action: "Stock out (SKU now linked)" })),
@@ -405,6 +410,29 @@ async function apply(ctx, planId, source = "") {
   return res;
 }
 
+/* ---------------- linking a marketplace SKU to a product ---------------- */
+const SKU_FIELD = { amazon: "amazonSkus", flipkart: "flipkartSkus" };
+async function items(org) {
+  return (await Item.find({ organization: org }, { name: 1, sku: 1, trackInventory: 1, seller: 1, amazonSkus: 1, flipkartSkus: 1, active: 1 }).lean())
+    .filter((i) => i.active !== false && !i.seller)
+    .map((i) => ({ _id: i._id, name: i.name, sku: i.sku || "", tracked: !!i.trackInventory, amazonSkus: i.amazonSkus || [], flipkartSkus: i.flipkartSkus || [] }));
+}
+// The marketplace SKU now means this item (taken off any other item first). Turns stock tracking on if asked.
+async function link(org, source, sku, itemId, { track = false } = {}) {
+  const f = SKU_FIELD[source];
+  const s0 = String(sku || "").trim();
+  if (!f || !s0) throw new Error("Nothing to link");
+  const item = await Item.findOne({ _id: itemId, organization: org });
+  if (!item) throw new Error("Product not found");
+  const same = (x) => squash(x) === squash(s0);
+  for (const h of (await Item.find({ organization: org, [f]: { $exists: true, $ne: [] } }, { [f]: 1 }).lean()).filter((i) => String(i._id) !== String(item._id) && (i[f] || []).some(same)))
+    await Item.updateOne({ _id: h._id, organization: org }, { $set: { [f]: h[f].filter((x) => !same(x)) } });
+  if (!same(item.sku || "")) item[f] = [...(item[f] || []).filter((x) => !same(x)), s0];
+  if (track && !item.trackInventory) item.trackInventory = true;
+  await item.save();
+  return { item: { _id: item._id, name: item.name, sku: item.sku, tracked: !!item.trackInventory } };
+}
+
 /* ---------------- return parcel ---------------- */
 // Put the stock back for the counted lines of an order (scan or "Received"). Returns the lines put back.
 async function putBack(orgs, filter, { how, code = "", user } = {}) {
@@ -466,4 +494,4 @@ async function handledLines(org, orderIds, source = "amazon") {
   return new Set(ls.map((l) => lineKey(l.orderId, l.sku)));
 }
 
-module.exports = { LABEL, preview, apply, backOnScan, receive, list, handledLines, lineKey, dateOf, matcher, orderIdsIn, QUICK_HOURS };
+module.exports = { LABEL, items, link, preview, apply, backOnScan, receive, list, handledLines, lineKey, dateOf, matcher, orderIdsIn, QUICK_HOURS };

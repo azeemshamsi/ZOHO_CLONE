@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import api, { errMsg } from "../lib/api";
+import SearchSelect from "../components/SearchSelect";
 import { money } from "../lib/format";
 import {
   PageHeader,
@@ -213,6 +214,76 @@ const STATE_LABEL = {
   failed: "Failed — upload again",
   pending: "In progress",
 };
+// Unmatched marketplace SKUs → pick the OrdexaGo product each one is (saved on the product, used by the daily
+// stock upload and the month-end import from then on).
+function SkuLinker({ S, skus, onLinked }) {
+  const [items, setItems] = useState(null);
+  const [pick, setPick] = useState({});
+  const [busy, setBusy] = useState("");
+  useEffect(() => {
+    api
+      .get(`/daily-stock/${S.key}/items`)
+      .then((r) => setItems(r.data))
+      .catch((e) => toast(errMsg(e), "error"));
+  }, [S.key]);
+  const options = (items || []).map((i) => ({
+    value: i._id,
+    label: i.name,
+    sub: `${i.sku || "no SKU"}${i.tracked ? "" : " · stock tracking off (turned on when linked)"}`,
+    search: [i.sku, ...(i.amazonSkus || []), ...(i.flipkartSkus || [])].join(" "),
+  }));
+  const link = async (u) => {
+    const itemId = pick[u.sku] || u.item;
+    if (!itemId) return toast("Choose the product first", "error");
+    const it = (items || []).find((i) => i._id === itemId);
+    setBusy(u.sku);
+    try {
+      await api.post(`/daily-stock/${S.key}/link`, { sku: u.sku, itemId, track: !!it && !it.tracked });
+      toast(`${u.sku} → ${it?.name || "product"}${it && !it.tracked ? " (stock tracking turned on)" : ""}`);
+      setItems((xs) => xs.map((i) => (i._id === itemId ? { ...i, tracked: true } : i)));
+      onLinked();
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+    setBusy("");
+  };
+  return (
+    <div style={{ border: "1px solid var(--border, #ddd)", borderRadius: 8, padding: 10, margin: "8px 0" }}>
+      <b className="small">Link {S.label} SKUs to your products</b>
+      <p className="small muted" style={{ margin: "4px 0 8px" }}>
+        Pick the OrdexaGo product each {S.label} SKU is. It's saved on the
+        product, so future uploads and the month-end import match it too. If
+        the product doesn't exist yet, create it in Items first.
+      </p>
+      {!items ? (
+        <Spinner />
+      ) : (
+        <table className="table">
+          <thead>
+            <tr><th>{S.label} SKU</th><th>Why not matched</th><th style={{ minWidth: 280 }}>Your product</th><th /></tr>
+          </thead>
+          <tbody>
+            {skus.map((u) => (
+              <tr key={u.sku}>
+                <td className="small"><b>{u.sku}</b><div className="muted">{u.name}</div></td>
+                <td className="small">{u.why}</td>
+                <td>
+                  <SearchSelect value={pick[u.sku] || u.item || ""} options={options} onChange={(v) => setPick({ ...pick, [u.sku]: v })} placeholder="Type the product's name or SKU…" />
+                </td>
+                <td className="num">
+                  <button className="btn btn-sm btn-primary" disabled={busy === u.sku || u.sku === "(no SKU)"} onClick={() => link(u)}>
+                    {busy === u.sku ? "Linking…" : (pick[u.sku] || u.item) && !(items || []).find((i) => i._id === (pick[u.sku] || u.item))?.tracked ? "Link & track stock" : "Link"}
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
+  );
+}
+
 function DailyStock({ S }) {
   const isAmazon = S.key === "amazon";
   const base = `/daily-stock/${S.key}`;
@@ -338,8 +409,8 @@ function DailyStock({ S }) {
             </li>
             {pv.noProduct > 0 && (
               <li className="red">
-                {pv.noProduct} lines: SKU not linked to a stock product — no stock moved (link the SKU in the item, then upload the file again):{" "}
-                {pv.unmatchedSkus.map((s) => s.sku).join(", ")}
+                {pv.noProduct} lines: SKU not linked to a stock product — no
+                stock moved. Link each SKU below, then press Check file again.
               </li>
             )}
             <li className="muted">
@@ -352,6 +423,9 @@ function DailyStock({ S }) {
               {sk.refundAlready > 0 && ` · ${sk.refundAlready} refunds already recorded`}
             </li>
           </ul>
+          {pv.unmatchedSkus.length > 0 && (
+            <SkuLinker S={S} skus={pv.unmatchedSkus} onLinked={preview} />
+          )}
           {pv.lines.length > 0 && (
             <details>
               <summary className="small">Lines ({pv.lines.length})</summary>
