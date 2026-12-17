@@ -89,7 +89,7 @@ async function createManual(store, body, { user } = {}) {
   const c = body.customer || {};
   const st = stateCode(a.state) || "";
   if (!st) throw Object.assign(new Error("Choose the state of the delivery address"), { status: 400 });
-  const addr = { name: a.name || c.name || "", company: a.company || "", address1: a.address1 || "", address2: a.address2 || "", city: a.city || "", province: a.stateName || a.state || "", state: st, zip: String(a.zip || "").replace(/\s/g, ""), country: "India", phone: a.phone || c.phone || "" };
+  const addr = { name: a.name || c.name || "", company: a.company || "", address1: a.address1 || "", address2: a.address2 || "", city: a.city || "", province: a.stateName || (require("../states").STATES.find(([c]) => c === st) || [])[1] || a.state || "", state: st, zip: String(a.zip || "").replace(/\s/g, ""), country: "India", phone: a.phone || c.phone || "" };
   const advance = body.payment === "advance" ? Math.min(total, Number(body.advance) || 0) : 0;
   const pay =
     body.payment === "cod"

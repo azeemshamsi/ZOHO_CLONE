@@ -3,6 +3,13 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import api, { errMsg } from "../lib/api";
 import { money, date } from "../lib/format";
 import { stateName, STATES } from "../lib/constants";
+
+// The address's state name (orders made in OrdexaGo used to keep the GST state code, e.g. "27", as the province).
+const provinceOf = (a) => {
+  const p = String(a?.province || "").trim();
+  if (/^\d{1,2}$/.test(p)) return stateName(p.padStart(2, "0")) || p;
+  return p || stateName(a?.state) || "";
+};
 import {
   PageHeader,
   Spinner,
@@ -2364,7 +2371,7 @@ function AmazonAddressBox({ o, onSaved }) {
     address1: a.address1 || "",
     address2: a.address2 || "",
     city: a.city || "",
-    state: a.province || stateName(a.state) || "",
+    state: provinceOf(a) || "",
     zip: a.zip || "",
   }));
   const [busy, setBusy] = useState(false);
@@ -3022,7 +3029,7 @@ function OrderModal({ id, couriers, onClose, onChanged, onShip, readOnly: roIn, 
             <strong>{a.name || o.customer?.name}</strong>
             <div>{[a.address1, a.address2].filter(Boolean).join(", ")}</div>
             <div>
-              {a.city}, {a.province || stateName(a.state)} {a.zip}
+              {a.city}, {provinceOf(a)} {a.zip}
             </div>
             <div>{a.phone || o.customer?.phone}</div>
             {o.customer?.email && (
@@ -4451,8 +4458,7 @@ export function ShopifyOrders() {
                         <>
                           {o.shippingAddress?.city}
                           <div className="muted">
-                            {o.shippingAddress?.province ||
-                              stateName(o.shippingAddress?.state)}{" "}
+                            {provinceOf(o.shippingAddress)}{" "}
                             {o.shippingAddress?.zip}
                           </div>
                         </>
