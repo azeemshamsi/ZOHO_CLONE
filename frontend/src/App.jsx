@@ -59,6 +59,7 @@ import ComingSoon from "./pages/ComingSoon";
 import Superadmin from "./pages/Superadmin";
 import Itc from "./pages/Itc";
 import AmazonSales, { FlipkartSales, PepperfrySales } from "./pages/AmazonSales";
+import PaymentLinks from "./pages/PaymentLinks";
 import AmazonSettings from "./pages/AmazonSettings";
 import FlipkartSettings from "./pages/FlipkartSettings";
 import AbandonedCheckouts from "./pages/AbandonedCheckouts";
@@ -145,6 +146,7 @@ export default function App() {
           <Route path="gst" element={<GstReturns />} />
           <Route path="gst/reconcile" element={<GstReconcile />} />
           <Route path="itc" element={<Itc />} />
+          <Route path="payment-links" element={<PaymentLinks />} />
           <Route path="amazon" element={<AmazonSales />} />
           <Route path="flipkart-sales" element={<FlipkartSales />} />
           <Route path="pepperfry-sales" element={<PepperfrySales />} />
