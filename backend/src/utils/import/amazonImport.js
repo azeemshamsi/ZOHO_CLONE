@@ -49,11 +49,14 @@ function skuMatcher(items) {
   const by = new Map();
   for (const i of items) if (i.sku) by.set(String(i.sku).trim().toLowerCase(), i);
   // Amazon SKUs linked to an item by hand win over a same-named SKU
-  for (const i of items) for (const a of i.amazonSkus || []) if (a) by.set(String(a).trim().toLowerCase(), i);
+  for (const i of items) for (const a of [...(i.amazonSkus || []), ...(i.flipkartSkus || [])]) if (a) by.set(String(a).trim().toLowerCase(), i);
+  // the same SKU with spaces dropped ("AFR1449  A" = "AFR1449A"), as the daily stock upload matches it
+  const bare = new Map();
+  for (const [k, i] of by) if (!bare.has(k.replace(/\s+/g, ""))) bare.set(k.replace(/\s+/g, ""), i);
   return (sku) => {
     const s = String(sku || "").trim().toLowerCase();
     if (!s) return null;
-    return by.get(s) || by.get(s.replace(/[-_ ]?fba$/, "")) || by.get(s.replace(/^fba[-_ ]?/, "")) || null;
+    return by.get(s) || by.get(s.replace(/[-_ ]?fba$/, "")) || by.get(s.replace(/^fba[-_ ]?/, "")) || bare.get(s.replace(/\s+/g, "")) || null;
   };
 }
 
@@ -179,7 +182,7 @@ async function preview(org, files, source = "amazon") {
   const [invs, cns, items, buyers] = await Promise.all([
     Invoice.find({ organization: org, invoiceNumber: { $in: p.invoices.map((d) => d.number) } }, { invoiceNumber: 1, importRef: 1 }).lean(),
     CreditNote.find({ organization: org, number: { $in: p.creditNotes.map((d) => d.number) } }, { number: 1, importRef: 1 }).lean(),
-    Item.find({ organization: org }, { sku: 1, amazonSkus: 1, name: 1, trackInventory: 1 }).lean(),
+    Item.find({ organization: org }, { sku: 1, amazonSkus: 1, flipkartSkus: 1, name: 1, trackInventory: 1 }).lean(),
     Customer.find({ organization: org, gstin: { $in: [...new Set(p.invoices.concat(p.creditNotes).filter((d) => d.b2b).map((d) => d.buyerGstin))] } }, { gstin: 1, displayName: 1 }).lean(),
   ]);
   const have = new Map([...invs.map((x) => [`i|${x.invoiceNumber}`, x]), ...cns.map((x) => [`c|${x.number}`, x])]);
@@ -336,7 +339,7 @@ async function run(ctx, pl, docs, opts, job) {
   const book = online ? await ledgerBook(ctx.org, group) : null;
   const party = opts.party ? await Customer.findOne({ _id: opts.party, organization: ctx.org }) : null;
   if (opts.party && !party) throw new Error(`The party ledger chosen for ${S.label} wasn't found`);
-  const match = skuMatcher(await Item.find({ organization: ctx.org }, { sku: 1, amazonSkus: 1, name: 1, hsnSac: 1 }).lean());
+  const match = skuMatcher(await Item.find({ organization: ctx.org }, { sku: 1, amazonSkus: 1, flipkartSkus: 1, name: 1, hsnSac: 1 }).lean());
   // Amazon order lines whose stock the daily upload already took out / put back: money only here (no stock twice).
   const MS = require("../marketStock");
   const daily = ["amazon", "flipkart"].includes(S.key) ? await MS.handledLines(ctx.org, docs.flatMap((d) => d.lines.map((l) => l.orderId)), S.key) : new Set();
