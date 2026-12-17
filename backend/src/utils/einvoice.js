@@ -55,7 +55,10 @@ async function withCity(a) {
 async function stateCode(a) {
   const { STATES } = require("./states");
   const byName = (n) => (STATES.find(([, nm]) => nm.toLowerCase() === String(n || "").trim().toLowerCase()) || [])[0];
-  let c = byName(a.state);
+  // the state as a name, or as its GST code ("27" / "27-Maharashtra")
+  const raw = String(a.state || "").trim();
+  const num = raw.match(/^(\d{1,2})\b/);
+  let c = num && STATES.some(([k]) => k === num[1].padStart(2, "0")) ? num[1] : byName(raw.replace(/^\d{1,2}\s*[-–:]\s*/, ""));
   if (!c && /^[1-9][0-9]{5}$/.test(String(a.pincode || ""))) {
     try {
       c = byName((await require("./couriers/rates").locatePincode(String(a.pincode))).state);
@@ -293,4 +296,4 @@ async function buildEwayBill(org, doc) {
   return { json: bill, errors, value: inr(doc.total) };
 }
 
-module.exports = { _withCity: withCity, buildEInvoice, buildEwayBill, needsEInvoice, isService, uqc, dmy, EWB_THRESHOLD: 50000 };
+module.exports = { _withCity: withCity, _stateCode: stateCode, buildEInvoice, buildEwayBill, needsEInvoice, isService, uqc, dmy, EWB_THRESHOLD: 50000 };
