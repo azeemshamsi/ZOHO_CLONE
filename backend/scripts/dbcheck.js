@@ -110,8 +110,8 @@ const eq = (a, b, what) => {
       eq([b.status, b.total, b.meta.a, b.tags, b.lines[0].qty], ["paid", 1190.5, "y", ["b", "c"], 9], "after updates");
     });
     await check("findOneAndUpdate with upsert ($inc counter)", async () => {
-      const a = await Uniq.findOneAndUpdate({ organization: Org, key: "invoice" }, { $inc: { seq: 1 } }, { upsert: true, new: true });
-      const b = await Uniq.findOneAndUpdate({ organization: Org, key: "invoice" }, { $inc: { seq: 1 } }, { upsert: true, new: true });
+      const a = await Uniq.findOneAndUpdate({ organization: Org, key: "invoice" }, { $inc: { seq: 1 } }, { upsert: true, returnDocument: "after" });
+      const b = await Uniq.findOneAndUpdate({ organization: Org, key: "invoice" }, { $inc: { seq: 1 } }, { upsert: true, returnDocument: "after" });
       eq([a.seq, b.seq], [1, 2], "counter");
     });
     await check("unique index blocks duplicates", async () => {

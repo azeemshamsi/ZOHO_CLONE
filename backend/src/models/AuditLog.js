@@ -26,9 +26,8 @@ const refuse = function () {
   throw new Error("The security log is append-only");
 };
 for (const op of ["updateOne", "updateMany", "findOneAndUpdate", "replaceOne", "deleteOne", "deleteMany", "findOneAndDelete", "findOneAndReplace"]) auditLogSchema.pre(op, refuse);
-auditLogSchema.pre("save", function (next) {
-  if (!this.isNew) return next(new Error("The security log is append-only"));
-  next();
+auditLogSchema.pre("save", function () {
+  if (!this.isNew) throw new Error("The security log is append-only");
 });
 
 module.exports = mongoose.model("AuditLog", auditLogSchema);

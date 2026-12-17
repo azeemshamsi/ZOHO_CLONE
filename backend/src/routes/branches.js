@@ -26,7 +26,7 @@ router.post("/", ah(async (req, res) => res.status(201).send(await Branch.create
 router.put(
   "/:id",
   ah(async (req, res) => {
-    const b = await Branch.findOneAndUpdate({ _id: req.params.id, organization: req.org }, check(validate(schema, req.body)), { new: true });
+    const b = await Branch.findOneAndUpdate({ _id: req.params.id, organization: req.org }, check(validate(schema, req.body)), { returnDocument: "after" });
     if (!b) throw new HttpError(404, "Branch not found");
     res.send(b);
   })

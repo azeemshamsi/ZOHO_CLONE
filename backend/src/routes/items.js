@@ -134,7 +134,7 @@ router.put(
   "/:id/virtual-stock",
   ah(async (req, res) => {
     const d = validate(Joi.object({ virtualStock: Joi.number().integer().min(0).max(1000000).required().label("Virtual stock") }), req.body);
-    const item = await Item.findOneAndUpdate({ _id: req.params.id, organization: req.org }, { $set: { virtualStock: d.virtualStock } }, { new: true });
+    const item = await Item.findOneAndUpdate({ _id: req.params.id, organization: req.org }, { $set: { virtualStock: d.virtualStock } }, { returnDocument: "after" });
     if (!item) throw new HttpError(404, "Item not found");
     res.send({ _id: item._id, virtualStock: item.virtualStock });
   })
@@ -145,7 +145,7 @@ router.put(
   ah(async (req, res) => {
     const data = clean(validate(schema, req.body));
     const item = await Item.findOneAndUpdate({ _id: req.params.id, organization: req.org }, data, {
-      new: true,
+      returnDocument: "after",
       runValidators: true,
     });
     if (!item) throw new HttpError(404, "Item not found");

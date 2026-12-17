@@ -120,7 +120,7 @@ router.put(
   "/racks/:id",
   ah(async (req, res) => {
     const d = validate(Joi.object({ code: Joi.string().trim(), name: Joi.string().allow(""), active: Joi.boolean() }), req.body);
-    const r = await Rack.findOneAndUpdate({ _id: req.params.id, organization: req.org }, d, { new: true });
+    const r = await Rack.findOneAndUpdate({ _id: req.params.id, organization: req.org }, d, { returnDocument: "after" });
     if (!r) throw new HttpError(404, "Rack not found");
     res.send(r);
   })
@@ -244,7 +244,7 @@ router.put(
     );
     if (d.shopifySync !== undefined) d.shopifySyncByUser = true;
     if (d.packageType === "") d.packageType = null;
-    const it = await Item.findOneAndUpdate({ _id: req.params.id, organization: req.org }, d, { new: true });
+    const it = await Item.findOneAndUpdate({ _id: req.params.id, organization: req.org }, d, { returnDocument: "after" });
     if (!it) throw new HttpError(404, "Item not found");
     res.send(it);
   })

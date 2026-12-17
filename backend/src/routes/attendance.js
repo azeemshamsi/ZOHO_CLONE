@@ -106,7 +106,7 @@ router.put(
   "/devices/:id",
   ah(async (req, res) => {
     const d = validate(Joi.object({ name: Joi.string().allow("").max(80).required() }), req.body);
-    const doc = await BioDevice.findOneAndUpdate({ _id: oid(req.params.id), organization: req.org }, { $set: d }, { new: true });
+    const doc = await BioDevice.findOneAndUpdate({ _id: oid(req.params.id), organization: req.org }, { $set: d }, { returnDocument: "after" });
     if (!doc) throw new HttpError(404, "Machine not found");
     res.send(doc);
   })
@@ -205,7 +205,7 @@ router.put(
     d.deviceUserId = d.deviceUserId ? fk.normUser(d.deviceUserId) : "";
     const dup = d.deviceUserId && (await Employee.findOne({ organization: req.org, deviceUserId: d.deviceUserId, devId: d.devId, active: true }, { _id: 1 }).lean());
     if (dup && String(dup._id) !== req.params.id) throw new HttpError(400, `Machine ID ${d.deviceUserId} is already given to another staff member`);
-    const doc = await Employee.findOneAndUpdate({ _id: oid(req.params.id), organization: req.org }, { $set: d }, { new: true });
+    const doc = await Employee.findOneAndUpdate({ _id: oid(req.params.id), organization: req.org }, { $set: d }, { returnDocument: "after" });
     if (!doc) throw new HttpError(404, "Staff member not found");
     audit(req, "employee_updated", { name: d.name });
     res.send(doc);
@@ -385,7 +385,7 @@ router.put(
   ah(async (req, res) => {
     const d = validate(Joi.object({ holidays: Joi.array().items(Joi.object({ date: Joi.string().pattern(DATE).required(), name: Joi.string().allow("").max(60).default("") })).max(100).required() }), req.body);
     d.holidays.sort((a, b) => a.date.localeCompare(b.date));
-    const doc = await AttendanceSetting.findOneAndUpdate({ organization: req.org }, { $set: d }, { upsert: true, new: true });
+    const doc = await AttendanceSetting.findOneAndUpdate({ organization: req.org }, { $set: d }, { upsert: true, returnDocument: "after" });
     res.send(doc);
   })
 );

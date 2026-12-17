@@ -33,7 +33,7 @@ router.put(
     const set = {};
     if (d.einvoicing) set.einvoicing = { enabled: d.einvoicing.enabled, fromDate: d.einvoicing.fromDate || null };
     if (d.ewayBills) set.ewayBills = d.ewayBills;
-    res.send(await Organization.findByIdAndUpdate(req.org, set, { new: true }));
+    res.send(await Organization.findByIdAndUpdate(req.org, set, { returnDocument: "after" }));
   })
 );
 
