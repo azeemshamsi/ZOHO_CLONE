@@ -9,7 +9,13 @@ const MS = require("../utils/marketStock");
 
 const MAX = 25 * 1024 * 1024;
 const filesJoi = Joi.array().items(Joi.object({ name: Joi.string().max(300).required(), data: Joi.string().max(Math.ceil(MAX * 1.4)).required() })).min(1).max(20).required();
-const decode = (files) => files.map((f) => ({ name: f.name, data: Buffer.from(f.data, "base64") }));
+// The page sends each file as a data URL ("data:…;base64,…"): drop the prefix before decoding.
+const decode = (files) =>
+  files.map((f) => {
+    const data = Buffer.from(String(f.data).replace(/^data:[^,]*,/, ""), "base64");
+    if (data.length > MAX) throw new HttpError(400, `${f.name} is over 25 MB`);
+    return { name: f.name, data };
+  });
 const fail = (e) => (e instanceof HttpError ? e : new HttpError(e.status || 400, e.message));
 const src = (req) => {
   const s = String(req.params.source || "");
@@ -80,3 +86,4 @@ router.post(
 );
 
 module.exports = router;
+module.exports.decode = decode;
