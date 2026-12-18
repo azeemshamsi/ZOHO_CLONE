@@ -2195,6 +2195,36 @@ router.post(
 );
 
 // Scan an AWB or order number to close a return. Answers at once; Shopify + credit note finish in the background.
+// A marketplace return OrdexaGo knows nothing about: the products to put back (this company's stock products).
+router.get(
+  "/returns/stock-items",
+  ah(async (req, res) => {
+    const Item = require("../models/Item");
+    res.send((await Item.find({ organization: req.org, trackInventory: true }, { name: 1, sku: 1, amazonSkus: 1, flipkartSkus: 1, active: 1, seller: 1 }).lean()).filter((i) => i.active !== false && !i.seller).map((i) => ({ _id: i._id, name: i.name, sku: i.sku || "", other: [...(i.amazonSkus || []), ...(i.flipkartSkus || [])].join(" ") })));
+  }),
+);
+router.post(
+  "/returns/stock-back",
+  ah(async (req, res) => {
+    const d = validate(
+      Joi.object({
+        channel: Joi.string().trim().lowercase().max(40).default("other"),
+        orderId: Joi.string().trim().min(3).max(60).required().label("Order ID"),
+        code: Joi.string().trim().allow("").max(60).default(""),
+        lines: Joi.array().items(Joi.object({ item: Joi.string().hex().length(24).required(), quantity: Joi.number().integer().min(1).max(500).default(1) })).min(1).max(20).required(),
+      }),
+      req.body,
+    );
+    let r;
+    try {
+      r = await require("../utils/marketStock").manualBack(req.org, { source: d.channel, orderId: d.orderId, code: d.code, lines: d.lines, user: req.user });
+    } catch (e) {
+      throw new HttpError(400, e.message);
+    }
+    await audit.log(req, "marketplace_return_stock_back", { target: d.orderId, meta: { channel: d.channel, lines: d.lines.length } }).catch(() => {});
+    res.send({ ...r, message: `${d.orderId}: stock back — ${r.done.map((x) => `${x.quantity} × ${x.name}`).join(", ")}${r.done[0]?.adjustment ? ` (${r.done[0].adjustment})` : ""}` });
+  }),
+);
 router.post(
   "/returns/scan",
   ah(async (req, res) => {
@@ -2242,7 +2272,8 @@ router.post(
           });
           if (r) {
             const id = r.orderIds[0];
-            if (!r.done.length) return res.send({ already: true, unmatched: true, message: `${r.label} ${id}: ${r.already ? "stock is already back" : "nothing taken out for this order (SKU not linked)"}` });
+            if (!r.done.length && !r.already) return res.send({ recorded: true, unmatched: true, needsItems: true, orderId: id, channel: r.source, message: `${r.label} ${id}: OrdexaGo doesn't know which product this is — enter the product below to put it back in stock` });
+            if (!r.done.length) return res.send({ already: true, unmatched: true, message: `${r.label} ${id}: stock is already back` });
             const now = new Date();
             await ReturnScan.create({ organization: req.storeOrg, code: id, at: now, by: req.user._id, byName: req.user.name || "", channel: r.source, matched: false, note: `Stock back (${r.done[0].adjustment})` }).catch(() => {});
             return res.send({ recorded: true, unmatched: true, scannedAt: now, message: `${r.label} ${id} return — stock back: ${r.done.map((x) => `${x.quantity} × ${x.name}`).join(", ")}` });
@@ -2253,12 +2284,16 @@ router.post(
       if (!code) throw new HttpError(400, `"${codes.join('" / "')}" doesn't look like an AWB`);
       const fmtAt = (t) => new Date(t).toLocaleString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
       const prev = (await ReturnScan.find({ organization: req.storeOrg, code }).sort({ at: 1 }).limit(1).lean())[0];
-      if (prev) return res.send({ already: true, unmatched: true, scannedAt: prev.at, message: `${code} return already recorded on ${fmtAt(prev.at)}${prev.channel ? ` (${prev.channel})` : ""}` });
+      const MSx = require("../utils/marketStock");
+      const guess = MSx.orderIdsIn(codes)[0] || "";
+      // Stock not back yet for this parcel: ask for the product (Amazon / Flipkart / Pepperfry / other returns).
+      const stockBack = async (oid) => !!oid && !!(await require("../models/MarketStockLine").exists({ orderId: oid, state: "back", organization: req.org }));
+      if (prev) return res.send({ already: true, unmatched: true, scannedAt: prev.at, message: `${code} return already recorded on ${fmtAt(prev.at)}${prev.channel ? ` (${prev.channel})` : ""}`, ...(prev.channel && !(await stockBack(guess)) ? { needsItems: true, orderId: guess, channel: prev.channel } : {}) });
       if (!d.channel) throw new HttpError(404, `No order with AWB or order number "${codes.join('" / "')}" — if it's a Pepperfry / Amazon / Flipkart / other marketplace return, pick the marketplace above and scan again`);
       const now = new Date();
       await ReturnScan.create({ organization: req.storeOrg, code, at: now, by: req.user._id, byName: req.user.name || "", channel: d.channel, matched: false });
       const label = d.channel[0].toUpperCase() + d.channel.slice(1);
-      return res.send({ recorded: true, unmatched: true, scannedAt: now, message: `${code} return recorded · ${label} (not an order in OrdexaGo)` });
+      return res.send({ recorded: true, unmatched: true, scannedAt: now, needsItems: true, orderId: guess, channel: d.channel, message: `${code} return recorded · ${label} (not an order in OrdexaGo) — enter the product below to put it back in stock` });
     }
     const summary = {
       _id: o._id,

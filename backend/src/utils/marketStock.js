@@ -81,6 +81,8 @@ const ownList = (s) =>
 // (one per order line), sku, quantity, name, shippedAt / at, creditNote, invoiceNumber, channel, warehouse } — or a
 // skip reason.
 const LABEL = { amazon: "Amazon", flipkart: "Flipkart" };
+// Every marketplace a return can be scanned for (the daily upload exists for Amazon and Flipkart only).
+const ALL = { ...LABEL, pepperfry: "Pepperfry", other: "Marketplace" };
 
 function amazonEvents(files, { gstin, own }) {
   const u = A.unpack(files);
@@ -415,6 +417,18 @@ async function apply(ctx, planId, source = "") {
       if (e.code !== 11000) res.errors.push(`${r.orderId}: ${e.message}`);
     }
   }
+  // Already scanned at Scan Returns before the refund came in: back now.
+  try {
+    const waiting = await Line.find({ organization: ctx.org, source: p.source, state: "awaiting_scan", orderId: { $in: [...new Set([...(p.olderReturns || []), ...p.awaits].map((x) => x.orderId))] } }, { orderId: 1 }).lean();
+    const done = await backIfScanned(ctx.org, waiting, ctx.user);
+    if (done.length) {
+      res.back += done.length;
+      res.waiting = Math.max(0, res.waiting - done.length);
+      res.adjustments.push(...new Set(done.map((x) => x.adjustment)));
+    }
+  } catch (e) {
+    res.errors.push(`Returns already scanned: ${e.message}`);
+  }
   // 3. Amazon: the invoices and credit notes. Invoices carry the product for the lines counted now; credit notes
   // carry it only when the stock comes back now (refund within 24 h). Free replacements have no invoice.
   let made = { invoice: new Set(), creditNote: new Set() };
@@ -515,7 +529,7 @@ async function link(org, source, sku, itemId, { track = false } = {}) {
 /* ---------------- return parcel ---------------- */
 // Put the stock back for the counted lines of an order (scan or "Received"). Returns the lines put back.
 async function putBack(orgs, filter, { how, code = "", user } = {}) {
-  const lines = await Line.find({ organization: { $in: orgs }, source: { $in: Object.keys(LABEL) }, state: { $in: ["out", "awaiting_scan"] }, ...filter }).lean();
+  const lines = await Line.find({ organization: { $in: orgs }, source: { $in: Object.keys(ALL) }, state: { $in: ["out", "awaiting_scan"] }, ...filter }).lean();
   const done = [];
   const byOrg = new Map();
   for (const l of lines) {
@@ -527,7 +541,7 @@ async function putBack(orgs, filter, { how, code = "", user } = {}) {
   }
   for (const [org, ls] of byOrg) {
     try {
-      const adj = await adjust({ org, user }, istDay(new Date()), "Sales return", `${LABEL[ls[0].source] || "Marketplace"} return received ${[...new Set(ls.map((x) => x.orderId))].join(", ")} — ${how === "scan" ? "parcel scanned" : "marked received"}${ls.some((x) => x.refund?.creditNote) ? ` · credit note ${[...new Set(ls.map((x) => x.refund?.creditNote).filter(Boolean))].join(", ")}` : ""}`.slice(0, 200), ls.map((x) => ({ item: x.item, quantity: x.quantity })));
+      const adj = await adjust({ org, user }, istDay(new Date()), "Sales return", `${ALL[ls[0].source] || "Marketplace"} return received ${[...new Set(ls.map((x) => x.orderId))].join(", ")} — ${how === "scan" ? "parcel scanned" : "marked received"}${ls.some((x) => x.refund?.creditNote) ? ` · credit note ${[...new Set(ls.map((x) => x.refund?.creditNote).filter(Boolean))].join(", ")}` : ""}`.slice(0, 200), ls.map((x) => ({ item: x.item, quantity: x.quantity })));
       await Line.updateMany({ _id: { $in: ls.map((x) => x._id) } }, { $set: { "back.adjustment": adj._id, "back.number": adj.number } });
       done.push(...ls.map((x) => ({ orderId: x.orderId, name: x.name, quantity: x.quantity, adjustment: adj.number })));
     } catch (e) {
@@ -542,10 +556,59 @@ async function putBack(orgs, filter, { how, code = "", user } = {}) {
 async function backOnScan(orgs, codes, user) {
   const ids = orderIdsIn(codes);
   if (!ids.length) return null;
-  const lines = await Line.find({ organization: { $in: orgs }, source: { $in: Object.keys(LABEL) }, orderId: { $in: ids } }, { state: 1, orderId: 1, source: 1 }).lean();
+  const lines = await Line.find({ organization: { $in: orgs }, source: { $in: Object.keys(ALL) }, orderId: { $in: ids } }, { state: 1, orderId: 1, source: 1, item: 1 }).lean();
   if (!lines.length) return null;
   const done = await putBack(orgs, { orderId: { $in: ids } }, { how: "scan", code: ids[0], user });
-  return { orderIds: ids, source: lines[0].source, label: LABEL[lines[0].source] || "Marketplace", done, already: !done.length && lines.some((l) => l.state === "back") };
+  return { orderIds: ids, source: lines[0].source, label: ALL[lines[0].source] || "Marketplace", noItem: lines.every((l) => !l.item), done, already: !done.length && lines.some((l) => l.state === "back") };
+}
+
+// A marketplace return OrdexaGo knows nothing about (scanned at Scan Returns): staff say which products came back,
+// and the stock goes back once — recorded against the order ID, so the daily upload and the month-end import of
+// that order's refund don't put it back again.
+async function manualBack(org, { source, orderId, code = "", lines, user }) {
+  const src = ALL[source] ? source : "other";
+  const oid = String(orderId || "").trim().toUpperCase().replace(/^(\d{3}-\d{7}-\d{7})$/i, "$1");
+  if (!oid) throw new Error("Enter the order ID from the parcel's label");
+  const have = await Line.find({ organization: org, orderId: oid }, { state: 1 }).lean();
+  if (have.some((l) => l.state === "back")) throw new Error(`The stock for ${oid} is already back`);
+  if (have.some((l) => ["out", "awaiting_scan"].includes(l.state))) {
+    const done = await putBack([org], { orderId: oid }, { how: "scan", code, user });
+    if (done.length) return { done, via: "known" };
+  }
+  const its = await Item.find({ organization: org, _id: { $in: lines.map((l) => l.item) } }, { name: 1, sku: 1, trackInventory: 1 }).lean();
+  const ok = [];
+  for (const l of lines) {
+    const it = its.find((x) => String(x._id) === String(l.item));
+    if (!it) throw new Error("A product wasn't found");
+    if (!it.trackInventory) throw new Error(`${it.name} doesn't track stock`);
+    const q = Math.max(1, Math.round(Number(l.quantity) || 1));
+    const doc = await Line.create({ organization: org, source: src, key: `M:${oid}:${it._id}`, orderId: oid, type: "Shipment", sku: it.sku || "", item: it._id, name: it.name, quantity: q, state: "back", out: { number: "not in OrdexaGo" }, back: { how: "manual", code, at: new Date(), by: user?.name || "" } }).catch((e) => {
+      if (e.code === 11000) throw new Error(`${it.name} for ${oid} is already back`);
+      throw e;
+    });
+    ok.push({ id: doc._id, item: String(it._id), name: it.name, quantity: q });
+  }
+  try {
+    const adj = await adjust({ org, user }, istDay(new Date()), "Sales return", `${ALL[src]} return received ${oid} — scanned, products entered by ${user?.name || "staff"}${code && code !== oid ? ` · ${code}` : ""}`.slice(0, 200), ok.map((x) => ({ item: x.item, quantity: x.quantity })));
+    await Line.updateMany({ _id: { $in: ok.map((x) => x.id) } }, { $set: { "back.adjustment": adj._id, "back.number": adj.number } });
+    return { done: ok.map((x) => ({ orderId: oid, name: x.name, quantity: x.quantity, adjustment: adj.number })), via: "entered" };
+  } catch (e) {
+    await Line.updateMany({ _id: { $in: ok.map((x) => x.id) } }, { $set: { state: "failed" } });
+    throw e;
+  }
+}
+
+// Lines now waiting for their parcel whose order ID was already scanned at Scan Returns: stock back now, once.
+async function backIfScanned(org, lines, user) {
+  const ids = [...new Set(lines.map((l) => l.orderId))];
+  if (!ids.length) return [];
+  const ShopifyStore = require("../models/ShopifyStore");
+  const stores = await ShopifyStore.find({ $or: [{ organization: org }, { sharedWith: org }] }, { organization: 1 }).lean().catch(() => []);
+  const orgs = [String(org), ...stores.map((x) => String(x.organization))];
+  const scans = await require("../models/ReturnScan").find({ organization: { $in: orgs }, code: { $in: [...ids, ...ids.map((x) => x.replace(/-/g, ""))] } }, { code: 1, at: 1 }).lean();
+  const seen = new Set(scans.map((x) => String(x.code).replace(/-/g, "")));
+  const hit = ids.filter((x) => seen.has(x.replace(/-/g, "")));
+  return hit.length ? putBack([org], { orderId: { $in: hit }, state: "awaiting_scan" }, { how: "scan", code: "scanned earlier", user }) : [];
 }
 
 async function receive(org, id, user, source = "") {
@@ -569,8 +632,11 @@ const lineKey = (orderId, sku) => `${String(orderId || "").trim()}|${squash(sku)
 async function handledLines(org, orderIds, source = "amazon") {
   const ids = [...new Set(orderIds.filter(Boolean))];
   if (!ids.length) return new Set();
-  const ls = await Line.find({ organization: org, source, orderId: { $in: ids }, state: { $in: ["out", "awaiting_scan", "back", "pending"] } }, { orderId: 1, sku: 1 }).lean();
-  return new Set(ls.map((l) => lineKey(l.orderId, l.sku)));
+  const ls = await Line.find({ organization: org, source, orderId: { $in: ids }, state: { $in: ["out", "awaiting_scan", "back", "pending"] } }, { orderId: 1, sku: 1, key: 1 }).lean();
+  const keys = new Set(ls.map((l) => lineKey(l.orderId, l.sku)));
+  // Returns put back by hand at Scan Returns hold OrdexaGo's product, not the marketplace SKU: the whole order counts.
+  const orders = new Set(ls.filter((l) => String(l.key).startsWith("M:")).map((l) => l.orderId));
+  return { has: (k) => keys.has(k) || orders.has(String(k).split("|")[0]), size: keys.size };
 }
 
-module.exports = { LABEL, items, link, preview, apply, backOnScan, receive, list, handledLines, lineKey, dateOf, matcher, orderIdsIn, QUICK_HOURS };
+module.exports = { LABEL, ALL, manualBack, backIfScanned, items, link, preview, apply, backOnScan, receive, list, handledLines, lineKey, dateOf, matcher, orderIdsIn, QUICK_HOURS };
