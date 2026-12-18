@@ -2363,7 +2363,8 @@ function TdsRow({ form, setForm, taxable, ledgers, rate, setRate, onCreated }) {
       setForm((f) => ({ ...f, adjustment: amountOf(rate) }));
   }, [taxable, rate, on]);
   const pick = async (v) => {
-    if (!v) return setForm({ ...form, adjustmentAccount: "", adjustment: 0 });
+    // TDS off: a round-off kept apart goes back into the plain Adjustment box.
+    if (!v) return setForm({ ...form, adjustmentAccount: "", adjustment: on ? Number(form.roundOff) || 0 : form.adjustment, roundOff: 0 });
     let code = v;
     let r = rate;
     if (v.startsWith("new:")) {
@@ -2396,9 +2397,13 @@ function TdsRow({ form, setForm, taxable, ledgers, rate, setRate, onCreated }) {
       r = String(TDS_SECTIONS.find((x) => name.includes(x[0]))?.[2] ?? "");
     }
     setRate(r);
-    setForm({ ...form, adjustmentAccount: code, adjustment: amountOf(r) });
+    // TDS on: a small round-off already in Adjustment (e.g. from GSTR-2B) is kept, apart, as the bill's round-off.
+    const keep = !on && Math.abs(Number(form.adjustment) || 0) > 0 && Math.abs(Number(form.adjustment)) < 5 ? Number(form.adjustment) : 0;
+    setForm({ ...form, adjustmentAccount: code, adjustment: amountOf(r), ...(on ? {} : { roundOff: Math.round(((Number(form.roundOff) || 0) + keep) * 100) / 100 }) });
+    if (!on && Math.abs(Number(form.adjustment) || 0) >= 5) toast(`The adjustment of ${form.adjustment} was replaced by the TDS — add it again as a line if it's still needed`);
   };
-  if (!on && rate === "" && !form.adjustment)
+  // The TDS choice shows on every bill (also when an adjustment or round-off is already filled in).
+  if (!on)
     return (
       <div className="tot-row">
         <span>TDS</span>
