@@ -28,6 +28,8 @@ const ship = (over = {}) => ({
   cod: true,
   codAmount: 5000,
   invoiceNumber: "INV-1",
+  invoiceId: "65a1b2c3d4e5f60718293a4b",
+  invoiceOrg: "65a1b2c3d4e5f60718293a4c",
   seller: { name: "Shiraz" },
   consignee: { name: "Ravi", phone: "9123456780", email: "", address1: "Flat 2", address2: "", city: "Pune", stateName: "Maharashtra", pincode: "411001" },
   packages: [{ weight: 12, length: 50, breadth: 40, height: 30 }, { weight: 8, length: 40, breadth: 30, height: 30 }],
@@ -46,7 +48,12 @@ test("Shiprocket Cargo: one docket for all boxes, carrier from the booking box",
   assert.strictEqual(create.json.source_state, "Uttar Pradesh");
   assert.strictEqual(create.json.recipient_contact_person_email, "help@ordexago.com");
   assert.deepStrictEqual([create.json.is_cod, create.json.cod_amount], [true, 5000]);
-  assert.deepStrictEqual(create.json.supporting_docs, [], "Cargo requires the key");
+  const docs = create.json.supporting_docs;
+  assert.equal(docs.length, 1);
+  assert.match(docs[0], /^https:\/\/ordexago\.com\/api\/public\/doc\/[\w-]+\.[\w-]+\.pdf$/);
+  const t = require("../src/utils/docLinks").verify(docs[0].split("/").pop());
+  assert.deepStrictEqual([t.o, t.k, t.i], ["65a1b2c3d4e5f60718293a4c", "invoice", "65a1b2c3d4e5f60718293a4b"]);
+  assert.deepStrictEqual(calls.find((c) => c.url.endsWith("order_shipment_association/")).opts.json.supporting_docs, docs);
   const assoc = calls.find((c) => c.url.endsWith("order_shipment_association/")).opts.json;
   assert.deepStrictEqual([assoc.order_id, assoc.delivery_partner_id, assoc.mode_id], [77, 17, 23]);
   assert.strictEqual(assoc.pickup_date_time, "2026-11-25 11:00:00");
@@ -63,4 +70,21 @@ test("Shiprocket Cargo rates: carriers with a rate, the first as the pick", asyn
   assert.strictEqual(q.serviceable, true);
   assert.strictEqual(q.charge, 516);
   assert.deepStrictEqual(q.options.map((o) => o.courierId), ["17:23"]);
+});
+
+test("Shiprocket Cargo: no invoice yet → asks for it before creating anything", async () => {
+  calls.length = 0;
+  await assert.rejects(C.book(acc(), ship({ invoiceId: "" }), {}), /create the invoice/);
+  assert.equal(calls.filter((c) => c.url.includes("order_creation")).length, 0);
+});
+
+test("document links: tampered or expired links don't open", () => {
+  const L = require("../src/utils/docLinks");
+  const t = L.sign("o1", "invoice", "i1", 1);
+  assert.ok(L.verify(t));
+  const [b, sig] = t.split(".");
+  const other = Buffer.from(JSON.stringify({ o: "o2", k: "invoice", i: "i1", e: 9e9 })).toString("base64url");
+  assert.equal(L.verify(`${other}.${sig}`), null);
+  assert.equal(L.verify(L.sign("o1", "invoice", "i1", -1)), null);
+  assert.throws(() => L.sign("o1", "bill", "x"));
 });
