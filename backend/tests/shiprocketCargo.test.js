@@ -46,6 +46,7 @@ test("Shiprocket Cargo: one docket for all boxes, carrier from the booking box",
   assert.strictEqual(create.json.source_state, "Uttar Pradesh");
   assert.strictEqual(create.json.recipient_contact_person_email, "help@ordexago.com");
   assert.deepStrictEqual([create.json.is_cod, create.json.cod_amount], [true, 5000]);
+  assert.deepStrictEqual(create.json.supporting_docs, [], "Cargo requires the key");
   const assoc = calls.find((c) => c.url.endsWith("order_shipment_association/")).opts.json;
   assert.deepStrictEqual([assoc.order_id, assoc.delivery_partner_id, assoc.mode_id], [77, 17, 23]);
   assert.strictEqual(assoc.pickup_date_time, "2026-11-25 11:00:00");
