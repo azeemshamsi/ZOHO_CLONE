@@ -20,6 +20,28 @@ const readB64 = (file) =>
     r.readAsDataURL(file);
   });
 const tax = (x) => (x ? (x.iamt || 0) + (x.camt || 0) + (x.samt || 0) : 0);
+// "Record bill": the new bill filled from GSTR-2B — number, date, taxable value, GST rate and total.
+const isoDay = (d) => {
+  if (!d) return "";
+  const x = new Date(d);
+  return isNaN(x) ? "" : new Date(x.getTime() + 5.5 * 3600000).toISOString().slice(0, 10);
+};
+function recordBillLink(r) {
+  const p = r.portal;
+  const q = new URLSearchParams({ number: p.number || "" });
+  if (r.vendorId) q.set("vendor", r.vendorId);
+  if (p.type && p.type !== "Invoice") return `/bills/new?${q}`;
+  const d = isoDay(p.date);
+  if (d) q.set("date", d);
+  const txval = Math.abs(Number(p.txval) || 0);
+  if (txval > 0) {
+    q.set("taxable", String(Math.round(txval * 100) / 100));
+    q.set("tax", String(Math.round(Math.abs(tax(p)) * 100) / 100));
+    if (Number(p.value)) q.set("value", String(Math.abs(Number(p.value))));
+    q.set("from2b", "1");
+  }
+  return `/bills/new?${q}`;
+}
 const STATUS = [
   ["matched", "Matched", "pill-green", "In GSTR-2B and in your books with the same figures."],
   ["probable", "Probable match", "pill-amber", "Same supplier and amounts, but the bill number differs. Accept it, or fix the bill number."],
@@ -187,7 +209,7 @@ export function GstReconcile() {
                             </div>
                           </>
                         ) : canEdit && r.portal ? (
-                          <Link className="btn btn-sm" to={`/bills/new?number=${encodeURIComponent(r.portal.number)}${r.vendorId ? `&vendor=${r.vendorId}` : ""}`}>
+                          <Link className="btn btn-sm" to={recordBillLink(r)}>
                             Record bill
                           </Link>
                         ) : (
