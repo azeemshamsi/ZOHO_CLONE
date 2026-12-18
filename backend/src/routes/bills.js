@@ -9,7 +9,8 @@ const { lineItemJoi, prepareDoc, settleBill, escapeRx } = require("../utils/sale
 
 const schema = Joi.object({
   vendor: Joi.string().required().label("Vendor"),
-  billNumber: Joi.string().trim().required().label("Bill#"),
+  // Empty for an unregistered vendor: the bill gets the next number of the company's URD series.
+  billNumber: Joi.string().trim().allow("").label("Bill#"),
   orderNumber: Joi.string().allow(""),
   date: Joi.date().required().label("Bill date"),
   paymentTerms: Joi.number().min(0).max(365),
@@ -68,6 +69,36 @@ router.get(
 );
 
 router.get("/next-number", (req, res) => res.send({ number: "" }));
+
+/* ---------- unregistered purchases: own consecutive series ---------- */
+// Unregistered suppliers give no invoice number, so these bills are numbered URD/<financial year>/0001, 0002 … in
+// the company (a series per financial year, April–March, by bill date).
+const Vendor = require("../models/Vendor");
+const isUnregistered = (v) => !!v && !String(v.gstin || "").trim() && v.gstTreatment !== "overseas";
+const urdPrefix = (date) => {
+  const d = new Date(date || Date.now());
+  const ist = new Date(d.getTime() + 5.5 * 3600000);
+  const y = ist.getUTCFullYear() - (ist.getUTCMonth() < 3 ? 1 : 0);
+  return `URD/${String(y % 100).padStart(2, "0")}-${String((y + 1) % 100).padStart(2, "0")}/`;
+};
+async function nextUrd(org, date) {
+  const pre = urdPrefix(date);
+  const have = (await Bill.find({ organization: org }, { billNumber: 1 }).lean()).filter((b) => String(b.billNumber || "").startsWith(pre));
+  const max = have.reduce((m, b) => Math.max(m, Number(String(b.billNumber).slice(pre.length)) || 0), 0);
+  return `${pre}${String(max + 1).padStart(4, "0")}`;
+}
+router.get(
+  "/next-unregistered-number",
+  ah(async (req, res) => res.send({ number: await nextUrd(req.org, req.query.date ? new Date(String(req.query.date)) : new Date()) }))
+);
+// A bill with no Bill#: the next URD number when the vendor is unregistered; otherwise the number is required.
+async function numberFor(req, data, current = "") {
+  if (data.billNumber) return;
+  if (current) return void (data.billNumber = current);
+  const v = await Vendor.findOne({ _id: data.vendor, organization: req.org }, { gstin: 1, gstTreatment: 1 }).lean();
+  if (!isUnregistered(v)) throw new HttpError(400, "Enter the vendor's bill number (Bill#)");
+  data.billNumber = await nextUrd(req.org, data.date);
+}
 
 // Match open bills / debit notes to each supplier's ledger balance (no entries; see utils/ledgerMatch).
 const LM = require("../utils/ledgerMatch");
@@ -197,6 +228,7 @@ router.post(
   "/",
   ah(async (req, res) => {
     const data = validate(schema, req.body);
+    await numberFor(req, data);
     await checkRacks(req, data);
     const { fields } = await build(req, data);
     let po = null;
@@ -253,6 +285,7 @@ router.put(
     const bill = await findBill(req);
     if (bill.status === "void") throw new HttpError(400, "A void bill can't be edited");
     const data = validate(schema, req.body);
+    await numberFor(req, data, bill.billNumber);
     await checkRacks(req, data);
     const { fields } = await build(req, data);
     if (fields.total < bill.amountPaid + bill.creditsApplied) throw new HttpError(400, "The new total is less than the payments and credits already applied to this bill");
@@ -324,3 +357,4 @@ async function createBill(req, body) {
 module.exports = router;
 module.exports.schema = schema;
 module.exports.createBill = createBill;
+module.exports._urd = { urdPrefix, nextUrd, isUnregistered };
