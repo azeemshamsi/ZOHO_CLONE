@@ -55,6 +55,21 @@ async function currencyFor(req, party, rate) {
 }
 
 // [counter key, prefix] for a document: a branch with its own prefix gets its own series.
+// A series whose prefix names the financial year ("SH/26-27/") moves to the year of the document's date and starts
+// again from 1 there ("SH/27-28/01" from 1 April 2027, India time). The year the prefix was set for keeps its own
+// running counter; every other year counts on a counter of its own.
+function fySeries([key, prefix], date) {
+  const m = String(prefix || "").match(/(^|[^0-9])(\d{2})([-/])(\d{2})(?![0-9])/);
+  if (!m || (Number(m[2]) + 1) % 100 !== Number(m[4])) return [key, prefix];
+  const ist = new Date(new Date(date || Date.now()).getTime() + 5.5 * 3600000);
+  const y = ist.getUTCFullYear() - (ist.getUTCMonth() < 3 ? 1 : 0);
+  const fy = `${String(y % 100).padStart(2, "0")}${m[3]}${String((y + 1) % 100).padStart(2, "0")}`;
+  if (fy === `${m[2]}${m[3]}${m[4]}`) return [key, prefix];
+  const at = m.index + m[1].length;
+  const p = prefix.slice(0, at) + fy + prefix.slice(at + 5);
+  return [`${key}@${p}`, p];
+}
+
 async function branchSeries(key, prefix, branchId) {
   if (!branchId) return [key, prefix];
   const b = await require("../models/Branch").findById(branchId).lean();
@@ -190,7 +205,7 @@ async function createInvoiceFrom(req, src, links, orderNumber) {
   const invoice = new Invoice({
     ...copyContent(src),
     ...links,
-    invoiceNumber: await nextNumber(req.org, ...(await branchSeries("invoice", org.invoicePrefix || "INV-", src.branch))),
+    invoiceNumber: await nextNumber(req.org, ...fySeries(await branchSeries("invoice", org.invoicePrefix || "INV-", src.branch), date)),
     orderNumber: orderNumber || src.reference || src.number || "",
     date,
     dueDate,
@@ -221,6 +236,7 @@ function settleBill(bill) {
 const escapeRx = (s) => new RegExp(String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
 
 module.exports = {
+  fySeries,
   lineItemJoi,
   baseDocJoi,
   resolveLocation,

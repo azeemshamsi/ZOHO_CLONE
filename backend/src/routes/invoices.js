@@ -106,7 +106,8 @@ router.get(
   "/next-number",
   ah(async (req, res) => {
     const org = await Organization.findById(req.org);
-    res.send({ number: await peekNumber(req.org, ...(await require("../utils/salesDoc").branchSeries("invoice", org.invoicePrefix || "INV-", req.query.branch))) });
+    const SD = require("../utils/salesDoc");
+    res.send({ number: await peekNumber(req.org, ...SD.fySeries(await SD.branchSeries("invoice", org.invoicePrefix || "INV-", req.query.branch), req.query.date ? new Date(String(req.query.date)) : new Date())) });
   })
 );
 
@@ -264,7 +265,10 @@ router.delete(
 async function createInvoice(req, body) {
   const data = validate(schema, body);
   const { org, fields } = await build(req, data);
-  if (!fields.invoiceNumber) fields.invoiceNumber = await nextNumber(req.org, ...(await require("../utils/salesDoc").branchSeries("invoice", org.invoicePrefix || "INV-", fields.branch)));
+  if (!fields.invoiceNumber) {
+    const SD = require("../utils/salesDoc");
+    fields.invoiceNumber = await nextNumber(req.org, ...SD.fySeries(await SD.branchSeries("invoice", org.invoicePrefix || "INV-", fields.branch), fields.date));
+  }
   delete fields.ewayBillNo;
   delete fields.vehicleNo;
   const invoice = new Invoice({ ...fields, organization: req.org, status: data.status || "draft" });

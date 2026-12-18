@@ -46,7 +46,7 @@ const voucherNo = (number) => {
 
 // Highest number used in the series (read in the app: regex queries are unreliable on the Oracle MongoDB API).
 async function highestUsed(organization, key, prefix) {
-  const src = SOURCES[String(key).split(":")[0]];
+  const src = SOURCES[String(key).split(/[:@]/)[0]];
   if (!src) return 0;
   let max = 0;
   for (const [model, field] of Array.isArray(src[0]) ? src : [src]) {
