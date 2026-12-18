@@ -915,6 +915,8 @@ tr.clickable:hover td { background: var(--brand-50); }
 .inbox-seg { display: flex; margin: 0 10px 8px; }
 .inbox-seg > button { flex: 1; padding: 5px 6px; font-size: 12.5px; }
 .inbox-seg .inline-select { border: 0; border-left: 1px solid var(--line); border-radius: 0; height: auto; font-weight: 500; }
+.inbox-status { display: flex; gap: 8px; margin: 0 10px 8px; }
+.inbox-status .inline-select { flex: 1; min-width: 0; height: 32px; font-size: 13px; font-weight: 500; }
 .conv-list { overflow-y: auto; flex: 1; }
 .conv { display: flex; gap: 10px; align-items: flex-start; width: 100%; text-align: left; padding: 10px 12px; border: 0; border-bottom: 1px solid var(--line-2); background: #fff; font: inherit; color: inherit; cursor: pointer; }
 .conv:hover { background: #f8f9fd; }
