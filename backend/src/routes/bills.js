@@ -71,11 +71,26 @@ router.get(
 router.get("/next-number", (req, res) => res.send({ number: "" }));
 
 /* ---------- unregistered purchases: own consecutive series ---------- */
-// Unregistered suppliers give no invoice number, so these bills are numbered by the company itself: plain numbers,
-// one after another (…198, 199, 200), continuing from the highest numeric Bill# on any unregistered vendor's bill.
+// Unregistered suppliers give no invoice number, so these bills are numbered by the company itself, by bill date:
+// • FY 2026-27: plain numbers continuing the existing series (…198, 199, 200) — the highest numeric Bill# on any
+//   unregistered vendor's bill, plus one;
+// • from FY 2027-28: URP/<yy-yy>/0001, 0002 … restarting every financial year (1 April, India time).
 const Vendor = require("../models/Vendor");
 const isUnregistered = (v) => !!v && !String(v.gstin || "").trim() && v.gstTreatment !== "overseas";
-async function nextUrd(org) {
+const fyStart = (date) => {
+  const ist = new Date(new Date(date || Date.now()).getTime() + 5.5 * 3600000);
+  return ist.getUTCFullYear() - (ist.getUTCMonth() < 3 ? 1 : 0);
+};
+const URP_FROM = 2027;
+async function nextUrd(org, date) {
+  const y = fyStart(date);
+  if (y >= URP_FROM) {
+    const pre = `URP/${String(y % 100).padStart(2, "0")}-${String((y + 1) % 100).padStart(2, "0")}/`;
+    const max = (await Bill.find({ organization: org }, { billNumber: 1 }).lean())
+      .filter((b) => String(b.billNumber || "").startsWith(pre))
+      .reduce((m, b) => Math.max(m, Number(String(b.billNumber).slice(pre.length)) || 0), 0);
+    return `${pre}${String(max + 1).padStart(4, "0")}`;
+  }
   const urdVendors = new Set((await Vendor.find({ organization: org }, { gstin: 1, gstTreatment: 1 }).lean()).filter(isUnregistered).map((v) => String(v._id)));
   const max = (await Bill.find({ organization: org }, { billNumber: 1, vendor: 1 }).lean())
     .filter((b) => urdVendors.has(String(b.vendor)) && /^\d{1,9}$/.test(String(b.billNumber || "").trim()))
@@ -84,7 +99,7 @@ async function nextUrd(org) {
 }
 router.get(
   "/next-unregistered-number",
-  ah(async (req, res) => res.send({ number: await nextUrd(req.org) }))
+  ah(async (req, res) => res.send({ number: await nextUrd(req.org, req.query.date ? new Date(String(req.query.date)) : new Date()) }))
 );
 // A bill with no Bill#: the next URD number when the vendor is unregistered; otherwise the number is required.
 async function numberFor(req, data, current = "") {
@@ -92,7 +107,7 @@ async function numberFor(req, data, current = "") {
   if (current) return void (data.billNumber = current);
   const v = await Vendor.findOne({ _id: data.vendor, organization: req.org }, { gstin: 1, gstTreatment: 1 }).lean();
   if (!isUnregistered(v)) throw new HttpError(400, "Enter the vendor's bill number (Bill#)");
-  data.billNumber = await nextUrd(req.org);
+  data.billNumber = await nextUrd(req.org, data.date);
 }
 
 // Match open bills / debit notes to each supplier's ledger balance (no entries; see utils/ledgerMatch).

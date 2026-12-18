@@ -713,10 +713,10 @@ export function DocForm({ kind, recurring = false }) {
   useEffect(() => {
     if (!urd || id) return setUrdNext("");
     api
-      .get("/bills/next-unregistered-number")
+      .get("/bills/next-unregistered-number", { params: { date: form?.date } })
       .then((r) => setUrdNext(r.data.number))
       .catch(() => setUrdNext(""));
-  }, [urd, id]);
+  }, [urd, id, form?.date]);
   if (!form) return <Spinner />;
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
   const customer = customers.find((c) => c._id === form.customer);
