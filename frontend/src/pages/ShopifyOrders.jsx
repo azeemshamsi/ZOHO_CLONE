@@ -2901,7 +2901,8 @@ function OrderModal({ id, couriers, onClose, onChanged, onShip, readOnly: roIn, 
                 </button>
               )}
               {sh.awb &&
-                ["ready_to_ship", "packed", "new"].includes(o.status) &&
+                (["ready_to_ship", "packed", "new"].includes(o.status) ||
+                  (o.status === "shipped" && !sh.account && sh.carrier !== "amazon_easyship")) &&
                 !isEasyShipped &&
                 !readOnly && (
                   <button
@@ -2910,7 +2911,9 @@ function OrderModal({ id, couriers, onClose, onChanged, onShip, readOnly: roIn, 
                     title="Cancels the AWB with the courier and the fulfilment in Shopify; the order goes back to Packed to book again"
                     onClick={() =>
                       window.confirm(
-                        `Cancel shipment ${sh.awb}?\n\nIt's cancelled with ${sh.courierName || "the courier"} and the order is marked unfulfilled in Shopify. The order goes back to Packed, ready to book again.`,
+                        !sh.account
+                          ? `Cancel the fulfilment ${sh.courierName ? `(${sh.courierName}) ` : ""}${sh.awb}?\n\nThe order is marked unfulfilled in Shopify and goes back to Packed, ready to book again. If the AWB was booked with a courier outside OrdexaGo, cancel it on that courier's portal too.`
+                          : `Cancel shipment ${sh.awb}?\n\nIt's cancelled with ${sh.courierName || "the courier"} and the order is marked unfulfilled in Shopify. The order goes back to Packed, ready to book again.`,
                       ) &&
                       act(async () => {
                         let r;
@@ -2946,7 +2949,7 @@ function OrderModal({ id, couriers, onClose, onChanged, onShip, readOnly: roIn, 
                       })
                     }
                   >
-                    Cancel Shipment
+                    {!sh.account ? "Cancel Fulfilment" : "Cancel Shipment"}
                   </button>
                 )}
             </div>
