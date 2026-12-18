@@ -681,14 +681,16 @@ export function DocForm({ kind, recurring = false }) {
 
   // The next number depends on the branch (branches can have their own series).
   const branchForNumber = form?.branch || "";
+  // Invoices: a series naming the financial year follows the invoice date (SH/27-28/… from 1 April 2027).
+  const dateForNumber = kind.key === "invoice" ? form?.date || "" : "";
   useEffect(() => {
     if (id || recurring || kind.numberAuto === false) return;
     api
       .get(`${kind.api}/next-number`, {
-        params: { branch: branchForNumber || undefined },
+        params: { branch: branchForNumber || undefined, date: dateForNumber || undefined },
       })
       .then((r) => setAutoNumber(r.data.number));
-  }, [id, recurring, kind, branchForNumber]);
+  }, [id, recurring, kind, branchForNumber, dateForNumber]);
 
   const totals = useMemo(() => {
     if (!form) return null;
