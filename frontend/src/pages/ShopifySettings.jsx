@@ -1361,6 +1361,7 @@ function CourierModal({ acc, carriers, others = [], onClose, onSaved }) {
           name={f.name}
           onLists={setPendingLists}
           pending={pendingLists}
+          selfId={acc?._id || ""}
           onChange={(rateCard) => setF((x) => ({ ...x, rateCard }))}
         />
         {f.rateCard.enabled &&
@@ -1775,8 +1776,30 @@ function FlatZones({ rc, set, setZone }) {
   );
 }
 
-function RateCard({ rc, onChange, flat, name = "", onLists, pending }) {
+function RateCard({ rc, onChange, flat, name = "", onLists, pending, selfId = "" }) {
   const [paste, setPaste] = useState(null);
+  const [sources, setSources] = useState(null);
+  const openSources = async () => {
+    try {
+      const { data } = await api.get("/shopify/rate-card-sources");
+      setSources(data.filter((x) => String(x._id) !== String(selfId)));
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+  };
+  const copyFrom = async (id) => {
+    if (!id) return;
+    try {
+      const { data } = await api.get(`/shopify/rate-card-sources/${id}`);
+      onChange({ ...data.rateCard, enabled: true });
+      onLists?.(data.lists);
+      setSources(null);
+      const pins = [data.lists.zone.length && `${data.lists.zone.length} zone pincodes`, data.lists.edl.length && `${data.lists.edl.length} EDL`, data.lists.ecc.length && `${data.lists.ecc.length} ECC`].filter(Boolean).join(", ");
+      toast(`Rate card copied from ${data.name}${pins ? ` with ${pins}` : ""} — check it, then press Save`);
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+  };
   const x = rc.extras || {};
   const set = (k, v) => onChange({ ...rc, [k]: v });
   const setX = (k, v) => onChange({ ...rc, extras: { ...x, [k]: v } });
@@ -1839,6 +1862,20 @@ function RateCard({ rc, onChange, flat, name = "", onLists, pending }) {
           <strong>Rate card</strong> — used when the courier's API gives no
           charge
         </label>
+        {sources === null ? (
+          <button type="button" className="btn btn-sm" onClick={openSources}>
+            Copy from another courier
+          </button>
+        ) : (
+          <select className="input" style={{ maxWidth: 320 }} defaultValue="" onChange={(e) => copyFrom(e.target.value)}>
+            <option value="">{sources.length ? "Choose the courier to copy from…" : "No other courier has a rate card"}</option>
+            {sources.map((x) => (
+              <option key={x._id} value={x._id}>
+                {x.name}{x.same ? "" : ` — ${x.company}`} ({x.zones} zones)
+              </option>
+            ))}
+          </select>
+        )}
         <button
           type="button"
           className="btn btn-sm"
