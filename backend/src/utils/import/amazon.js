@@ -14,9 +14,13 @@ const { stateCode, snapRate, round2 } = require("./common");
 const { readZip, isZip } = require("../zip");
 
 const num = (v) => Number(String(v ?? "").replace(/,/g, "")) || 0;
+// The calendar day: "2026-12-16 …" (monthly MTR) or "16/12/26 13:07" / "16/12/2026" (the daily "CUSTOM" report).
 const dateOf = (s) => {
-  const m = String(s || "").match(/^(\d{4})-(\d{2})-(\d{2})/);
-  return m ? new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])) : null;
+  const t = String(s || "").trim();
+  let m = t.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (m) return new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+  m = t.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2}|\d{4})\b/);
+  return m ? new Date(Date.UTC(m[3].length === 2 ? 2000 + +m[3] : +m[3], +m[2] - 1, +m[1])) : null;
 };
 const iso = (d) => (d ? d.toISOString().slice(0, 10) : "");
 

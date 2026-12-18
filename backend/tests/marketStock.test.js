@@ -25,6 +25,21 @@ require("../src/utils/import/commit").call = async (router, method, url, ctx, bo
   adjustments.push(a);
   return a;
 };
+// The Amazon import (sales invoices / credit notes from the same file), faked: it "makes" the invoice of every line
+// being counted now and the credit note of every line just refunded, once each.
+const AI = require("../src/utils/import/amazonImport");
+const imp = { runs: [], made: new Set() };
+AI.preview = async () => ({ planId: "imp", toCreate: 1, alreadyImported: 0, fromOrders: 0, conflicts: [], b2cInvoices: { count: 1 }, b2bInvoices: { count: 0 }, creditNotes: { count: 0 }, newBuyers: [], month: "2026-12" });
+AI.runNow = async (ctx, planId, daily) => {
+  imp.runs.push(daily);
+  const made = [];
+  for (const l of lines) {
+    if (l.state === "pending" && l.invoiceNumber && !imp.made.has(l.invoiceNumber)) made.push({ kind: "invoice", number: l.invoiceNumber });
+    if (["back", "awaiting_scan"].includes(l.state) && l.refund?.creditNote && !imp.made.has(l.refund.creditNote)) made.push({ kind: "creditNote", number: l.refund.creditNote });
+  }
+  for (const m of made) imp.made.add(m.number);
+  return { made, errors: [], warnings: [], created: { invoices: made.filter((m) => m.kind === "invoice").length, creditNotes: made.filter((m) => m.kind === "creditNote").length } };
+};
 const MS = require("../src/utils/marketStock");
 
 const org = new mongoose.Types.ObjectId();
@@ -63,10 +78,17 @@ test("day 1: own premises out once (spaces in SKU ignored), Amazon FC / other GS
   assert.equal(p.skipped.cancelNotCounted, 1);
   const r = await MS.apply(ctx, p.planId);
   assert.equal(r.out, 3);
+  // KNSF-1 / KNSF-2 go out on their Amazon invoices (the product is on the invoice); the free replacement (no
+  // invoice) on an adjustment
+  assert.equal(r.outByInvoice, 2);
+  assert.deepEqual([...imp.runs.at(-1).invoiceCarry].sort(), [MS.lineKey("406-1111111-0000001", "AFR1449A"), MS.lineKey("406-1111111-0000002", "AFR1449A")]);
+  assert.equal(lines.find((l) => l.key === "S1").out.number, "KNSF-1");
+  assert.equal(lines.find((l) => l.key === "S1").state, "out");
   assert.equal(adjustments.length, 1);
-  assert.equal(adjustments[0].reason, "Amazon orders");
+  assert.equal(adjustments[0].reason, "Amazon free replacements");
+  assert.match(adjustments[0].reference, /IN-1305/);
   assert.equal(adjustments[0].date, "2026-12-16");
-  assert.deepEqual(adjustments[0].lines.sort((a, b) => a.quantityAdjusted - b.quantityAdjusted), [{ item: String(A), quantityAdjusted: -3 }, { item: String(B), quantityAdjusted: -1 }]);
+  assert.deepEqual(adjustments[0].lines, [{ item: String(B), quantityAdjusted: -1 }]);
   // same file again: nothing more
   const again = await MS.preview(org, file(day1));
   assert.equal(again.stockOut.lines, 0);
@@ -83,10 +105,13 @@ test("refunds: within 24 h back at once; later waits for the scan; scan puts bac
   const p = await MS.preview(org, file(day2));
   assert.equal(p.backNow.lines, 1);
   assert.equal(p.waitForScan.lines, 1);
-  await MS.apply(ctx, p.planId);
-  const quick = adjustments.at(-1);
-  assert.equal(quick.reason, "Sales return");
-  assert.deepEqual(quick.lines, [{ item: String(A), quantityAdjusted: 1 }]);
+  const before = adjustments.length;
+  const r = await MS.apply(ctx, p.planId);
+  // refund within 24 h: back on its credit note (the product is on it); later refund: credit note money-only
+  assert.equal(r.backByCreditNote, 1);
+  assert.equal(adjustments.length, before);
+  assert.deepEqual([...imp.runs.at(-1).cnCarry], [MS.lineKey("406-1111111-0000001", "AFR1449A")]);
+  assert.equal(lines.find((l) => l.key === "S1").back.number, "KNSF-C-1");
   assert.equal(lines.find((l) => l.key === "S2").state, "awaiting_scan");
   // the same refund file again: nothing
   const n = adjustments.length;
@@ -96,6 +121,7 @@ test("refunds: within 24 h back at once; later waits for the scan; scan puts bac
   const s = await MS.backOnScan([org], ["ATS9", "406-1111111-0000002"], ctx.user);
   assert.deepEqual(s.done.map((x) => x.quantity), [2]);
   assert.deepEqual(adjustments.at(-1).lines, [{ item: String(A), quantityAdjusted: 2 }]);
+  assert.match(adjustments.at(-1).reference, /parcel scanned · credit note KNSF-C-2/);
   const s2 = await MS.backOnScan([org], ["406-1111111-0000002"], ctx.user);
   assert.equal(s2.done.length, 0);
   assert.equal(s2.already, true);
@@ -184,4 +210,20 @@ test("daily stock upload: files sent as data URLs are decoded (the page's FileRe
   const [f] = decode([{ name: "a.xlsx", data: `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${raw.toString("base64")}` }]);
   assert.deepEqual(f.data, raw);
   assert.deepEqual(decode([{ name: "b.csv", data: raw.toString("base64") }])[0].data, raw);
+});
+
+test("return of an order shipped before the daily uploads: waits for the scan, credit note money-only", async () => {
+  const rows = [{ "Seller Gstin": G, "Transaction Type": "Refund", "Order Id": "408-1424572-7127528", "Shipment Item Id": "S77", Quantity: 1, Sku: "AFR9591", "Credit Note No": "KNSF-C-566", "Credit Note Date": "16/12/26 09:00" }];
+  const p = await MS.preview(org, file(rows));
+  assert.equal(p.waitForScan.lines, 1);
+  await MS.apply(ctx, p.planId);
+  const l = lines.find((x) => x.orderId === "408-1424572-7127528");
+  assert.equal(l.state, "awaiting_scan");
+  assert.ok(!imp.runs.at(-1).cnCarry.size, "credit note carries no product");
+  assert.ok((await MS.handledLines(org, ["408-1424572-7127528"])).has(MS.lineKey("408-1424572-7127528", "AFR9591")));
+  // uploaded again: nothing new
+  assert.equal((await MS.preview(org, file(rows))).waitForScan.lines, 0);
+  const n = adjustments.length;
+  assert.equal((await MS.backOnScan([org], ["408-1424572-7127528"], ctx.user)).done.length, 1);
+  assert.equal(adjustments.length, n + 1);
 });

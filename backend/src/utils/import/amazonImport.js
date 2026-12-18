@@ -376,7 +376,12 @@ async function run(ctx, pl, docs, opts, job) {
       const c = party && !d.b2b ? party : await customerFor(ctx.org, d, cache, S);
       const sign = d.kind === "creditNote" ? -1 : 1;
       const lineItems = d.lines.map((l) => {
-        const viaDaily = l.kind === "product" && daily.has(MS.lineKey(l.orderId, l.sku));
+        // Daily upload (opts.daily): invoices carry the product (stock out) only for the lines it counts; credit notes
+        // for counted lines carry it only when the stock comes back now (refund within 24 h) — later returns come
+        // back on the parcel scan. Month-end import: lines the daily upload handled are money-only.
+        const k = MS.lineKey(l.orderId, l.sku);
+        const keep = opts.daily ? (d.kind === "invoice" ? opts.daily.invoiceCarry.has(k) : daily.has(k) ? opts.daily.cnCarry.has(k) : true) : !daily.has(k);
+        const viaDaily = l.kind === "product" && !keep;
         const it = l.kind === "product" ? match(l.sku) : null;
         const taxable = sign * l.taxable;
         return {
@@ -435,6 +440,7 @@ async function run(ctx, pl, docs, opts, job) {
         if (d.irn) Object.assign(set, { "einvoice.status": "generated", "einvoice.irn": d.irn, "einvoice.via": S.key, ...(d.irnDate ? { "einvoice.ackDate": new Date(`${d.irnDate.replace(" ", "T")}+05:30`) } : {}) });
         await Invoice.updateOne({ _id: inv._id }, { $set: set });
         job.created.invoices++;
+        (job.made ||= []).push({ kind: "invoice", number: d.number, id: String(inv._id), ours: number });
       } else {
         let inv = d.invoiceNumber ? await Invoice.findOne({ organization: ctx.org, invoiceNumber: ownOf.get(d.invoiceNumber) || d.invoiceNumber, customer: c._id }, { _id: 1, invoiceNumber: 1 }).lean() : null;
         // Invoice in our own series (imported earlier): found by the marketplace number kept as Reference#.
@@ -442,6 +448,7 @@ async function run(ctx, pl, docs, opts, job) {
         const cn = await call(require("../../routes/creditNotes"), "POST", "/", ctx, { ...common, number: d.number, reference: d.invoiceNumber ? `${S.label} refund against ${inv && inv.invoiceNumber !== d.invoiceNumber ? `${inv.invoiceNumber} (${S.label} ${d.invoiceNumber})` : d.invoiceNumber}`.slice(0, 100) : `${S.label} ${d.events?.join(", ") || "return"}`.slice(0, 100), invoice: inv ? String(inv._id) : "", reason: `Sales return (${S.label})`, status: "open" });
         await CreditNote.updateOne({ _id: cn._id }, { $set: { importRef: ref } });
         job.created.creditNotes++;
+        (job.made ||= []).push({ kind: "creditNote", number: d.number, id: String(cn._id) });
       }
     } catch (e) {
       job.errors.push({ number: d.number, message: e.message });
@@ -450,6 +457,28 @@ async function run(ctx, pl, docs, opts, job) {
   }
   job.status = "done";
   job.finishedAt = new Date();
+}
+
+// The daily upload: import the plan now (awaited) with the company's usual posting — Online Sale ledgers when that
+// master exists, else "Amazon Sales"; B2C to the Amazon party ledger when there is one.
+async function runNow(ctx, planId, daily) {
+  sweep();
+  const pl = plans.get(planId);
+  if (!pl || pl.org !== String(ctx.org)) throw new Error("This upload has expired — upload the file again");
+  for (const j of jobs.values()) if (j.org === String(ctx.org) && j.status === "running") throw new Error("A marketplace import is already running for this company — try again in a minute");
+  plans.delete(planId);
+  const S = srcOf(pl.src);
+  const docs = [...pl.plan.invoices, ...pl.plan.creditNotes].filter((d) => d.state === "new" || d.state === "ordexago");
+  const group = await onlineMaster(ctx.org);
+  const party = (await Customer.find({ organization: ctx.org }, { displayName: 1 }).lean()).find(isParty(S)) || null;
+  const job = { id: crypto.randomUUID(), org: String(ctx.org), status: "running", total: docs.length, done: 0, created: { invoices: 0, creditNotes: 0, linked: 0 }, errors: [], warnings: [], at: Date.now(), month: pl.month, made: [] };
+  jobs.set(job.id, job);
+  try {
+    await run(ctx, pl, docs, { mode: group ? "online" : "single", party: party ? String(party._id) : "", ledger: "", daily }, job);
+  } finally {
+    if (job.status === "running") job.status = "done";
+  }
+  return job;
 }
 
 const jobOf = (org, id) => {
@@ -870,4 +899,4 @@ async function months(org, source = "amazon") {
   return { gstin: o?.gstin || "", months: [...by.values()].sort((a, b) => b.month.localeCompare(a.month)) };
 }
 
-module.exports = { removeMonth, reconcilePepperfry, reconcileFlipkart, b2bOnParty, moveB2b, preview, startImport, jobOf, reconcile, months, monthOfName, salesLedger, skuMatcher, ledgerName, keyFor, norm };
+module.exports = { runNow, removeMonth, reconcilePepperfry, reconcileFlipkart, b2bOnParty, moveB2b, preview, startImport, jobOf, reconcile, months, monthOfName, salesLedger, skuMatcher, ledgerName, keyFor, norm };
