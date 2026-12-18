@@ -933,6 +933,9 @@ const shiprocket_cargo = {
         po_no: null,
         po_expiry_date: null,
         is_appointment_taken: false,
+        // Cargo's API now insists on this key (Dec 2026: "supporting_docs: This field is required"); documents are
+        // optional — the invoice is uploaded in the Cargo dashboard when a lane asks for it.
+        supporting_docs: [],
         source: "API",
       },
     });
