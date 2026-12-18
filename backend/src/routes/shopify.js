@@ -3310,6 +3310,43 @@ const courierOf = async (req) => {
   if (!acc) throw new HttpError(404, "Courier not found");
   return acc;
 };
+// Rate cards to copy into a courier: this company's couriers with a rate card, and — for a superadmin who is an
+// admin of both — those of the other companies. GET lists them; GET …/:id returns one card with its pincode lists
+// (in the import format), which the courier form fills in and saves like an imported file.
+async function rateCardOrgs(req) {
+  const Membership = require("../models/Membership");
+  const own = [String(req.storeOrg)];
+  if (!req.user.superadmin) return own;
+  const ms = await Membership.find({ user: req.user._id, role: "admin", status: "active" }, { organization: 1 }).lean();
+  const isAdminHere = ms.some((m) => String(m.organization) === String(req.org));
+  return isAdminHere ? [...new Set([...own, ...ms.map((m) => String(m.organization))])] : own;
+}
+router.get(
+  "/rate-card-sources",
+  ah(async (req, res) => {
+    const orgs = await rateCardOrgs(req);
+    const Organization = require("../models/Organization");
+    const names = new Map((await Organization.find({ _id: { $in: orgs } }, { name: 1 }).lean()).map((o) => [String(o._id), o.name]));
+    const accs = await CourierAccount.find({ organization: { $in: orgs }, "rateCard.enabled": true }, { name: 1, carrier: 1, organization: 1, rateCard: 1 }).lean();
+    res.send(
+      accs
+        .filter((a) => Array.isArray(a.rateCard?.zones) && a.rateCard.zones.length)
+        .map((a) => ({ _id: a._id, name: a.name, carrier: a.carrier, company: names.get(String(a.organization)) || "", same: String(a.organization) === String(req.storeOrg), zones: a.rateCard.zones.length }))
+    );
+  }),
+);
+router.get(
+  "/rate-card-sources/:id",
+  ah(async (req, res) => {
+    if (!mongoose.isValidObjectId(req.params.id)) throw new HttpError(404, "Courier not found");
+    const orgs = await rateCardOrgs(req);
+    const a = await CourierAccount.findOne({ _id: req.params.id, organization: { $in: orgs } }, { rateCard: 1, name: 1 }).lean();
+    if (!a?.rateCard?.enabled) throw new HttpError(404, "That courier has no rate card");
+    const lists = { zone: [], edl: [], ecc: [] };
+    for (const p of await CourierPincode.find({ account: a._id }, { kind: 1, pincode: 1, zone: 1 }).lean()) lists[p.kind]?.push(p.kind === "zone" ? { pincode: p.pincode, zone: p.zone } : { pincode: p.pincode });
+    res.send({ name: a.name, rateCard: a.rateCard, lists });
+  }),
+);
 router.get(
   "/couriers/:id/pincodes",
   ah(async (req, res) => {
@@ -3742,6 +3779,7 @@ router.moduleOf = function (req) {
     return req.method === "GET"
       ? ["store_shipping", "store_settings"]
       : "store_settings";
+  if (/^\/rate-card-sources/.test(p)) return "store_settings";
   if (/^\/package-types/.test(p))
     return ["store_shipping", "store_settings", "store_orders"];
   if (/^\/couriers/.test(p))
