@@ -327,7 +327,7 @@ function DailyStock({ S }) {
         planId: pv.planId,
       });
       toast(
-        `Stock out: ${r.out} lines · back: ${r.back} · waiting for parcel: ${r.waiting}${r.adjustments.length ? ` · ${r.adjustments.join(", ")}` : ""}${r.errors.length ? ` · ${r.errors.join("; ")}` : ""}`,
+        `${isAmazon ? `Invoices made: ${r.invoices} · credit notes: ${r.creditNotes} · ` : ""}Stock out: ${r.out} lines${r.outByInvoice ? ` (${r.outByInvoice} on invoices)` : ""} · back: ${r.back} · waiting for parcel: ${r.waiting}${r.adjustments.length ? ` · adjustments ${r.adjustments.join(", ")}` : ""}${r.errors.length ? ` · ${r.errors.join("; ")}` : ""}`,
         r.errors.length ? "error" : undefined,
       );
       setPv(null);
@@ -358,15 +358,18 @@ function DailyStock({ S }) {
       {isAmazon ? (
         <p className="small muted">
           Upload Amazon's daily MTR report (B2C and B2B, zips are fine) every
-          day. Orders shipped from your own premises — self-ship, or
-          Amazon-fulfilled from your own warehouse ({own || "KNSF"}) — take
-          stock out once per order line. Amazon's own warehouses and other
-          GSTINs are skipped. A refund within 24 hours of shipping puts stock
-          back at once; a later refund waits for the parcel: scan or type the
-          Amazon order ID at Close Returns (marketplace: Amazon), or press
-          Received below. Stock never goes back twice, and the month-end import
-          doesn't move stock again for these orders. Shopify stock updates
-          automatically.
+          day. Each Amazon invoice becomes a sales invoice in OrdexaGo (Amazon's
+          number kept), and each refund a credit note — the same documents the
+          month-end import makes, so that import then adds nothing twice.
+          Orders shipped from your own premises (self-ship, or from your own
+          warehouse {own || "KNSF"}) take the stock out on their invoice;
+          Amazon's own warehouses and other GSTINs don't touch your stock. A
+          refund within 24 hours of shipping puts the stock back on its credit
+          note; a later refund's credit note waits for the parcel: scan or type
+          the Amazon order ID at Close Returns, or press Received below, and
+          the stock comes back with a "Sales return" entry naming that credit
+          note. Free replacements (no invoice) go out on an adjustment naming
+          Amazon's replacement number. Shopify stock updates automatically.
         </p>
       ) : (
         <p className="small muted">
@@ -397,6 +400,18 @@ function DailyStock({ S }) {
       {pv && (
         <div style={{ marginTop: 12 }}>
           <ul className="small">
+            {pv.invoices && (
+              <li>
+                <b>Sales invoices to make:</b> {pv.invoices.toCreate} new
+                {pv.invoices.already ? ` · ${pv.invoices.already} already in OrdexaGo` : ""}
+                {pv.invoices.fromOrders ? ` · ${pv.invoices.fromOrders} already invoiced from orders` : ""}
+                {" "}({pv.invoices.invoices} invoices, {pv.invoices.creditNotes} credit notes in the file)
+                {pv.invoices.conflicts.length > 0 && (
+                  <span className="red"> · numbers already used by other documents: {pv.invoices.conflicts.join(", ")}</span>
+                )}
+                {pv.invoices.newBuyers.length > 0 && ` · new B2B customers: ${pv.invoices.newBuyers.join(", ")}`}
+              </li>
+            )}
             <li>
               <b>Stock out:</b> {pv.stockOut.lines} lines ({pv.stockOut.quantity} pcs)
             </li>
