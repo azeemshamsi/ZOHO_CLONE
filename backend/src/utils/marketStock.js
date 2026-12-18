@@ -214,6 +214,7 @@ async function preview(org, files, { ownWarehouses, source = "amazon" } = {}) {
   const retries = [];
   const backs = [];
   const awaits = [];
+  const olderReturns = [];
   const order = { Shipment: 0, FreeReplacement: 0, Cancel: 1, Refund: 2 };
   events.sort((a, b) => (order[a.type] ?? 3) - (order[b.type] ?? 3));
   for (const e of events) {
@@ -272,7 +273,17 @@ async function preview(org, files, { ownWarehouses, source = "amazon" } = {}) {
       if (type === "Refund" && !ls.length && source === "amazon") ls = cands;
       if (!ls.length) {
         if (type === "Cancel") skipped.cancelNotCounted++;
-        else skipped.refundNotCounted++;
+        else {
+          // A return of an order shipped before the daily uploads (its stock went out on the month-end invoice):
+          // the same rule — the stock comes back when the parcel is scanned (its credit note stays money-only).
+          const it = match(e.sku);
+          const key = `R:${e.creditNote || e.sid || orderId}:${squash(e.sku)}`;
+          if (it && it.trackInventory && !it.seller && !byKey.has(key)) {
+            const line = { key, orderId, type: "Shipment", sku: e.sku, item: String(it._id), name: it.name, quantity: e.quantity, channel: e.channel || "", warehouse: "", invoiceNumber: "", shippedAt: null, refundAt: e.at || new Date(), creditNote: e.creditNote || "" };
+            olderReturns.push(line);
+            byKey.set(key, { ...line, state: "awaiting_scan", refund: { at: line.refundAt } });
+          } else skipped.refundNotCounted++;
+        }
         continue;
       }
       const at = e.at || new Date();
@@ -292,12 +303,19 @@ async function preview(org, files, { ownWarehouses, source = "amazon" } = {}) {
     }
     skipped.other++;
   }
+  // Amazon: the day's sales invoices and credit notes too (the stock goes out on the invoice, not an adjustment).
+  let imp = null;
+  if (source === "amazon") {
+    const ip = await require("./import/amazonImport").preview(org, files, "amazon");
+    imp = { planId: ip.planId, toCreate: ip.toCreate, already: ip.alreadyImported, fromOrders: ip.fromOrders, conflicts: ip.conflicts, invoices: ip.b2cInvoices.count + ip.b2bInvoices.count, creditNotes: ip.creditNotes.count, newBuyers: ip.newBuyers, month: ip.month };
+  }
   const id = crypto.randomUUID();
-  plans.set(id, { org: String(org), source, at: Date.now(), outs, retries, backs, awaits, files: u.names });
+  plans.set(id, { org: String(org), source, at: Date.now(), outs, retries, backs, awaits, olderReturns, files: u.names, importPlan: imp?.planId || "" });
   const qty = (xs) => xs.reduce((t, x) => t + (x.item ? x.quantity : 0), 0);
   return {
     planId: id,
     source,
+    invoices: imp,
     gstin,
     ownWarehouses: own,
     files: u.names,
@@ -305,7 +323,7 @@ async function preview(org, files, { ownWarehouses, source = "amazon" } = {}) {
     stockOut: { lines: outs.filter((x) => x.item).length + retries.length, quantity: qty(outs) + qty(retries) },
     noProduct: outs.filter((x) => !x.item).length,
     backNow: { lines: backs.filter((x) => x.item).length, quantity: qty(backs.filter((x) => x.counted || outs.some((o) => o.key === x.key))) },
-    waitForScan: { lines: awaits.length, orders: [...new Set(awaits.map((x) => x.orderId))] },
+    waitForScan: { lines: awaits.length + olderReturns.length, orders: [...new Set([...awaits, ...olderReturns].map((x) => x.orderId))] },
     skipped,
     unmatchedSkus: [...unmatched.entries()].map(([sku, u0]) => ({ sku, ...u0 })),
     lines: [
@@ -313,6 +331,7 @@ async function preview(org, files, { ownWarehouses, source = "amazon" } = {}) {
       ...retries.map((x) => ({ orderId: x.orderId, sku: "", name: x.name, quantity: x.quantity, action: "Stock out (SKU now linked)" })),
       ...backs.map((x) => ({ orderId: x.orderId, sku: x.sku, name: x.name, quantity: x.quantity, action: x.how === "cancel" ? "Cancelled — stock back now" : "Cancelled / returned within 24 h — stock back now" })),
       ...awaits.map((x) => ({ orderId: x.orderId, sku: x.sku, name: x.name, quantity: x.quantity, action: "Return — stock back when the parcel is scanned" })),
+      ...olderReturns.map((x) => ({ orderId: x.orderId, sku: x.sku, name: x.name, quantity: x.quantity, action: "Return of an earlier order — stock back when the parcel is scanned" })),
     ],
   };
 }
@@ -349,9 +368,13 @@ async function apply(ctx, planId, source = "") {
   plans.delete(planId);
   const by = ctx.user?.name || "";
   const upload = planId;
-  const res = { out: 0, back: 0, waiting: 0, noProduct: 0, adjustments: [], errors: [] };
+  const L = LABEL[p.source];
+  // Amazon: sales invoices / credit notes are made from the same file; the invoice takes the stock out.
+  const invoiceMode = p.source === "amazon" && !!p.importPlan;
+  const res = { out: 0, back: 0, waiting: 0, noProduct: 0, adjustments: [], errors: [], invoices: 0, creditNotes: 0, outByInvoice: 0, backByCreditNote: 0 };
   // 1. new lines (claimed by the unique key, so a second upload of the same file counts nothing)
   const fresh = [];
+  const retried = [];
   for (const l of p.outs) {
     try {
       const doc = await Line.create({ ...l, item: l.item || undefined, organization: ctx.org, source: p.source, upload, state: l.item ? "pending" : "no_item" });
@@ -363,13 +386,76 @@ async function apply(ctx, planId, source = "") {
   }
   for (const r of p.retries) {
     const c = await Line.updateOne({ _id: r.id, state: { $in: ["no_item", "failed"] } }, { $set: { state: "pending", item: r.item, name: r.name } });
-    if (c.modifiedCount) fresh.push(r);
+    if (c.modifiedCount) retried.push(r);
   }
-  for (const [day, ls] of byDay(fresh, (x) => x.shippedAt)) {
-    const ids = ls.map((x) => x.id);
+  // 2. refunds / cancels on counted lines (claimed now, so nothing comes back twice)
+  const keys = [...p.backs, ...p.awaits].map((x) => x.key);
+  const saved = new Map((await Line.find({ organization: ctx.org, source: p.source, key: { $in: keys } }).lean()).map((l) => [l.key, l]));
+  const claimed = [];
+  for (const b of p.backs) {
+    const l = saved.get(b.key);
+    if (!l) continue;
+    if (["out", "pending"].includes(l.state)) {
+      const c = await Line.updateOne({ _id: l._id, state: l.state }, { $set: { state: "back", refund: { at: b.at, creditNote: b.creditNote }, back: { how: b.how, at: new Date(), by } } });
+      if (c.modifiedCount) claimed.push({ ...b, id: String(l._id), item: String(l.item), quantity: l.quantity, sku: l.sku, was: l.state, viaCn: invoiceMode && b.how === "quick" && !!b.creditNote });
+    } else if (["no_item", "failed"].includes(l.state)) await Line.updateOne({ _id: l._id }, { $set: { refund: { at: b.at, creditNote: b.creditNote }, state: "closed" } });
+  }
+  for (const w of p.awaits) {
+    const l = saved.get(w.key);
+    if (!l) continue;
+    const c = await Line.updateOne({ _id: l._id, state: { $in: ["out", "pending"] } }, { $set: { state: "awaiting_scan", refund: { at: w.at, creditNote: w.creditNote } } });
+    if (c.modifiedCount) res.waiting++;
+    else if (["no_item", "failed"].includes(l.state)) await Line.updateOne({ _id: l._id }, { $set: { refund: { at: w.at, creditNote: w.creditNote }, state: "closed" } });
+  }
+  for (const r of p.olderReturns || []) {
     try {
-      const adj = await adjust(ctx, day, `${LABEL[p.source]} orders`, `${LABEL[p.source]} orders shipped ${fmtDay(day)} (${new Set(ls.map((x) => x.orderId)).size}) — daily upload`, ls.map((x) => ({ item: x.item, quantity: -x.quantity })));
-      await Line.updateMany({ _id: { $in: ids } }, { $set: { state: "out", out: { adjustment: adj._id, number: adj.number, at: new Date(), by } } });
+      await Line.create({ key: r.key, orderId: r.orderId, type: "Shipment", sku: r.sku, item: r.item, name: r.name, quantity: r.quantity, channel: r.channel, organization: ctx.org, source: p.source, upload, state: "awaiting_scan", out: { number: "before daily uploads" }, refund: { at: r.refundAt, creditNote: r.creditNote } });
+      res.waiting++;
+    } catch (e) {
+      if (e.code !== 11000) res.errors.push(`${r.orderId}: ${e.message}`);
+    }
+  }
+  // 3. Amazon: the invoices and credit notes. Invoices carry the product for the lines counted now; credit notes
+  // carry it only when the stock comes back now (refund within 24 h). Free replacements have no invoice.
+  let made = { invoice: new Set(), creditNote: new Set() };
+  let failed = new Set();
+  if (invoiceMode) {
+    const invoiceCarry = new Set(fresh.filter((x) => x.type !== "FreeReplacement").map((x) => lineKey(x.orderId, x.sku)));
+    const cnCarry = new Set(claimed.filter((x) => x.viaCn).map((x) => lineKey(x.orderId, x.sku)));
+    try {
+      const job = await require("./import/amazonImport").runNow(ctx, p.importPlan, { invoiceCarry, cnCarry });
+      for (const m of job.made || []) made[m.kind].add(m.number);
+      failed = new Set(job.errors.map((e) => e.number));
+      res.invoices = job.created.invoices;
+      res.creditNotes = job.created.creditNotes;
+      for (const e of job.errors) res.errors.push(`${e.number ? `${e.number}: ` : ""}${e.message}`);
+      for (const w of job.warnings) res.errors.push(`${w.number}: ${w.message}`);
+    } catch (e) {
+      res.errors.push(`Invoices: ${e.message}`);
+      failed = new Set([...fresh.map((x) => x.invoiceNumber), ...claimed.map((x) => x.creditNote)]);
+    }
+  }
+  // 4. stock out: on the invoice where one was made now; else an adjustment (no invoice now: free replacement, an
+  // invoice that already existed, Flipkart). A failed invoice leaves the line to be tried again on the next upload.
+  const adjOut = [...retried];
+  for (const x of fresh) {
+    if (invoiceMode && x.type !== "FreeReplacement" && made.invoice.has(x.invoiceNumber)) {
+      await Line.updateOne({ _id: x.id }, { $set: { out: { number: x.invoiceNumber, at: new Date(), by, invoice: true } } });
+      await Line.updateOne({ _id: x.id, state: "pending" }, { $set: { state: "out" } });
+      res.outByInvoice++;
+      res.out++;
+    } else if (invoiceMode && x.type !== "FreeReplacement" && failed.has(x.invoiceNumber)) {
+      await Line.updateOne({ _id: x.id }, { $set: { state: "failed" } });
+    } else adjOut.push(x);
+  }
+  for (const [day, ls] of byDay(adjOut, (x) => x.shippedAt)) {
+    const ids = ls.map((x) => x.id);
+    const invs = [...new Set(ls.map((x) => x.invoiceNumber).filter(Boolean))];
+    try {
+      const fr = ls.every((x) => x.type === "FreeReplacement");
+      const adj = await adjust(ctx, day, fr ? `${L} free replacements` : `${L} orders`, `${L} ${fr ? "free replacements" : "orders"} shipped ${fmtDay(day)} (${new Set(ls.map((x) => x.orderId)).size})${invs.length ? ` · ${invs.join(", ")}` : ""}`, ls.map((x) => ({ item: x.item, quantity: -x.quantity })));
+      await Line.updateMany({ _id: { $in: ids } }, { $set: { out: { adjustment: adj._id, number: adj.number, at: new Date(), by } } });
+      await Line.updateMany({ _id: { $in: ids }, state: "pending" }, { $set: { state: "out" } });
       res.out += ls.length;
       res.adjustments.push(adj.number);
     } catch (e) {
@@ -377,21 +463,21 @@ async function apply(ctx, planId, source = "") {
       res.errors.push(`Stock out for ${fmtDay(day)}: ${e.message}`);
     }
   }
-  // 2. refunds / cancels: find the saved line by key now (it may have been made just above)
-  const keys = [...p.backs, ...p.awaits].map((x) => x.key);
-  const saved = new Map((await Line.find({ organization: ctx.org, source: p.source, key: { $in: keys } }).lean()).map((l) => [l.key, l]));
-  const toBack = [];
-  for (const b of p.backs) {
-    const l = saved.get(b.key);
-    if (!l) continue;
-    if (l.state === "out") {
-      const c = await Line.updateOne({ _id: l._id, state: "out" }, { $set: { state: "back", refund: { at: b.at, creditNote: b.creditNote }, back: { how: b.how, at: new Date(), by } } });
-      if (c.modifiedCount) toBack.push({ ...b, id: String(l._id), item: String(l.item), quantity: l.quantity });
-    } else if (["no_item", "failed"].includes(l.state)) await Line.updateOne({ _id: l._id }, { $set: { refund: { at: b.at, creditNote: b.creditNote }, state: "closed" } });
+  // 5. stock back now: on the credit note where one was made now; else an adjustment
+  const adjBack = [];
+  for (const x of claimed) {
+    if (x.viaCn && made.creditNote.has(x.creditNote)) {
+      await Line.updateOne({ _id: x.id }, { $set: { "back.number": x.creditNote, "back.creditNote": true } });
+      res.backByCreditNote++;
+      res.back++;
+    } else if (x.viaCn && failed.has(x.creditNote)) {
+      await Line.updateOne({ _id: x.id }, { $set: { state: x.was === "pending" ? "out" : x.was }, $unset: { back: 1, refund: 1 } });
+    } else adjBack.push(x);
   }
-  for (const [day, ls] of byDay(toBack, (x) => x.at)) {
+  for (const [day, ls] of byDay(adjBack, (x) => x.at)) {
     try {
-      const adj = await adjust(ctx, day, "Sales return", `${LABEL[p.source]} ${ls.some((x) => x.how === "cancel") ? "cancelled / " : ""}refunded within 24 h (${[...new Set(ls.map((x) => x.orderId))].join(", ")})`.slice(0, 200), ls.map((x) => ({ item: x.item, quantity: x.quantity })));
+      const cns = [...new Set(ls.map((x) => x.creditNote).filter(Boolean))];
+      const adj = await adjust(ctx, day, "Sales return", `${L} ${ls.some((x) => x.how === "cancel") ? "cancelled / " : ""}refunded within 24 h (${[...new Set(ls.map((x) => x.orderId))].join(", ")})${cns.length ? ` · ${cns.join(", ")}` : ""}`.slice(0, 200), ls.map((x) => ({ item: x.item, quantity: x.quantity })));
       await Line.updateMany({ _id: { $in: ls.map((x) => x.id) } }, { $set: { "back.adjustment": adj._id, "back.number": adj.number } });
       res.back += ls.length;
       res.adjustments.push(adj.number);
@@ -399,13 +485,6 @@ async function apply(ctx, planId, source = "") {
       await Line.updateMany({ _id: { $in: ls.map((x) => x.id) } }, { $set: { state: "out" }, $unset: { back: 1 } });
       res.errors.push(`Stock back for ${fmtDay(day)}: ${e.message}`);
     }
-  }
-  for (const w of p.awaits) {
-    const l = saved.get(w.key);
-    if (!l) continue;
-    const c = await Line.updateOne({ _id: l._id, state: "out" }, { $set: { state: "awaiting_scan", refund: { at: w.at, creditNote: w.creditNote } } });
-    if (c.modifiedCount) res.waiting++;
-    else if (["no_item", "failed"].includes(l.state)) await Line.updateOne({ _id: l._id }, { $set: { refund: { at: w.at, creditNote: w.creditNote }, state: "closed" } });
   }
   return res;
 }
@@ -448,7 +527,7 @@ async function putBack(orgs, filter, { how, code = "", user } = {}) {
   }
   for (const [org, ls] of byOrg) {
     try {
-      const adj = await adjust({ org, user }, istDay(new Date()), "Sales return", `${LABEL[ls[0].source] || "Marketplace"} return ${[...new Set(ls.map((x) => x.orderId))].join(", ")} — ${how === "scan" ? "parcel scanned" : "marked received"}`, ls.map((x) => ({ item: x.item, quantity: x.quantity })));
+      const adj = await adjust({ org, user }, istDay(new Date()), "Sales return", `${LABEL[ls[0].source] || "Marketplace"} return received ${[...new Set(ls.map((x) => x.orderId))].join(", ")} — ${how === "scan" ? "parcel scanned" : "marked received"}${ls.some((x) => x.refund?.creditNote) ? ` · credit note ${[...new Set(ls.map((x) => x.refund?.creditNote).filter(Boolean))].join(", ")}` : ""}`.slice(0, 200), ls.map((x) => ({ item: x.item, quantity: x.quantity })));
       await Line.updateMany({ _id: { $in: ls.map((x) => x._id) } }, { $set: { "back.adjustment": adj._id, "back.number": adj.number } });
       done.push(...ls.map((x) => ({ orderId: x.orderId, name: x.name, quantity: x.quantity, adjustment: adj.number })));
     } catch (e) {

@@ -5,7 +5,8 @@ const mongoose = require("mongoose");
 // (by Amazon's Shipment Item Id); its stock comes back once — a refund within 24 hours of shipping (the parcel
 // never left), a cancel, the return parcel scanned, or "Received" pressed. The month-end MTR import then makes
 // money-only invoices / credit notes for these orders, so stock never moves twice.
-const ref = { adjustment: { type: mongoose.Schema.Types.ObjectId, ref: "InventoryAdjustment" }, number: String, at: Date, by: String };
+// number: the adjustment's number, or the invoice / credit note number when the stock moved on that document
+const ref = { adjustment: { type: mongoose.Schema.Types.ObjectId, ref: "InventoryAdjustment" }, number: String, at: Date, by: String, invoice: Boolean, creditNote: Boolean };
 const schema = new mongoose.Schema(
   {
     organization: { type: mongoose.Schema.Types.ObjectId, ref: "Organization", required: true },
