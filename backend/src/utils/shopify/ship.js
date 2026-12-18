@@ -1283,7 +1283,10 @@ async function cancelShipment(order, { force = false, courierDone = "" } = {}) {
     throw new Error(
       "Easy Ship pickups are cancelled or rescheduled in Seller Central",
     );
-  if (["shipped", "delivered", "rto"].includes(order.status))
+  // A fulfilment made outside OrdexaGo (in Shopify, e.g. by a seller with their own AWB) can be undone while it's
+  // Shipped; a shipment booked here with a courier only before it leaves.
+  const outside = !sh.account && !["amazon_easyship", "amazon_flex"].includes(sh.carrier);
+  if (["delivered", "rto"].includes(order.status) || (order.status === "shipped" && !outside))
     throw new Error("The shipment has already left; raise it with the courier");
   const acc = sh.account ? await CourierAccount.findById(sh.account) : null;
   const was = `${sh.courierName || ""} ${sh.awb}`.trim();
