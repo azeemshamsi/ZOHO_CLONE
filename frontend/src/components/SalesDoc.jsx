@@ -705,6 +705,18 @@ export function DocForm({ kind, recurring = false }) {
 
   // Amount being typed per line (the rate follows it); cleared when the box is left.
   const [amtEdit, setAmtEdit] = useState({});
+  // Bills from an unregistered vendor (no GSTIN): no GST on the lines, and the Bill# comes from the company's own
+  // consecutive URD series when left empty (unregistered suppliers give no invoice number).
+  const isUrd = (c) => kind.key === "bill" && !!c && !String(c.gstin || "").trim() && c.gstTreatment !== "overseas";
+  const urd = isUrd(customers.find((x) => x._id === form?.customer));
+  const [urdNext, setUrdNext] = useState("");
+  useEffect(() => {
+    if (!urd || id) return setUrdNext("");
+    api
+      .get("/bills/next-unregistered-number", { params: { date: form?.date } })
+      .then((r) => setUrdNext(r.data.number))
+      .catch(() => setUrdNext(""));
+  }, [urd, id, form?.date]);
   if (!form) return <Spinner />;
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
   const customer = customers.find((c) => c._id === form.customer);
@@ -717,6 +729,7 @@ export function DocForm({ kind, recurring = false }) {
     const c = customers.find((x) => x._id === e.target.value);
     setForm({
       ...form,
+      ...(isUrd(c) ? { lineItems: form.lineItems.map((l) => ({ ...l, taxRate: 0 })) } : {}),
       customer: e.target.value,
       invoice: "",
       ...addressesFor(c),
@@ -745,7 +758,7 @@ export function DocForm({ kind, recurring = false }) {
       hsnSac: it.hsnSac,
       unit: it.unit,
       rate,
-      taxRate: it.taxRate,
+      taxRate: urd ? 0 : it.taxRate,
     });
   };
 
@@ -1300,14 +1313,18 @@ export function DocForm({ kind, recurring = false }) {
           {!recurring && (
             <>
               <div className="row-2">
-                <Field label={kind.numberLabel} required>
+                <Field label={kind.numberLabel} required={!urd} hint={urd && !id ? "Unregistered vendor: leave empty for the next number of your URD series" : undefined}>
                   <input
                     value={form.number}
-                    required={kind.numberAuto === false}
+                    required={kind.numberAuto === false && !urd}
                     placeholder={
-                      kind.numberAuto === false
-                        ? ""
-                        : autoNumber || "Auto-generated"
+                      urd
+                        ? urdNext
+                          ? `Automatic: ${urdNext}`
+                          : "Automatic (URD series)"
+                        : kind.numberAuto === false
+                          ? ""
+                          : autoNumber || "Auto-generated"
                     }
                     onChange={set("number")}
                   />
@@ -1590,7 +1607,7 @@ export function DocForm({ kind, recurring = false }) {
           type="button"
           className="link-btn add-row"
           onClick={() =>
-            setForm({ ...form, lineItems: [...form.lineItems, blankLine()] })
+            setForm({ ...form, lineItems: [...form.lineItems, { ...blankLine(), ...(urd ? { taxRate: 0 } : {}) }] })
           }
         >
           <Icon name="plus" size={14} /> Add another line
