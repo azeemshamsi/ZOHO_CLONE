@@ -5,6 +5,7 @@ import { money } from "../lib/format";
 import { PageHeader, Confirm, toast } from "../components/ui";
 import { useAuth } from "../lib/auth";
 import { MarketplaceSelect, ScanHistory } from "./AwbScan";
+import SearchSelect from "../components/SearchSelect";
 
 // Short beep: high for success, low for a problem.
 export function beep(ok) {
@@ -215,7 +216,7 @@ export function ReturnScan() {
     const shown = codes[0];
     try {
       const { data } = await api.post("/shopify/returns/scan", { codes, channel: channelRef.current });
-      const kind = data.already ? "warn" : "ok";
+      const kind = data.already || data.needsItems ? "warn" : "ok";
       beep(!data.already);
       setLog((l) => [{ code: data.order?.awb && codes.includes(data.order.awb) ? data.order.awb : shown, kind, ...data, at }, ...l].slice(0, 50));
       if (data.pending && data.order?._id) follow(data.order._id, at);
@@ -274,6 +275,13 @@ export function ReturnScan() {
                   </div>
                 )}
                 {x.warning && <div className="small text-amber">{x.warning}</div>}
+                {x.needsItems && !x.stockDone && (
+                  <StockBackForm
+                    entry={x}
+                    onDone={(msg) => setLog((l) => l.map((y) => (y === x ? { ...y, stockDone: msg } : y)))}
+                  />
+                )}
+                {x.stockDone && <div className="small text-paid">{x.stockDone}</div>}
                 {x.pending && !x.sync && <div className="muted small">Updating Shopify and the books…</div>}
                 {x.sync?.state === "done" && <div className="small text-paid">{x.sync.creditNoteNumber ? `Credit note ${x.sync.creditNoteNumber} made` : "Shopify updated"}{x.sync.message ? ` · ${x.sync.message}` : ""}</div>}
                 {x.sync?.state === "error" && <div className="small text-amber">{x.sync.message} — scan again to retry</div>}
@@ -296,6 +304,62 @@ export function ReturnScan() {
 
 // Returns whose credit note didn't put the stock back (before 16 Dec 2026 only Shopify-synced products came back):
 // check, then put the stock back with an inventory adjustment per order (admins).
+// A marketplace return OrdexaGo knows nothing about: staff enter the order ID and the product(s) that came back,
+// and the stock goes back once (the order's refund in a later daily upload / month-end import won't add it again).
+function StockBackForm({ entry, onDone }) {
+  const [items, setItems] = useState(null);
+  const [orderId, setOrderId] = useState(entry.orderId || "");
+  const [rows, setRows] = useState([{ item: "", quantity: 1 }]);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    api.get("/shopify/returns/stock-items").then((r) => setItems(r.data)).catch((e) => toast(errMsg(e), "error"));
+  }, []);
+  const options = (items || []).map((i) => ({ value: i._id, label: i.name, sub: i.sku || "", search: `${i.sku} ${i.other}` }));
+  const save = async () => {
+    const lines = rows.filter((r) => r.item).map((r) => ({ item: r.item, quantity: Number(r.quantity) || 1 }));
+    if (!orderId.trim()) return toast("Enter the order ID printed on the parcel's label", "error");
+    if (!lines.length) return toast("Choose the product that came back", "error");
+    setBusy(true);
+    try {
+      const { data } = await api.post("/shopify/returns/stock-back", { channel: entry.channel || "other", orderId: orderId.trim(), code: entry.code || "", lines });
+      toast(data.message);
+      onDone(data.message);
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+    setBusy(false);
+  };
+  return (
+    <div className="card" style={{ marginTop: 8, padding: 10, borderColor: "var(--amber, #d97706)" }}>
+      <div className="small" style={{ fontWeight: 600, marginBottom: 6 }}>Put this return back in stock — OrdexaGo doesn't know its product</div>
+      <label className="small" style={{ display: "block", marginBottom: 6 }}>
+        Order ID (on the label)
+        <input value={orderId} onChange={(e) => setOrderId(e.target.value)} placeholder="e.g. 408-1424572-7127528 / OD…" />
+      </label>
+      {!items ? (
+        <div className="muted small">Loading products…</div>
+      ) : (
+        rows.map((r, i) => (
+          <div key={i} style={{ display: "flex", gap: 6, marginBottom: 6, alignItems: "center" }}>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <SearchSelect value={r.item} options={options} onChange={(v) => setRows(rows.map((x, j) => (j === i ? { ...x, item: v } : x)))} placeholder="Type the product's name or SKU…" />
+            </div>
+            <input type="number" min="1" value={r.quantity} onChange={(e) => setRows(rows.map((x, j) => (j === i ? { ...x, quantity: e.target.value } : x)))} style={{ width: 70 }} aria-label="Quantity" />
+          </div>
+        ))
+      )}
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <button type="button" className="btn btn-sm" onClick={() => setRows([...rows, { item: "", quantity: 1 }])}>
+          + Another product
+        </button>
+        <button type="button" className="btn btn-sm btn-primary" disabled={busy || !items} onClick={save}>
+          {busy ? "Saving…" : "Put back in stock"}
+        </button>
+      </div>
+    </div>
+  );
+}
+
 function NoStockBack() {
   const { user } = useAuth();
   const admin = user?.superadmin || ["admin", "owner"].includes(user?.role);

@@ -227,3 +227,34 @@ test("return of an order shipped before the daily uploads: waits for the scan, c
   assert.equal((await MS.backOnScan([org], ["408-1424572-7127528"], ctx.user)).done.length, 1);
   assert.equal(adjustments.length, n + 1);
 });
+
+test("return scanned before its refund came in: the refund's upload puts the stock back at once", async () => {
+  const RS = install(require("../src/models/ReturnScan"));
+  install(require("../src/models/ShopifyStore"));
+  RS.push({ organization: org, code: "405-5555555-0000001", at: new Date(), channel: "amazon" });
+  const rows = [{ "Seller Gstin": G, "Transaction Type": "Refund", "Order Id": "405-5555555-0000001", "Shipment Item Id": "S88", Quantity: 1, Sku: "AFR9591", "Credit Note No": "KNSF-C-900", "Credit Note Date": "17/12/26 09:00" }];
+  const n = adjustments.length;
+  const r = await MS.apply(ctx, (await MS.preview(org, file(rows))).planId);
+  assert.equal(r.back, 1);
+  assert.equal(lines.find((x) => x.orderId === "405-5555555-0000001").state, "back");
+  assert.equal(adjustments.length, n + 1);
+  // the refund uploaded again: nothing more
+  await MS.apply(ctx, (await MS.preview(org, file(rows))).planId);
+  assert.equal(adjustments.length, n + 1);
+});
+
+test("marketplace return OrdexaGo knows nothing about: staff enter the product, stock back once; the later refund adds nothing", async () => {
+  const n = adjustments.length;
+  const r = await MS.manualBack(org, { source: "amazon", orderId: "171-0000000-0000009", code: "ATS99", lines: [{ item: String(A), quantity: 2 }], user: ctx.user });
+  assert.equal(r.via, "entered");
+  assert.deepEqual(adjustments.at(-1).lines, [{ item: String(A), quantityAdjusted: 2 }]);
+  assert.equal(adjustments.at(-1).reason, "Sales return");
+  await assert.rejects(MS.manualBack(org, { source: "amazon", orderId: "171-0000000-0000009", lines: [{ item: String(A), quantity: 2 }], user: ctx.user }), /already back/);
+  const rows = [{ "Seller Gstin": G, "Transaction Type": "Refund", "Order Id": "171-0000000-0000009", "Shipment Item Id": "S99", Quantity: 2, Sku: "AFR1449A", "Credit Note No": "KNSF-C-901", "Credit Note Date": "18/12/26 09:00" }];
+  const p = await MS.preview(org, file(rows));
+  assert.equal(p.waitForScan.lines, 0);
+  await MS.apply(ctx, p.planId);
+  assert.equal(adjustments.length, n + 1);
+  assert.ok(!imp.runs.at(-1).cnCarry.size, "its credit note carries no product");
+  assert.ok((await MS.handledLines(org, ["171-0000000-0000009"])).has(MS.lineKey("171-0000000-0000009", "SOME-AMAZON-SKU")), "month-end import: money-only");
+});
