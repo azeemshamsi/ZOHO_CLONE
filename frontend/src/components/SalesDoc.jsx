@@ -713,10 +713,10 @@ export function DocForm({ kind, recurring = false }) {
   useEffect(() => {
     if (!urd || id) return setUrdNext("");
     api
-      .get("/bills/next-unregistered-number", { params: { date: form?.date } })
+      .get("/bills/next-unregistered-number")
       .then((r) => setUrdNext(r.data.number))
       .catch(() => setUrdNext(""));
-  }, [urd, id, form?.date]);
+  }, [urd, id]);
   if (!form) return <Spinner />;
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
   const customer = customers.find((c) => c._id === form.customer);
@@ -1313,7 +1313,7 @@ export function DocForm({ kind, recurring = false }) {
           {!recurring && (
             <>
               <div className="row-2">
-                <Field label={kind.numberLabel} required={!urd} hint={urd && !id ? "Unregistered vendor: leave empty for the next number of your URD series" : undefined}>
+                <Field label={kind.numberLabel} required={!urd} hint={urd && !id ? "Unregistered vendor: leave empty for the next number in your unregistered-purchase series" : undefined}>
                   <input
                     value={form.number}
                     required={kind.numberAuto === false && !urd}
@@ -1321,7 +1321,7 @@ export function DocForm({ kind, recurring = false }) {
                       urd
                         ? urdNext
                           ? `Automatic: ${urdNext}`
-                          : "Automatic (URD series)"
+                          : "Automatic"
                         : kind.numberAuto === false
                           ? ""
                           : autoNumber || "Auto-generated"
