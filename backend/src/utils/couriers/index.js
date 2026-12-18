@@ -817,7 +817,12 @@ const CARGO_TRACK = (awb) => `https://app-cargo.shiprocket.in/tracking/${encodeU
 const cargoEmail = (v) => (/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(String(v || "").trim()) ? String(v).trim() : "");
 const cargoErr = (d) => {
   if (!d || typeof d !== "object") return String(d || "");
-  if (d.message || d.detail || d.error) return String(d.message || d.detail || d.error);
+  const flat = (v) => (Array.isArray(v) ? v.map(flat).join(", ") : v && typeof v === "object" ? Object.entries(v).map(([k, x]) => `${k}: ${flat(x)}`).join("; ") : String(v));
+  const head = d.message || d.detail || d.error;
+  // "Validation failed" alone says nothing: add the field errors that come with it
+  const more = ["errors", "error_details", "errors_list", "data", "non_field_errors"].map((k) => d[k]).filter((v) => v && typeof v === "object");
+  if (head && typeof head !== "object") return `${head}${more.length ? ` — ${more.map(flat).join("; ")}` : ""}`.slice(0, 500);
+  if (head) return flat(head).slice(0, 500);
   return Object.entries(d)
     .filter(([k]) => k !== "success")
     .map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(", ") : typeof v === "object" ? JSON.stringify(v) : v}`)
@@ -966,6 +971,7 @@ const shiprocket_cargo = {
         invoice_date: today,
         pickup_date_time: pickupAt,
         ...(s.cod ? { cod_amount: r2(s.codAmount) } : {}),
+        supporting_docs: [],
         source: "API",
       },
     });
