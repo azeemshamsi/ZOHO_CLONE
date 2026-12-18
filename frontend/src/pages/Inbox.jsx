@@ -860,7 +860,7 @@ export default function Inbox() {
   const [startOpen, setStartOpen] = useState(false);
 
   const load = () =>
-    Promise.all([api.get("/inbox/conversations", { params: { channel, filter, status, q: dq, label } }), api.get("/inbox/summary")]).then(([a, b]) => {
+    Promise.all([api.get("/inbox/conversations", { params: { channel, filter, status: dq ? "" : status, q: dq, label } }), api.get("/inbox/summary")]).then(([a, b]) => {
       setList(a.data);
       setSummary(b.data);
     });
@@ -912,9 +912,12 @@ export default function Inbox() {
           {[["", "All"], ["unread", "Unread"], ["mine", "Mine"], ["unassigned", "Unassigned"], ["important", "★ Important"], ["delivery", `🚚 Delivery${summary?.counts?.delivery ? ` (${summary.counts.delivery})` : ""}`]].map(([k, l]) => (
             <button key={k} className={filter === k ? "on" : ""} onClick={() => setFilter(k)}>{l}</button>
           ))}
-          <select className="inline-select" value={status} onChange={(e) => setStatus(e.target.value)}>
+        </div>
+        {/* Status and label on their own row, so they're always in view (closed / resolved chats are found here) */}
+        <div className="inbox-status">
+          <select className="inline-select" value={status} onChange={(e) => setStatus(e.target.value)} aria-label="Filter by status">
             {STATUSES.map(([k, l]) => <option key={k} value={k}>{l.replace(/ \(.*\)/, "")}{summary?.counts?.[k] != null ? ` (${summary.counts[k]})` : ""}</option>)}
-            <option value="">Any status</option>
+            <option value="">All chats (any status)</option>
           </select>
           <select className="inline-select" value={label} onChange={(e) => setLabel(e.target.value)} aria-label="Filter by label">
             <option value="">Any label</option>
