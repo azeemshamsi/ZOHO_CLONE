@@ -177,3 +177,11 @@ test("linking a marketplace SKU: saved on the product, taken off any other, trac
   await MS.link(org, "flipkart", "FK-CHAIR", String(X));
   assert.deepEqual(items.find((i) => i._id === X).flipkartSkus, ["FK-CHAIR"]);
 });
+
+test("daily stock upload: files sent as data URLs are decoded (the page's FileReader format)", () => {
+  const { decode } = require("../src/routes/dailyStock");
+  const raw = Buffer.from("PK\x03\x04 hello");
+  const [f] = decode([{ name: "a.xlsx", data: `data:application/vnd.openxmlformats-officedocument.spreadsheetml.sheet;base64,${raw.toString("base64")}` }]);
+  assert.deepEqual(f.data, raw);
+  assert.deepEqual(decode([{ name: "b.csv", data: raw.toString("base64") }])[0].data, raw);
+});
