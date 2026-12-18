@@ -899,6 +899,9 @@ const shiprocket_cargo = {
     const today = ymd(new Date());
     const invNo = String(s.invoiceNumber || s.reference).slice(0, 20);
     const mode = String(acc.options?.cargoMode || "surface").toLowerCase();
+    // Cargo needs the invoice copy as a link it can download (supporting_docs): a signed, 30-day link to the PDF.
+    if (!s.invoiceId || !s.invoiceOrg) throw new Error("Shiprocket Cargo needs the invoice copy — create the invoice for this order first, then book");
+    const docs = [require("../docLinks").urlFor(s.invoiceOrg, "invoice", s.invoiceId, 30)];
     const o = await this.call(acc, "/api/external/order_creation/", {
       method: "POST",
       json: {
@@ -938,9 +941,7 @@ const shiprocket_cargo = {
         po_no: null,
         po_expiry_date: null,
         is_appointment_taken: false,
-        // Cargo's API now insists on this key (Dec 2026: "supporting_docs: This field is required"); documents are
-        // optional — the invoice is uploaded in the Cargo dashboard when a lane asks for it.
-        supporting_docs: [],
+        supporting_docs: docs,
         source: "API",
       },
     });
@@ -971,7 +972,7 @@ const shiprocket_cargo = {
         invoice_date: today,
         pickup_date_time: pickupAt,
         ...(s.cod ? { cod_amount: r2(s.codAmount) } : {}),
-        supporting_docs: [],
+        supporting_docs: docs,
         source: "API",
       },
     });
@@ -1323,6 +1324,8 @@ function shipmentFrom(order, org, pkg, itemMap = new Map()) {
     prepaidAmount: r2(order.prepaidAmount || 0),
     value: r2(order.total),
     invoiceNumber: order.invoiceNumber || "",
+    invoiceId: order.invoice ? String(order.invoice) : "",
+    invoiceOrg: String(order.invoiceOrg || org._id || ""),
     description: items.map((i) => i.name).join(", ").slice(0, 100) || "Goods",
     items,
     weight: Number(pkg.weight) || 0.5,
