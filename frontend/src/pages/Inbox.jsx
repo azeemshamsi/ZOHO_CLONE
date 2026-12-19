@@ -243,6 +243,12 @@ function TemplatePicker({ open, onClose, onSend }) {
   );
 }
 
+// M9: what the customer wants (set from their words, by the AI summary, or by staff)
+export const INTENTS = { complaint: ["Complaint", "pill-red"], return: ["Return / refund", "pill-amber"], order_status: ["Order status", ""], payment: ["Payment", ""], buying: ["Buying", "pill-green"], other: ["Other", ""] };
+const toLocalInput = (d) => {
+  const x = new Date(d);
+  return new Date(x.getTime() - x.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+};
 const STATUSES = [["open", "Open"], ["pending", "Pending (waiting on customer)"], ["resolved", "Resolved"], ["closed", "Closed"]];
 const labelClass = (labels, t) => {
   const l = (labels || []).find((x) => x.name === t);
@@ -372,7 +378,36 @@ function PaymentLinks({ conv, version }) {
   );
 }
 
-function OrdersPanel({ conv, onAssign, onStatus, onTags, onImportant, users, labels, onLabels, writable, payVersion }) {
+function FollowUp({ conv, writable, onChange }) {
+  const f = conv.followUp?.at && !conv.followUp.done ? conv.followUp : null;
+  const [at, setAt] = useState(() => toLocalInput(Date.now() + 24 * 3600000));
+  const [note, setNote] = useState("");
+  if (f)
+    return (
+      <div className={`followup-box ${new Date(f.at) <= new Date() ? "due" : ""}`}>
+        <div className="small"><strong>⏰ Follow up {new Date(f.at) <= new Date() ? "now (due " : "on "}{fullTime(f.at)}{new Date(f.at) <= new Date() ? ")" : ""}</strong></div>
+        {f.note && <div className="small">{f.note}</div>}
+        <div className="muted small">Set by {f.by || "staff"}</div>
+        {writable && (
+          <div className="row-actions" style={{ marginTop: 6 }}>
+            <button className="btn btn-sm btn-primary" onClick={() => onChange({ followUpDone: true })}>Done</button>
+            <button className="btn btn-sm btn-ghost" onClick={() => onChange({ followUp: null })}>Remove</button>
+          </div>
+        )}
+      </div>
+    );
+  if (!writable) return null;
+  return (
+    <details className="followup-set">
+      <summary className="label-sm">⏰ Set a follow-up reminder</summary>
+      <Field label="When"><input type="datetime-local" value={at} onChange={(e) => setAt(e.target.value)} /></Field>
+      <Field label="Note"><input value={note} maxLength={300} onChange={(e) => setNote(e.target.value)} placeholder="Call back about the sofa size" /></Field>
+      <button className="btn btn-sm" disabled={!at} onClick={() => onChange({ followUp: { at: new Date(at).toISOString(), note } })}>Set Reminder</button>
+    </details>
+  );
+}
+
+function OrdersPanel({ conv, onAssign, onStatus, onTags, onImportant, onFollowUp, users, labels, onLabels, writable, payVersion }) {
   const [d, setD] = useState(null);
   const [tag, setTag] = useState("");
   const [manage, setManage] = useState(false);
@@ -408,6 +443,17 @@ function OrdersPanel({ conv, onAssign, onStatus, onTags, onImportant, users, lab
           {STATUSES.map(([k, l]) => <option key={k} value={k}>{l}</option>)}
         </select>
       </Field>
+      <FollowUp conv={conv} writable={writable} onChange={onFollowUp} />
+      {can(user, "store_orders.new_order", "full") && (
+        <Link
+          className="btn btn-sm"
+          style={{ margin: "6px 0" }}
+          to="/shopify-orders/new"
+          state={{ fromChat: { customer: ct.name || "", phone: ct.phone ? String(ct.phone).replace(/^91(?=\d{10}$)/, "") : "", email: ct.email || "", address: { name: ct.name || "", phone: ct.phone || "" }, items: [] } }}
+        >
+          Create Order for {String(nameOf(conv)).split(" ")[0] || "this customer"}
+        </Link>
+      )}
       <label className="switch-row" style={{ margin: "4px 0 10px" }}>
         <input type="checkbox" checked={!!conv.important} disabled={!writable} onChange={(e) => onImportant(e.target.checked)} /> ★ Mark as important
       </label>
@@ -611,6 +657,18 @@ function Thread({ id, onChanged, users, onBack, labels, onLabels }) {
     }
     setBusy(false);
   };
+  const [sumBusy, setSumBusy] = useState(false);
+  const summarise = async () => {
+    setSumBusy(true);
+    try {
+      await api.post(`/inbox/conversations/${id}/ai-summary`);
+      await load();
+      onChanged();
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+    setSumBusy(false);
+  };
   const aiDraft = async () => {
     setAiBusy(true);
     try {
@@ -672,6 +730,20 @@ function Thread({ id, onChanged, users, onBack, labels, onLabels }) {
               </div>
             </div>
             {writable && <button className="btn btn-sm" onClick={() => update({ clearDelivery: true })} title="Customer contacted — remove the highlight">Done</button>}
+          </div>
+        )}
+        <div className="chat-insight">
+          <select className="inline-select" value={conv.intent || ""} disabled={!writable} onChange={(e) => update({ intent: e.target.value })} aria-label="What the customer wants">
+            <option value="">What they want: —</option>
+            {Object.entries(INTENTS).map(([k, [l]]) => <option key={k} value={k}>{l}</option>)}
+          </select>
+          {conv.aiSummary?.text ? <span className="small chat-summary" title={`AI summary, ${fullTime(conv.aiSummary.at)}`}>🤖 {conv.aiSummary.text}</span> : <span className="muted small">No summary yet</span>}
+          <button className="btn btn-sm btn-ghost" disabled={sumBusy} onClick={summarise}>{sumBusy ? "Summarising…" : conv.aiSummary?.text ? "Update Summary" : "Summarise"}</button>
+        </div>
+        {conv.followUp?.at && !conv.followUp.done && new Date(conv.followUp.at) <= new Date() && (
+          <div className="delivery-banner followup" role="status">
+            <div><strong>⏰ Follow-up due</strong>{conv.followUp.note && <div className="small">{conv.followUp.note}</div>}</div>
+            {writable && <button className="btn btn-sm" onClick={() => update({ followUpDone: true })}>Done</button>}
           </div>
         )}
         <div className="thread-body">
@@ -809,7 +881,7 @@ function Thread({ id, onChanged, users, onBack, labels, onLabels }) {
         />
       </div>
       <aside className="inbox-side">
-        <OrdersPanel conv={conv} users={users} labels={labels} onLabels={onLabels} writable={writable} onAssign={(v) => update({ assignedTo: v })} onStatus={(v) => update({ status: v })} onImportant={(v) => update({ important: v })} onTags={(tags) => update({ tags })} payVersion={payVersion} />
+        <OrdersPanel conv={conv} users={users} labels={labels} onLabels={onLabels} writable={writable} onAssign={(v) => update({ assignedTo: v })} onStatus={(v) => update({ status: v })} onImportant={(v) => update({ important: v })} onTags={(tags) => update({ tags })} onFollowUp={update} payVersion={payVersion} />
       </aside>
     </div>
   );
@@ -851,6 +923,7 @@ export default function Inbox() {
   const [filter, setFilter] = useState("");
   const [status, setStatus] = useState("open");
   const [label, setLabel] = useState("");
+  const [intent, setIntent] = useState("");
   const [labels, setLabels] = useState([]);
   const [q, setQ] = useState("");
   const dq = useDebounced(q, 300);
@@ -860,7 +933,7 @@ export default function Inbox() {
   const [startOpen, setStartOpen] = useState(false);
 
   const load = () =>
-    Promise.all([api.get("/inbox/conversations", { params: { channel, filter, status: dq ? "" : status, q: dq, label } }), api.get("/inbox/summary")]).then(([a, b]) => {
+    Promise.all([api.get("/inbox/conversations", { params: { channel, filter, status: dq || filter === "followups" ? "" : status, q: dq, label, intent } }), api.get("/inbox/summary")]).then(([a, b]) => {
       setList(a.data);
       setSummary(b.data);
     });
@@ -870,7 +943,7 @@ export default function Inbox() {
       load().catch(() => {});
     }, 10000);
     return () => clearInterval(t);
-  }, [channel, filter, status, dq, label]);
+  }, [channel, filter, status, dq, label, intent]);
   useEffect(() => {
     api.get("/inbox/users").then((r) => setUsers(r.data)).catch(() => {});
     api.get("/inbox/labels").then((r) => setLabels(r.data)).catch(() => {});
@@ -909,7 +982,7 @@ export default function Inbox() {
           ))}
         </div>
         <div className="seg inbox-seg">
-          {[["", "All"], ["unread", "Unread"], ["mine", "Mine"], ["unassigned", "Unassigned"], ["important", "★ Important"], ["delivery", `🚚 Delivery${summary?.counts?.delivery ? ` (${summary.counts.delivery})` : ""}`]].map(([k, l]) => (
+          {[["", "All"], ["unread", "Unread"], ["mine", "Mine"], ["unassigned", "Unassigned"], ["important", "★ Important"], ["delivery", `🚚 Delivery${summary?.counts?.delivery ? ` (${summary.counts.delivery})` : ""}`], ["followups", `⏰ Follow-ups${summary?.counts?.followupsDue ? ` (${summary.counts.followupsDue} due)` : summary?.counts?.followups ? ` (${summary.counts.followups})` : ""}`]].map(([k, l]) => (
             <button key={k} className={filter === k ? "on" : ""} onClick={() => setFilter(k)}>{l}</button>
           ))}
         </div>
@@ -923,7 +996,20 @@ export default function Inbox() {
             <option value="">Any label</option>
             {labels.map((l) => <option key={l.name} value={l.name}>{l.name}</option>)}
           </select>
+          <select className="inline-select" value={intent} onChange={(e) => setIntent(e.target.value)} aria-label="Filter by what they want">
+            <option value="">Any need</option>
+            {Object.entries(INTENTS).map(([k, [l]]) => <option key={k} value={k}>{l}</option>)}
+          </select>
+          <Link className="small" to="/inbox/team" style={{ alignSelf: "center", whiteSpace: "nowrap" }}>Team</Link>
         </div>
+        {Object.keys(summary?.perAgent || {}).length > 0 && (
+          <div className="agent-unread small muted">
+            Unread by person:{" "}
+            {Object.entries(summary.perAgent).map(([uid, n]) => (
+              <span key={uid} className="chip">{users.find((u) => u._id === uid)?.name || "Staff"} {n}</span>
+            ))}
+          </div>
+        )}
         <div className="conv-list">
           {!list ? (
             <Spinner />
@@ -940,8 +1026,10 @@ export default function Inbox() {
                   </div>
                   {c.deliveryAlert?.kind && <div className={`delivery-badge ${c.deliveryAlert.kind}`}>{deliveryText(c.deliveryAlert)}</div>}
                   <div className="conv-prev ellipsis">{c.subject ? <strong>{c.subject} · </strong> : null}{c.lastMessagePreview}</div>
-                  {(c.tags?.length > 0 || c.assignedTo) && (
+                  {(c.tags?.length > 0 || c.assignedTo || c.intent || (c.followUp?.at && !c.followUp.done)) && (
                     <div className="conv-tags">
+                      {c.intent && INTENTS[c.intent] && <span className={`chip ${INTENTS[c.intent][1]}`}>{INTENTS[c.intent][0]}</span>}
+                      {c.followUp?.at && !c.followUp.done && <span className={`chip ${new Date(c.followUp.at) <= new Date() ? "pill-red" : ""}`}>⏰ {fullTime(c.followUp.at)}</span>}
                       {c.tags?.slice(0, 3).map((t) => <span key={t} className={`chip ${labelClass(labels, t)}`}>{t}</span>)}
                       {c.assignedTo && <span className="chip">{users.find((u) => u._id === c.assignedTo)?.name || "Assigned"}</span>}
                     </div>

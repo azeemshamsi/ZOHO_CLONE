@@ -218,6 +218,8 @@ async function afterInbound(org, convId, msg, ev, i) {
     const handled = await require("./orderUpdates").handleButton(org, conv, msg, ev).catch((e) => (console.error(`[inbox] button: ${e.message}`), false));
     if (handled) return;
   }
+  // M9: intent from the words, and auto-assign in turn (before auto-replies, which may hand over to staff)
+  await require("./inboxTeam").onInbound(org, conv, msg).catch((e) => console.error(`[inbox] team: ${e.message}`));
   await require("./autoReply").handle(org, conv, msg, { cfg, integration: i });
 }
 

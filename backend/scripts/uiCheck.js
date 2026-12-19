@@ -438,6 +438,10 @@ async function main() {
     await page.goto(`${APP}/marketing/tracking-page`, { waitUntil: "networkidle" });
     check("M8 Tracking page: settings page with ratings", (await page.getByText("Google review link").isVisible()) && (await page.getByText("Latest delivery ratings").isVisible()));
     await shot("m8-tracking-page");
+    // M9: inbox team page
+    await page.goto(`${APP}/inbox/team`, { waitUntil: "networkidle" });
+    check("M9 Inbox team: statistics, auto-assign, Meta callbacks", (await page.getByText("Typical first reply").first().isVisible()) && (await page.getByText(/Give each new unassigned chat/).isVisible()) && (await page.getByText("Meta data requests").isVisible()));
+    await shot("m9-inbox-team");
     // Milestone 3: QC overdue tab on the returns board
     await page.goto(`${APP}/customer-app`, { waitUntil: "networkidle" });
     const qo = page.getByRole("button", { name: /QC overdue/ });
