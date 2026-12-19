@@ -15,6 +15,12 @@ const recipientSchema = new mongoose.Schema(
     attempts: { type: Number, default: 0 },
     nextTryAt: Date,
     sentAt: Date,
+    // M6 email tracking: opens (image loaded) and clicks (tracked links); links = hashes of the addresses in the email
+    openedAt: Date,
+    opens: { type: Number, default: 0 },
+    clickedAt: Date,
+    clicks: { type: Number, default: 0 },
+    links: { type: [String], default: undefined },
   },
   { timestamps: true }
 );

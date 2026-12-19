@@ -27,6 +27,7 @@ const stepSchema = new mongoose.Schema(
     // email
     subject: String,
     html: String,
+    emailTemplate: String, // M6: a designed email (EmailTemplate id) instead of subject + html
     // tag (the order's Shopify / OrdexaGo tag)
     tag: String,
     // branch: test → go to `yes` / `no` (step numbers, 1-based; 0 = end)

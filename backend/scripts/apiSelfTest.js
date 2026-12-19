@@ -1049,6 +1049,44 @@ async function main() {
       await mc("POST", `/${rule.body._id}/archive`);
       await ShopifyOrder.updateOne({ _id: oc._id }, { $set: { status: "cancelled" } });
     }
+    /* ---- M6: designed marketing email ---- */
+    {
+      const me = async (method, path, body) => {
+        const r = await fetch(`http://127.0.0.1:${process.env.PORT || 8090}/api/marketing/email${path}`, { method, headers: { authorization: `Bearer ${tok}`, "content-type": "application/json", "x-org": String(org._id) }, body: body ? JSON.stringify(body) : undefined });
+        return { status: r.status, body: await r.json().catch(() => ({})) };
+      };
+      const st = await me("POST", "/templates", { starter: "shipped", name: `Self-test shipped ${runId}` });
+      check("M6 email: a design from the 'Shipped' starter", st.status === 201 && st.body.blocks.some((b) => b.type === "tracking"), `HTTP ${st.status}`);
+      const up = await me("PUT", `/templates/${st.body._id}`, { subject: "{{order_no}} shipped, {{first_name}}", blocks: [...st.body.blocks, { type: "button", label: "Shop", url: "https://example.com/shop" }, { type: "button", label: "x", url: "javascript:alert(1)" }] });
+      check("M6 email: blocks saved (a bad colour / block type would be refused)", up.status === 200 && up.body.blocks.length === st.body.blocks.length + 2, `HTTP ${up.status} ${up.body.message || ""}`);
+      const anyOrder = await require("../src/models/ShopifyOrder").findOne({ organization: org._id, channel: "shopify" }, { name: 1 }).lean();
+      const pv = await me("POST", "/preview", { id: st.body._id, orderName: anyOrder?.name || "" });
+      check("M6 email: preview filled from a real order; unsafe link left out", pv.status === 200 && pv.body.html.includes(`Order ${anyOrder?.name}`) && pv.body.subject.startsWith(anyOrder?.name || "#") && !/javascript:/.test(pv.body.html), `HTTP ${pv.status} ${pv.body.message || pv.body.subject}`);
+      const missing = await me("POST", "/preview", { id: st.body._id, orderName: "#NOPE-1" });
+      check("M6 email: preview with an unknown order → 404", missing.status === 404, `HTTP ${missing.status}`);
+      // tracking: a recipient made by hand with this email's link hashes
+      const CampaignRecipient = require("../src/models/CampaignRecipient");
+      const T = require("../src/utils/marketing/emailTrack");
+      const Dz = require("../src/utils/marketing/emailDesign");
+      const rcp = await CampaignRecipient.create({ organization: org._id, campaign: new (require("mongoose").Types.ObjectId)(), to: `m6${runId}@example.com`, status: "sent", channel: "email", links: [T.hash("https://example.com/shop")] });
+      const tk = Dz.token("c", rcp._id);
+      const base = `http://127.0.0.1:${process.env.PORT || 8090}/api/public/m`;
+      const ok = await fetch(`${base}/c/${tk}?u=${encodeURIComponent("https://example.com/shop")}`, { redirect: "manual" });
+      const evil = await fetch(`${base}/c/${tk}?u=${encodeURIComponent("https://evil.example/")}`, { redirect: "manual" });
+      const px = await fetch(`${base}/o/${tk}.gif`);
+      await new Promise((r) => setTimeout(r, 400));
+      const rc = await CampaignRecipient.findById(rcp._id).lean();
+      check("M6 email: a click on a link from the email redirects and counts; any other address → 404", ok.status === 302 && ok.headers.get("location") === "https://example.com/shop" && evil.status === 404 && rc.clicks === 1 && !!rc.clickedAt, `${ok.status} ${evil.status} clicks ${rc.clicks}`);
+      check("M6 email: the open pixel counts an open", px.status === 200 && rc.opens === 1 && !!rc.openedAt, `${px.status} opens ${rc.opens}`);
+      const bad = await fetch(`${base}/c/${tk.slice(0, -2)}xx?u=${encodeURIComponent("https://example.com/shop")}`, { redirect: "manual" });
+      check("M6 email: a changed token → 404", bad.status === 404, `${bad.status}`);
+      const supA = await me("POST", "/suppression", { email: `nomail${runId}@example.com`, note: "self-test" });
+      const supL = await me("GET", "/suppression");
+      check("M6 email: never-email list (staff add)", supA.status === 200 && supL.body.list.some((x) => x.value === `nomail${runId}@example.com`), `HTTP ${supA.status}`);
+      const sc = await me("GET", "/sender-check");
+      check("M6 email: sender domain check answers", [200, 400].includes(sc.status), `HTTP ${sc.status} ${JSON.stringify(sc.body).slice(0, 120)}`);
+      await me("POST", `/templates/${st.body._id}/archive`);
+    }
     /* ---- Connect with Amazon (OAuth): addresses, and a callback with a wrong state is refused ---- */
     {
       const u = await api2("GET", "/amazon-orders/oauth/uris");
