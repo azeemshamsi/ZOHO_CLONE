@@ -22,7 +22,10 @@ async function bookReverse(ctx, order, { accountId, reason = "", note = "", pkg 
     else throw new Error(`A reverse pickup is already booked: ${order.reverse.courierName} ${order.reverse.awb}`);
   }
   if (!["shipped", "delivered", "return_created"].includes(order.status)) throw new Error(`${order.name} is ${String(order.status).replace(/_/g, " ")}: a reverse pickup is for orders that reached the customer`);
-  if (order.channel && order.channel !== "shopify") throw new Error("Amazon and Flipkart returns are picked up by the marketplace");
+  // Amazon self-ship orders can be collected by your own courier; Easy Ship and Flipkart returns come back through
+  // the marketplace's own pickup.
+  if (order.channel === "amazon" ? order.amazon?.easyShip : order.channel && order.channel !== "shopify")
+    throw new Error(order.channel === "amazon" ? "Easy Ship returns are picked up by Amazon" : "Flipkart returns are picked up by Flipkart");
   const realAcc = await CourierAccount.findOne({ _id: accountId, organization: org, active: true });
   if (!realAcc) throw new Error("Choose a courier");
   // Back to where it was shipped from: the seller (their products) or you.
