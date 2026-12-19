@@ -79,6 +79,8 @@ async function senderFor(o, event) {
     const cfg = await peekConfig(org);
     const ev = cfg?.orderUpdates?.[event];
     if (!ev?.enabled || !ev.template) continue;
+    // M2: a journey made from this update's starter sends it instead (never both).
+    if ((await require("./flows").replacedUpdates(org)).has(event)) continue;
     const i = await integrationOf(org);
     if (!canWhatsApp(i)) continue;
     return { org, cfg, ev, i };

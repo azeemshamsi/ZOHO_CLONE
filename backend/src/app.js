@@ -178,6 +178,7 @@ app.use(
 );
 app.use("/api/inbox", auth, permit("inbox"), require("./routes/inbox"));
 app.use("/api/payment-links", auth, permit("sales.payments"), require("./routes/paymentLinks"));
+app.use("/api/marketing/flows", auth, permit("marketing"), require("./routes/journeysBuilder"));
 app.use(
   "/api/marketing",
   auth,

@@ -76,6 +76,8 @@ const configSchema = new mongoose.Schema(
     // WhatsApp journeys (utils/marketing/journeys.js): { welcome: { enabled, quiet, steps: [{ afterMin (after the
     //   previous step), template, language, params, headerParam, urlButtonParam }] }, winback: { … } }
     journeys: { type: mongoose.Schema.Types.Mixed, default: () => ({}) },
+    // M2: marketing messages from builder journeys per phone (order updates marked "transactional" don't count).
+    frequencyCap: { perDay: { type: Number, default: 1 }, perWeek: { type: Number, default: 3 } },
     contactsBuiltAt: Date, // MarketingContact list built from all store orders
   },
   { timestamps: true, minimize: false }

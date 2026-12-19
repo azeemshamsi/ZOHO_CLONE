@@ -22,11 +22,21 @@ const journeyRunSchema = new mongoose.Schema(
     credit: { type: mongoose.Schema.Types.Mixed }, // delivered journey: { amount, expiresAt, status added|failed, error, txId, at }
     cameBack: { type: String, default: "" }, // order placed while in the journey
     cameBackTotal: Number,
+    // M2 builder journeys: the Journey, the event that started it, a claim while a step runs, and how many times a
+    // send step was held back by the frequency cap.
+    flow: { type: mongoose.Schema.Types.ObjectId, ref: "Journey" },
+    event: { type: mongoose.Schema.Types.ObjectId, ref: "MarketingEvent" },
+    email: { type: String, default: "" },
+    lockUntil: Date,
+    held: { type: Number, default: 0 },
   },
   { timestamps: true }
 );
 journeyRunSchema.index({ organization: 1, state: 1, nextAt: 1 });
 journeyRunSchema.index({ organization: 1, journey: 1, phone: 1, state: 1 });
 journeyRunSchema.index({ organization: 1, journey: 1, createdAt: -1 });
+journeyRunSchema.index({ flow: 1, order: 1 });
+journeyRunSchema.index({ flow: 1, phone: 1, createdAt: -1 });
+journeyRunSchema.index({ organization: 1, phone: 1, state: 1 });
 
 module.exports = mongoose.model("JourneyRun", journeyRunSchema);
