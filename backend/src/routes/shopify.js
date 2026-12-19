@@ -476,6 +476,8 @@ const LIST_FIELDS = {
   invoiceOrg: 1,
   tags: 1,
   cancelledAt: 1,
+  returnCreditNote: 1,
+  cancelCreditNote: 1,
 };
 // The order list: filters, counts, sort and search from the in-memory index; only the page shown is read.
 router.get(
@@ -2497,6 +2499,23 @@ router.post(
     });
     require("../utils/shopify/orderIndex").forget(req.storeOrg);
     res.send({ ...o.toObject(), warning: r.warning });
+  }),
+);
+// Cancelled before dispatch: credit note for its invoice (stock back; COD invoice closed). For older cancellations.
+router.post(
+  "/orders/:id/cancel-credit-note",
+  ah(async (req, res) => {
+    const o = await ShopifyOrder.findOne({ _id: req.params.id, organization: req.storeOrg }).lean();
+    if (!o) throw new HttpError(404, "Order not found");
+    let r;
+    try {
+      r = await require("../utils/shopify/cancelCredit").creditForCancelled(o, { force: true });
+    } catch (e) {
+      throw new HttpError(400, e.message);
+    }
+    if (r.skipped) throw new HttpError(400, `No credit note made: ${r.skipped}`);
+    await audit.log(req, "cancel_credit_note", { target: o.name, meta: { creditNote: r.creditNote || "", linked: !!r.linked } });
+    res.send(r);
   }),
 );
 router.post(

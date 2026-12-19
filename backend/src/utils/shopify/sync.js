@@ -375,6 +375,7 @@ async function syncStore(store, { full = false } = {}) {
     }
     counts.delivered = await refreshDeliveries(store).catch((e) => (console.error(`Shopify delivery check failed: ${e.message}`), 0));
     counts.cancelled = await refreshCancels(store).catch((e) => (console.error(`Shopify cancel check failed: ${e.message}`), 0));
+    counts.cancelCredits = await require("./cancelCredit").sweep(store.organization).catch((e) => (console.error(`Cancel credit notes failed: ${e.message}`), 0));
     await ShopifyStore.updateOne({ _id: store._id }, { lastSyncAt: startedAt, connected: true, sync: { running: false, startedAt, finishedAt: new Date(), ...counts, error: "" } });
   } catch (e) {
     await ShopifyStore.updateOne({ _id: store._id }, { sync: { running: false, startedAt, finishedAt: new Date(), ...counts, error: e.message } });

@@ -2784,6 +2784,29 @@ function OrderModal({ id, couriers, onClose, onChanged, onShip, readOnly: roIn, 
                   Mark Return Created
                 </button>
               )}
+              {o.status === "cancelled" && o.invoice && o.cancelCreditNote?.number && (
+                <span className="small muted" title="The invoice is cancelled out and the stock is back">
+                  Credit note {o.cancelCreditNote.number} cancels invoice {o.invoiceNumber}
+                </span>
+              )}
+              {o.status === "cancelled" && o.invoice && !o.returnCreditNote && !readOnly && (
+                <button
+                  className="btn"
+                  disabled={busy}
+                  title="Cancelled before it left: a credit note for the whole invoice cancels the sale and its GST, and puts the stock back"
+                  onClick={() =>
+                    window.confirm(
+                      `Make a credit note for invoice ${o.invoiceNumber || ""}?\n\n${o.name} was cancelled before dispatch, so the whole invoice is cancelled out and its stock comes back. A COD invoice is closed by the credit; for a prepaid order the credit stays with the customer until you record the refund.`,
+                    ) &&
+                    act(
+                      () => api.post(`/shopify/orders/${o._id}/cancel-credit-note`),
+                      "Credit note made — stock is back",
+                    )
+                  }
+                >
+                  Create Credit Note
+                </button>
+              )}
               {["rto", "returned"].includes(o.status) &&
                 !readOnly &&
                 (!o.channel || o.channel === "shopify") && (

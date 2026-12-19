@@ -101,7 +101,7 @@ async function markReturnCreated(ctx, order, store, note = "") {
   return { warning };
 }
 
-async function creditNoteFor(ctx, order, store) {
+async function creditNoteFor(ctx, order, store, opts = {}) {
   const inv = await Invoice.findById(order.invoice).lean();
   if (!inv || ["void", "draft"].includes(inv.status)) return null;
   // Stock comes back for every stock-tracked product (not a marketplace seller's), whatever its Shopify setting.
@@ -117,14 +117,14 @@ async function creditNoteFor(ctx, order, store) {
     invoice: String(inv._id),
     date: iso,
     status: "open",
-    reason: "Sales Return",
+    reason: opts.reason || "Sales Return",
     placeOfSupply: inv.placeOfSupply,
     ...(inv.warehouse ? { warehouse: String(inv.warehouse) } : {}),
     ...(inv.branch ? { branch: String(inv.branch) } : {}),
     adjustment: inv.adjustment || 0,
     ...(inv.ledger ? { ledger: String(inv.ledger) } : {}),
     lineItems: inv.lineItems.map((l) => ({ item: l.item && restock.has(String(l.item)) ? String(l.item) : null, name: l.name, description: l.description || "", hsnSac: l.hsnSac || "", unit: l.unit || "", quantity: l.quantity, rate: l.rate, discount: l.discount || 0, taxRate: l.taxRate || 0, ...(l.account ? { account: l.account } : {}) })),
-    customerNotes: `Return of ${order.channel === "amazon" ? "Amazon" : order.channel === "flipkart" ? "Flipkart" : "Shopify"} order ${order.name}${order.shipment?.awb ? ` (AWB ${order.shipment.awb})` : ""}`,
+    customerNotes: opts.notes || `Return of ${order.channel === "amazon" ? "Amazon" : order.channel === "flipkart" ? "Flipkart" : "Shopify"} order ${order.name}${order.shipment?.awb ? ` (AWB ${order.shipment.awb})` : ""}`,
   });
   return cn;
 }
