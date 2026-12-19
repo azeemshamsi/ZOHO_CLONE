@@ -995,6 +995,23 @@ const MIGRATIONS = [
       L(`collections ${cols.join(",")}`.slice(0, 2500));
     },
   },
+  {
+    // COD orders cancelled before delivery (Shopify: "Voided", total 0) were shown as Prepaid ₹0. Only the payment
+    // label changes; the old values are kept in shopify_payment_backup first.
+    id: "2026-12-shopify-voided-cod",
+    run: async () => {
+      const ShopifyOrder = require("../models/ShopifyOrder");
+      const backup = mongoose.connection.db.collection("shopify_payment_backup");
+      const list = (await ShopifyOrder.find({ financialStatus: "VOIDED" }, { name: 1, organization: 1, paymentMode: 1, prepaidAmount: 1, codAmount: 1, total: 1 }).lean()).filter(
+        (o) => o.paymentMode === "prepaid" && !((o.prepaidAmount || 0) >= 0.5),
+      );
+      for (const o of list) {
+        await backup.updateOne({ _id: o._id }, { $set: { name: o.name, organization: o.organization, paymentMode: o.paymentMode, prepaidAmount: o.prepaidAmount, codAmount: o.codAmount, at: new Date() } }, { upsert: true });
+        await ShopifyOrder.updateOne({ _id: o._id }, { $set: { paymentMode: "cod", prepaidAmount: 0, codAmount: o.total || 0 } });
+      }
+      console.log(`Voided COD fix: ${list.length} order(s) set to COD (${list.map((o) => o.name).join(", ")})`);
+    },
+  },
 ];
 
 async function runMigrations() {
