@@ -139,6 +139,8 @@ const shopifyOrderSchema = new mongoose.Schema(
       at: Date,
     },
     statusChangedAt: Date,
+    // Picked from the racks (pick list): { at, by, lines: [{ item, rack (code, "" = not on a rack), qty }] }.
+    picked: { type: mongoose.Schema.Types.Mixed, default: undefined },
     // Customer-app API: the order's phone in one form (+91XXXXXXXXXX) for exact lookups, and every status
     // change with its time (courier "out for delivery" too).
     phoneNorm: { type: String, default: "" },

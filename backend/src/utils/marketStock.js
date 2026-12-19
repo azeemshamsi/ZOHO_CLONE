@@ -582,7 +582,7 @@ async function putBack(orgs, filter, { how, code = "", user } = {}) {
     try {
       const adj = await adjust({ org, user }, istDay(new Date()), "Sales return", `${ALL[ls[0].source] || "Marketplace"} return received ${[...new Set(ls.map((x) => x.orderId))].join(", ")} — ${how === "scan" ? "parcel scanned" : "marked received"}${ls.some((x) => x.refund?.creditNote) ? ` · credit note ${[...new Set(ls.map((x) => x.refund?.creditNote).filter(Boolean))].join(", ")}` : ""}`.slice(0, 200), ls.map((x) => ({ item: x.item, quantity: x.quantity })));
       await Line.updateMany({ _id: { $in: ls.map((x) => x._id) } }, { $set: { "back.adjustment": adj._id, "back.number": adj.number } });
-      done.push(...ls.map((x) => ({ orderId: x.orderId, name: x.name, quantity: x.quantity, adjustment: adj.number })));
+      done.push(...ls.map((x) => ({ orderId: x.orderId, name: x.name, quantity: x.quantity, adjustment: adj.number, item: String(x.item), org: String(org) })));
     } catch (e) {
       for (const x of ls) await Line.updateOne({ _id: x._id }, { $set: { state: x.was }, $unset: { back: 1 } });
       throw e;
@@ -630,7 +630,7 @@ async function manualBack(org, { source, orderId, code = "", lines, user }) {
   try {
     const adj = await adjust({ org, user }, istDay(new Date()), "Sales return", `${ALL[src]} return received ${oid} — scanned, products entered by ${user?.name || "staff"}${code && code !== oid ? ` · ${code}` : ""}`.slice(0, 200), ok.map((x) => ({ item: x.item, quantity: x.quantity })));
     await Line.updateMany({ _id: { $in: ok.map((x) => x.id) } }, { $set: { "back.adjustment": adj._id, "back.number": adj.number } });
-    return { done: ok.map((x) => ({ orderId: oid, name: x.name, quantity: x.quantity, adjustment: adj.number })), via: "entered" };
+    return { done: ok.map((x) => ({ orderId: oid, name: x.name, quantity: x.quantity, adjustment: adj.number, item: String(x.item), org: String(org) })), via: "entered" };
   } catch (e) {
     await Line.updateMany({ _id: { $in: ok.map((x) => x.id) } }, { $set: { state: "failed" } });
     throw e;

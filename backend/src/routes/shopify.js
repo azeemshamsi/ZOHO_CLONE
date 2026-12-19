@@ -2196,6 +2196,83 @@ router.post(
   }),
 );
 
+/* ---------------- racks: pick list, picked-from rack, put-back rack ---------------- */
+const RP = require("../utils/rackPick");
+// The companies whose racks this user may change from the store (the store's company and those sharing it).
+async function rackOrgs(req) {
+  const ShopifyStore = require("../models/ShopifyStore");
+  const st = await ShopifyStore.findOne({ organization: req.storeOrg }, { sharedWith: 1 }).lean().catch(() => null);
+  return [req.storeOrg, req.org, ...((st && st.sharedWith) || [])].filter(Boolean).map(String);
+}
+// Where returned items go back on (after a scan put their stock back).
+async function returnPutAway(org, lines, order) {
+  try {
+    const plan = await RP.putAwayPlan(org, lines, { order });
+    return plan.length ? { putAway: plan, putAwayOrg: String(org) } : {};
+  } catch (e) {
+    console.error(`Put-away plan: ${e.message}`);
+    return {};
+  }
+}
+router.get(
+  "/pick-list",
+  ah(async (req, res) => {
+    const ids = String(req.query.ids || "").split(",").filter((x) => /^[a-f0-9]{24}$/i.test(x));
+    const status = ["new", "packed", "ready_to_ship"].includes(req.query.status) ? req.query.status : "new";
+    const orders = await ShopifyOrder.find(ids.length ? { organization: req.storeOrg, _id: { $in: ids } } : { organization: req.storeOrg, status }, { name: 1, lines: 1, picked: 1, status: 1, orderDate: 1 })
+      .sort({ orderDate: 1 })
+      .limit(500)
+      .lean();
+    res.send({ ...(await RP.pickList(req.storeOrg, orders)), count: orders.length });
+  }),
+);
+router.post(
+  "/pick-list/confirm",
+  ah(async (req, res) => {
+    const d = validate(
+      Joi.object({
+        picks: Joi.array()
+          .items(Joi.object({ order: Joi.string().hex().length(24).required(), item: Joi.string().hex().length(24).required(), rack: Joi.string().trim().allow("").max(40).default(""), qty: Joi.number().greater(0).max(10000).required() }))
+          .min(1)
+          .max(5000)
+          .required(),
+      }),
+      req.body,
+    );
+    let r;
+    try {
+      r = await RP.confirmPicks(req.storeOrg, d.picks, req.user);
+    } catch (e) {
+      throw new HttpError(400, e.message);
+    }
+    await audit.log(req, "orders_picked", { target: r.picked.slice(0, 20).join(", "), meta: { orders: r.picked.length } }).catch(() => {});
+    res.send(r);
+  }),
+);
+router.post(
+  "/returns/put-away",
+  ah(async (req, res) => {
+    const d = validate(
+      Joi.object({
+        org: Joi.string().hex().length(24).allow("").default(""),
+        ref: Joi.string().trim().allow("").max(80).default(""),
+        lines: Joi.array().items(Joi.object({ item: Joi.string().hex().length(24).required(), rack: Joi.string().trim().min(1).max(40).required().label("Rack"), qty: Joi.number().greater(0).max(1000).required() })).min(1).max(50).required(),
+      }),
+      req.body,
+    );
+    const org = d.org || String(req.storeOrg);
+    if (!(await rackOrgs(req)).includes(org)) throw new HttpError(403, "Not your company");
+    let r;
+    try {
+      r = await RP.putAway(org, d.lines, { note: `Return${d.ref ? ` ${d.ref}` : ""} put back`, user: req.user });
+    } catch (e) {
+      throw new HttpError(400, e.message);
+    }
+    await audit.log(req, "return_put_away", { target: d.ref, meta: { lines: d.lines.length } }).catch(() => {});
+    res.send({ ...r, message: `Put back: ${r.done.join(", ")}` });
+  }),
+);
+
 // Scan an AWB or order number to close a return. Answers at once; Shopify + credit note finish in the background.
 // A marketplace return OrdexaGo knows nothing about: the products to put back (this company's stock products).
 router.get(
@@ -2224,7 +2301,7 @@ router.post(
       throw new HttpError(400, e.message);
     }
     await audit.log(req, "marketplace_return_stock_back", { target: d.orderId, meta: { channel: d.channel, lines: d.lines.length } }).catch(() => {});
-    res.send({ ...r, message: `${d.orderId}: stock back — ${r.done.map((x) => `${x.quantity} × ${x.name}`).join(", ")}${r.done[0]?.adjustment ? ` (${r.done[0].adjustment})` : ""}` });
+    res.send({ ...r, ...(await returnPutAway(r.done[0]?.org || req.org, r.done.filter((x) => x.item).map((x) => ({ item: x.item, qty: x.quantity })))), message: `${d.orderId}: stock back — ${r.done.map((x) => `${x.quantity} × ${x.name}`).join(", ")}${r.done[0]?.adjustment ? ` (${r.done[0].adjustment})` : ""}` });
   }),
 );
 router.post(
@@ -2278,7 +2355,7 @@ router.post(
             if (!r.done.length) return res.send({ already: true, unmatched: true, message: `${r.label} ${id}: stock is already back` });
             const now = new Date();
             await ReturnScan.create({ organization: req.storeOrg, code: id, at: now, by: req.user._id, byName: req.user.name || "", channel: r.source, matched: false, note: `Stock back (${r.done[0].adjustment})` }).catch(() => {});
-            return res.send({ recorded: true, unmatched: true, scannedAt: now, message: `${r.label} ${id} return — stock back: ${r.done.map((x) => `${x.quantity} × ${x.name}`).join(", ")}` });
+            return res.send({ recorded: true, unmatched: true, scannedAt: now, ...(await returnPutAway(r.done[0]?.org || req.storeOrg, r.done.filter((x) => x.item).map((x) => ({ item: x.item, qty: x.quantity })))), message: `${r.label} ${id} return — stock back: ${r.done.map((x) => `${x.quantity} × ${x.name}`).join(", ")}` });
           }
         }
       }
@@ -2324,11 +2401,18 @@ router.post(
         background: true,
       });
       await ReturnScan.create({ organization: req.storeOrg, code: String(o.shipment?.awb || codes[0] || "").toUpperCase(), at: new Date(), by: req.user._id, byName: req.user.name || "", order: o._id, orderName: o.name, channel: o.channel || "shopify", courier: o.shipment?.courierName || "", matched: true }).catch(() => {});
+      // Where the items go back: the invoice's stock products (the credit note puts them back).
+      let rack = {};
+      if (o.invoice) {
+        const inv = await require("../models/Invoice").findById(o.invoice, { organization: 1, lineItems: 1 }).lean().catch(() => null);
+        if (inv) rack = await returnPutAway(inv.organization, inv.lineItems.filter((l) => l.item && l.quantity > 0).map((l) => ({ item: l.item, qty: l.quantity })), o);
+      }
       res.send({
         order: summary,
         closed: true,
         was: r.was,
         pending: true,
+        ...rack,
         message: `${o.name} return closed`,
       });
     } catch (e) {
@@ -3832,6 +3916,7 @@ router.moduleOf = function (req) {
   // Creating invoices from orders: full store orders, or the invoice-only permission (Invoicing Desk).
   if (/^\/orders\/[^/]+\/reship$/.test(p)) return ["store_orders", "store_shipping"];
   if (p === "/orders/invoice") return ["store_orders", "store_orders.invoice"];
+  if (/^\/pick-list/.test(p)) return ["store_orders", "store_shipping"];
   // Payment proof: full store_orders, or the order taker on an order they just created (checked in the route).
   if (/^\/orders\/[^/]+\/payment-proofs/.test(p))
     return ["store_orders", "store_orders.new_order"];
