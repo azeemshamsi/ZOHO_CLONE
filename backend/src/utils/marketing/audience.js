@@ -44,6 +44,56 @@ function contactsFromOrders(orders, channel) {
   return [...map.values()];
 }
 
+/* ---------- RFM (recency, frequency, money) ---------- */
+// Each buyer gets 1–5 for how recently, how often and how much they bought (5 = best, by fifths of all buyers),
+// and a group from those scores.
+const RFM_GROUPS = {
+  champions: "Champions (recent, frequent, high spend)",
+  loyal: "Loyal (buy often)",
+  potential: "Potential loyalists (recent, 2–3 orders)",
+  new: "New (first order recently)",
+  need_attention: "Need attention (middling)",
+  at_risk: "At risk (used to buy often, not lately)",
+  hibernating: "Hibernating (few orders, long ago)",
+  lost: "Lost (one order, long ago)",
+};
+function rfmGroup(r, f) {
+  if (r >= 4 && f >= 4) return "champions";
+  if (f >= 4) return r <= 2 ? "at_risk" : "loyal";
+  if (r >= 4 && f >= 2) return "potential";
+  if (r >= 4) return "new";
+  if (r <= 2 && f >= 3) return "at_risk";
+  if (r === 1 && f === 1) return "lost";
+  if (r <= 2) return "hibernating";
+  return "need_attention";
+}
+// Score each value by its fifth among all values (ties share a score). higherIsBetter false for days since.
+function quintile(values, higherIsBetter = true) {
+  const sorted = [...values].sort((a, b) => a - b);
+  const n = sorted.length;
+  return (v) => {
+    if (!n) return 3;
+    let lo = 0;
+    while (lo < n && sorted[lo] < v) lo++;
+    const q = Math.min(5, Math.floor((lo / n) * 5) + 1);
+    return higherIsBetter ? q : 6 - q;
+  };
+}
+function addRfm(contacts, now = Date.now()) {
+  const buyers = contacts.filter((c) => c.orders > 0 && c.last);
+  const days = (c) => Math.max(0, Math.round((now - c.last.getTime()) / 86400000));
+  const rS = quintile(buyers.map(days), false);
+  const fS = quintile(buyers.map((c) => c.orders));
+  const mS = quintile(buyers.map((c) => c.spend));
+  for (const c of buyers) {
+    const r = rS(days(c));
+    const f = fS(c.orders);
+    const m = mS(c.spend);
+    c.rfm = { r, f, m, group: rfmGroup(r, f) };
+  }
+  return contacts;
+}
+
 const list = (v) => (Array.isArray(v) ? v : String(v || "").split(",")).map((x) => String(x).trim().toLowerCase()).filter(Boolean);
 
 function matches(c, a, now = Date.now()) {
@@ -65,6 +115,8 @@ function matches(c, a, now = Date.now()) {
   if (a.maxSpend && c.spend > a.maxSpend) return false;
   const tags = list(a.tags);
   if (tags.length && !tags.some((t) => [...c.tags].some((x) => x === t))) return false;
+  const groups = list(a.rfm);
+  if (groups.length && !groups.includes(c.rfm?.group)) return false;
   return true;
 }
 
@@ -84,8 +136,22 @@ async function consentMaps(storeOrg) {
   return { byEmail: new Map(all.filter((x) => x.email).map((x) => [x.email, x])), byPhone: new Map(all.filter((x) => x.phone10).map((x) => [x.phone10, x])), count: all.length };
 }
 
-async function build(org, channel, a = {}, { now = Date.now() } = {}) {
+async function build(org, channel, a0 = {}, { now = Date.now() } = {}) {
   const storeOrg = await storeOrgFor(org);
+  // A saved segment: its rules (plus any extra filters given here), or a fixed list of people.
+  let a = a0;
+  let members = null;
+  if (a0.segment) {
+    const Segment = require("../../models/Segment");
+    const seg = await Segment.findOne({ _id: a0.segment, organization: org }).lean();
+    if (!seg) throw Object.assign(new Error("That segment wasn't found"), { status: 400 });
+    const { segment, ...extra } = a0;
+    if (seg.kind === "rules") a = { ...(seg.rules || {}), ...Object.fromEntries(Object.entries(extra).filter(([, v]) => v !== "" && v != null && !(Array.isArray(v) && !v.length))) };
+    else {
+      a = { ...extra, source: "both" };
+      members = seg.members || [];
+    }
+  }
   let contacts = [];
   if ((a.source || "orders") !== "customers") {
     const orders = await ShopifyOrder.find({ organization: storeOrg }, ORDER_FIELDS).lean();
@@ -100,6 +166,15 @@ async function build(org, channel, a = {}, { now = Date.now() } = {}) {
       contacts.push({ key, to: channel === "whatsapp" ? toWa(cu.phone) : key, name: cu.displayName, phone10: last10(cu.phone), email: cleanEmail(cu.email), orders: 0, spend: 0, first: null, last: null, states: new Set(), cities: new Set(), skus: new Set(), titles: [], modes: new Set(), tags: new Set() });
     }
   }
+  addRfm(contacts, now);
+  if (members) {
+    // only the list's people; anyone on the list without orders still gets the message
+    const keyOf = (m) => (channel === "whatsapp" ? last10(m.phone) : cleanEmail(m.email));
+    const want = new Map(members.map((m) => [keyOf(m), m]).filter(([k]) => k));
+    const have = new Set(contacts.map((c) => c.key));
+    contacts = contacts.filter((c) => want.has(c.key));
+    for (const [k, m] of want) if (!have.has(k)) contacts.push({ key: k, to: channel === "whatsapp" ? toWa(m.phone) : k, name: m.name || "", phone10: last10(m.phone), email: cleanEmail(m.email), orders: 0, spend: 0, first: null, last: null, states: new Set(), cities: new Set(), skus: new Set(), titles: [], modes: new Set(), tags: new Set() });
+  }
   const [consents, optOuts] = await Promise.all([consentMaps(storeOrg), optOutSets(org)]);
   const out = [];
   const excluded = { consent: 0, optedOut: 0 };
@@ -111,7 +186,7 @@ async function build(org, channel, a = {}, { now = Date.now() } = {}) {
       else excluded.consent++;
       continue;
     }
-    out.push({ to: c.to, name: c.name, vars: { name: (c.name || "").split(/\s+/)[0] || "there", full_name: c.name || "", orders: c.orders, spend: Math.round(c.spend), last_order: c.last ? c.last.toISOString().slice(0, 10) : "", city: [...c.cities][0] || "" } });
+    out.push({ to: c.to, name: c.name, phone10: c.phone10 || "", email: c.email || "", rfm: c.rfm?.group || "", vars: { name: (c.name || "").split(/\s+/)[0] || "there", full_name: c.name || "", orders: c.orders, spend: Math.round(c.spend), last_order: c.last ? c.last.toISOString().slice(0, 10) : "", city: [...c.cities][0] || "" } });
   }
   return { count: out.length, contacts: out, excluded, consentRecords: consents.count, matchedBeforeConsent: out.length + excluded.consent + excluded.optedOut };
 }
@@ -156,4 +231,4 @@ async function syncAllConsent() {
   }
 }
 
-module.exports = { build, contactsFromOrders, matches, allowed, consentMaps, syncConsent, syncAllConsent };
+module.exports = { RFM_GROUPS, rfmGroup, quintile, addRfm, build, contactsFromOrders, matches, allowed, consentMaps, syncConsent, syncAllConsent };

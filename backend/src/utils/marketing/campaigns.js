@@ -41,17 +41,31 @@ async function markReplied(org, waFrom) {
 }
 
 // Put the audience on the campaign (once).
+// Who gets it: [{ to, name, vars, channel }]. "WhatsApp, else email": everyone reachable on WhatsApp gets WhatsApp;
+// the others with an email address (and email consent) get the email.
+async function audienceOf(c) {
+  const { build } = require("./audience");
+  if (c.channel !== "whatsapp_email") return (await build(c.organization, c.channel, c.audience || {})).contacts.map((x) => ({ ...x, channel: c.channel }));
+  const wa = (await build(c.organization, "whatsapp", c.audience || {})).contacts;
+  const onWa = new Set(wa.map((x) => x.phone10).filter(Boolean));
+  const em = (await build(c.organization, "email", c.audience || {})).contacts.filter((x) => !(x.phone10 && onWa.has(x.phone10)));
+  return [...wa.map((x) => ({ ...x, channel: "whatsapp" })), ...em.map((x) => ({ ...x, channel: "email" }))];
+}
+
+// Put the audience on the campaign (once).
 async function materialise(c) {
   if (await CampaignRecipient.exists({ campaign: c._id })) return;
-  const { build } = require("./audience");
-  const a = await build(c.organization, c.channel, c.audience || {});
-  for (let i = 0; i < a.contacts.length; i += 500) await CampaignRecipient.insertMany(a.contacts.slice(i, i + 500).map((x) => ({ organization: c.organization, campaign: c._id, to: x.to, name: x.name, vars: x.vars, status: "queued" })));
+  const list = await audienceOf(c);
+  for (let i = 0; i < list.length; i += 500) await CampaignRecipient.insertMany(list.slice(i, i + 500).map((x) => ({ organization: c.organization, campaign: c._id, to: x.to, name: x.name, vars: x.vars, channel: x.channel, status: "queued" })));
   await bumpTotals(c._id);
 }
 
+const istHour = (t) => new Date(t + 330 * 60000).getUTCHours();
+const inWindow = (c, now) => c.window === false || (istHour(now.getTime()) >= 9 && istHour(now.getTime()) < 21);
+
 async function sendOne(c, r, { i, org }) {
   const vars = { ...(r.vars || {}), store_name: org?.name || "" };
-  if (c.channel === "whatsapp") {
+  if ((r.channel || c.channel) === "whatsapp") {
     const wa = require("./whatsapp");
     const w = c.whatsapp || {};
     const tpl = { name: w.template, language: w.language || "en", body: (w.params || []).map((p) => fill(p, vars)), header: w.headerMediaUrl ? require("./whatsapp").mediaHeader(w.headerFormat || "IMAGE", w.headerMediaUrl) || { image: { link: w.headerMediaUrl } } : w.headerParam ? fill(w.headerParam, vars) : undefined };
@@ -79,8 +93,11 @@ async function sentLast24h(org) {
 async function runCampaign(c, now = new Date()) {
   const Organization = require("../../models/Organization");
   const org = await Organization.findById(c.organization);
-  const i = c.channel === "whatsapp" ? await integrationOf(c.organization) : null;
-  if (c.channel === "whatsapp" && !canWhatsApp(i)) {
+  // M4: only between 09:00 and 21:00 India time (unless switched off on the campaign)
+  if (!inWindow(c, now)) return Campaign.updateOne({ _id: c._id }, { $set: { error: "Waiting for 9 am (India time) — sends only 9 am to 9 pm" } });
+  const usesWa = c.channel !== "email";
+  const i = usesWa ? await integrationOf(c.organization) : null;
+  if (usesWa && !canWhatsApp(i)) {
     await Campaign.updateOne({ _id: c._id }, { $set: { status: "paused", error: "WhatsApp isn't connected" } });
     return;
   }
@@ -90,7 +107,7 @@ async function runCampaign(c, now = new Date()) {
   const queued = (await CampaignRecipient.find({ campaign: c._id, status: "queued" }).limit(budget * 3)).filter((r) => !r.nextTryAt || r.nextTryAt <= now).slice(0, budget);
   const { isOptedOut } = require("./optout");
   for (const r of queued) {
-    if (await isOptedOut(c.organization, c.channel, r.to)) {
+    if (await isOptedOut(c.organization, r.channel || c.channel, r.to)) {
       r.status = "skipped";
       r.error = "Opted out";
       await r.save();
@@ -134,14 +151,16 @@ async function tick(now = new Date()) {
 async function testSend(c, to, user) {
   const Organization = require("../../models/Organization");
   const org = await Organization.findById(c.organization);
-  const i = c.channel === "whatsapp" ? await integrationOf(c.organization) : null;
-  if (c.channel === "whatsapp" && !canWhatsApp(i)) throw new Error("WhatsApp isn't connected (Marketing → Integrations)");
   const { toWa, cleanEmail } = require("./phone");
-  const dest = c.channel === "whatsapp" ? toWa(to) : cleanEmail(to);
-  if (!dest) throw new Error(c.channel === "whatsapp" ? "Enter a WhatsApp number" : "Enter an email address");
-  const id = await sendOne(c, { to: dest, vars: { name: (user?.name || "there").split(/\s+/)[0], full_name: user?.name || "", orders: 3, spend: 4999, last_order: new Date().toISOString().slice(0, 10), city: "Mumbai" } }, { i, org });
+  // "WhatsApp, else email": a number tests the WhatsApp part, an email address the email part
+  const ch = c.channel === "whatsapp_email" ? (/@/.test(String(to)) ? "email" : "whatsapp") : c.channel;
+  const i = ch === "whatsapp" ? await integrationOf(c.organization) : null;
+  if (ch === "whatsapp" && !canWhatsApp(i)) throw new Error("WhatsApp isn't connected (Marketing → Integrations)");
+  const dest = ch === "whatsapp" ? toWa(to) : cleanEmail(to);
+  if (!dest) throw new Error(ch === "whatsapp" ? "Enter a WhatsApp number" : "Enter an email address");
+  const id = await sendOne(c, { to: dest, channel: ch, vars: { name: (user?.name || "there").split(/\s+/)[0], full_name: user?.name || "", orders: 3, spend: 4999, last_order: new Date().toISOString().slice(0, 10), city: "Mumbai" } }, { i, org });
   await Campaign.updateOne({ _id: c._id }, { $set: { testSentAt: new Date() } });
   return id;
 }
 
-module.exports = { tick, runCampaign, materialise, bumpTotals, markReplied, testSend, tierLimit, fill, sendOne };
+module.exports = { audienceOf, inWindow, tick, runCampaign, materialise, bumpTotals, markReplied, testSend, tierLimit, fill, sendOne };

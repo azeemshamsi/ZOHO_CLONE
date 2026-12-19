@@ -591,8 +591,8 @@ export function Automations() {
 const EMPTY_AUD = { source: "orders", lastDays: "", notSinceDays: "", states: [], cities: "", skus: "", products: "", payment: "", minOrders: "", maxOrders: "", minSpend: "", maxSpend: "", tags: "", consent: "subscribed" };
 const toList = (s) => (Array.isArray(s) ? s : String(s || "").split(",").map((x) => x.trim()).filter(Boolean));
 const num = (v) => (v === "" || v == null ? null : Number(v));
-const audBody = (a) => ({ source: a.source, lastDays: num(a.lastDays), notSinceDays: num(a.notSinceDays), states: a.states || [], cities: toList(a.cities), skus: toList(a.skus), products: toList(a.products), payment: a.payment || "", minOrders: num(a.minOrders), maxOrders: num(a.maxOrders), minSpend: num(a.minSpend), maxSpend: num(a.maxSpend), tags: toList(a.tags), consent: a.consent || "subscribed" });
-const audForm = (a = {}) => ({ ...EMPTY_AUD, ...a, cities: toList(a.cities).join(", "), skus: toList(a.skus).join(", "), products: toList(a.products).join(", "), tags: toList(a.tags).join(", "), lastDays: a.lastDays ?? "", notSinceDays: a.notSinceDays ?? "", minOrders: a.minOrders ?? "", maxOrders: a.maxOrders ?? "", minSpend: a.minSpend ?? "", maxSpend: a.maxSpend ?? "" });
+const audBody = (a) => ({ source: a.source, lastDays: num(a.lastDays), notSinceDays: num(a.notSinceDays), states: a.states || [], cities: toList(a.cities), skus: toList(a.skus), products: toList(a.products), payment: a.payment || "", minOrders: num(a.minOrders), maxOrders: num(a.maxOrders), minSpend: num(a.minSpend), maxSpend: num(a.maxSpend), tags: toList(a.tags), consent: a.consent || "subscribed", rfm: a.rfm || [], segment: a.segment || "" });
+const audForm = (a = {}) => ({ ...EMPTY_AUD, rfm: [], segment: "", ...a, cities: toList(a.cities).join(", "), skus: toList(a.skus).join(", "), products: toList(a.products).join(", "), tags: toList(a.tags).join(", "), lastDays: a.lastDays ?? "", notSinceDays: a.notSinceDays ?? "", minOrders: a.minOrders ?? "", maxOrders: a.maxOrders ?? "", minSpend: a.minSpend ?? "", maxSpend: a.maxSpend ?? "" });
 const C_STATUS = { draft: "", scheduled: "pill-amber", running: "pill-amber", paused: "", done: "pill-green", cancelled: "pill-red", failed: "pill-red" };
 
 function AudienceEditor({ channel, a, setA }) {
@@ -603,9 +603,23 @@ function AudienceEditor({ channel, a, setA }) {
     api.post("/marketing/audience/preview", JSON.parse(body)).then((r) => setP(r.data)).catch((e) => setP({ error: errMsg(e) }));
   }, [body]);
   const set = (k) => (e) => setA({ ...a, [k]: e.target.value });
+  const [segs, setSegs] = useState({ list: [], rfmGroups: {} });
+  useEffect(() => {
+    api.get("/marketing/segments").then((r) => setSegs(r.data)).catch(() => {});
+  }, []);
+  const seg = segs.list.find((x) => x._id === a.segment);
   return (
     <div className="aud">
       <div className="form-grid">
+        <Field label="Saved segment" hint={seg ? (seg.kind === "list" ? `A list of ${seg.memberCount} people — the filters below narrow it further` : "Its rules, plus any filters below") : "Marketing → Segments"}>
+          <select value={a.segment || ""} onChange={set("segment")}>
+            <option value="">— none (use the filters) —</option>
+            {segs.list.map((x) => <option key={x._id} value={x._id}>{x.name} ({x.kind === "list" ? `list, ${x.memberCount}` : "rules"})</option>)}
+          </select>
+        </Field>
+        <Field label="Customer groups (RFM)" hint="By how recently, how often and how much they bought">
+          <Chips options={Object.entries(segs.rfmGroups || {}).map(([k, l]) => [k, l.split(" (")[0]])} value={a.rfm || []} onChange={(v) => setA({ ...a, rfm: v })} />
+        </Field>
         <Field label="People from">
           <select value={a.source} onChange={set("source")}>
             <option value="orders">Store orders (Shopify)</option>
@@ -651,7 +665,7 @@ function AudienceEditor({ channel, a, setA }) {
           <span className="text-danger">{p.error}</span>
         ) : (
           <>
-            <strong className="big">{p.count.toLocaleString("en-IN")}</strong> people will get this
+            <strong className="big">{p.count.toLocaleString("en-IN")}</strong> people will get this{p.whatsapp != null ? ` (${p.whatsapp} on WhatsApp, ${p.email} by email)` : ""}
             <span className="muted small"> · {p.matchedBeforeConsent} match the filters; {p.excluded.consent} without consent, {p.excluded.optedOut} opted out{!p.consentRecords ? " · no Shopify consent synced yet (Auto-replies → Opt-outs → Sync consent)" : ""}</span>
             {p.sample?.length > 0 && <div className="small muted">e.g. {p.sample.map((s) => `${s.name || s.to} (${s.orders} orders)`).join(", ")}</div>}
           </>
@@ -672,7 +686,7 @@ function CampaignEditor({ initial, onClose, onSaved }) {
   const save = async () => {
     setBusy(true);
     try {
-      const body = { name: c.name, channel: c.channel, audience: audBody(c.audience), whatsapp: c.whatsapp, email: c.email };
+      const body = { name: c.name, channel: c.channel, window: c.window !== false, audience: audBody(c.audience), whatsapp: c.whatsapp, email: c.email };
       const r = c._id ? await api.put(`/marketing/campaigns/${c._id}`, body) : await api.post("/marketing/campaigns", body);
       toast("Saved");
       onSaved(r.data);
@@ -689,13 +703,17 @@ function CampaignEditor({ initial, onClose, onSaved }) {
           <select value={c.channel} disabled={!!c._id} onChange={(e) => setC({ ...c, channel: e.target.value })}>
             <option value="whatsapp">WhatsApp (marketing template)</option>
             <option value="email">Email</option>
+            <option value="whatsapp_email">WhatsApp, else email</option>
           </select>
+        </Field>
+        <Field label="Sending hours">
+          <label className="small"><input type="checkbox" checked={c.window !== false} onChange={(e) => setC({ ...c, window: e.target.checked })} /> Only 9 am – 9 pm (India time)</label>
         </Field>
       </div>
       <h4 className="sec-h">Who gets it</h4>
       <AudienceEditor channel={c.channel} a={c.audience} setA={(a) => setC({ ...c, audience: a })} />
       <h4 className="sec-h">Message</h4>
-      {c.channel === "whatsapp" ? (
+      {c.channel !== "email" && (
         <>
           <Field label="Template" hint="Only approved MARKETING templates can be broadcast">
             <select value={c.whatsapp.template ? `${c.whatsapp.template}|${c.whatsapp.language}` : ""} onChange={(e) => {
@@ -717,7 +735,9 @@ function CampaignEditor({ initial, onClose, onSaved }) {
           {t?.headerParams > 0 && <Field label="Header {{1}}"><input value={c.whatsapp.headerParam || ""} onChange={(e) => setC({ ...c, whatsapp: { ...c.whatsapp, headerParam: e.target.value } })} /></Field>}
           {!tpls.length && <p className="muted small">No approved MARKETING templates synced. Create one in WhatsApp Manager, then Sync templates on Automations.</p>}
         </>
-      ) : (
+      )}
+      {c.channel === "whatsapp_email" && <h4 className="sec-h">Email (for people not on WhatsApp)</h4>}
+      {c.channel !== "whatsapp" && (
         <>
           <Field label="Subject"><input value={c.email.subject} onChange={(e) => setC({ ...c, email: { ...c.email, subject: e.target.value } })} /></Field>
           <Field label="Message" hint="Plain text; {{name}} etc. work. Your company address and an unsubscribe link are added at the bottom.">
@@ -765,7 +785,7 @@ function CampaignView({ id, onClose, onChanged }) {
   return (
     <Modal open wide title={c.name} onClose={onClose}>
       <p>
-        <span className={`pill ${C_STATUS[c.status]}`}>{c.status}</span> <span className="muted small">{c.channel === "whatsapp" ? `WhatsApp · ${c.whatsapp?.template}` : `Email · ${c.email?.subject}`} · by {c.createdByName} · {when(c.createdAt)}{c.scheduledAt ? ` · send ${when(c.scheduledAt)}` : ""}</span>
+        <span className={`pill ${C_STATUS[c.status]}`}>{c.status}</span> <span className="muted small">{c.channel === "whatsapp" ? `WhatsApp · ${c.whatsapp?.template}` : c.channel === "email" ? `Email · ${c.email?.subject}` : `WhatsApp ${c.whatsapp?.template}, else email · ${c.email?.subject}`} · by {c.createdByName} · {when(c.createdAt)}{c.scheduledAt ? ` · send ${when(c.scheduledAt)}` : ""}</span>
       </p>
       {c.error && <div className="alert alert-warn">{c.error}</div>}
       <div className="stats-row">
@@ -794,6 +814,8 @@ function CampaignView({ id, onClose, onChanged }) {
           {c.status === "paused" && <button className="btn" onClick={() => act("resume", () => api.post(`/marketing/campaigns/${id}/resume`), "Resumed")}>Resume</button>}
           {["running", "scheduled", "paused"].includes(c.status) && <button className="btn btn-danger" onClick={() => act("cancel", () => api.post(`/marketing/campaigns/${id}/cancel`), "Cancelled")}>Cancel</button>}
           <button className="btn" onClick={() => act("dup", () => api.post(`/marketing/campaigns/${id}/duplicate`), "Copied as a new draft")}>Duplicate</button>
+          {!draft && <button className="btn" onClick={() => act("csv", () => api.get(`/marketing/campaigns/${id}/recipients.csv`, { responseType: "blob" }).then((r) => { const u = URL.createObjectURL(r.data); const x = document.createElement("a"); x.href = u; x.download = `${c.name}.csv`; x.click(); URL.revokeObjectURL(u); }))}>Export CSV</button>}
+          {!draft && (t.failed || 0) > 0 && <button className="btn" onClick={() => act("retry", () => api.post(`/marketing/campaigns/${id}/retry-failed`), "Failed ones queued again")}>Retry failed ({t.failed})</button>}
           {c.status !== "running" && <button className="btn btn-ghost" onClick={() => act("del", () => api.delete(`/marketing/campaigns/${id}`).then(onClose), "Deleted")}>Delete</button>}
         </div>
       )}
@@ -1856,5 +1878,117 @@ export function AiTraining() {
       {tab === "learning" && <AiLearning s={s} writable={writable} onChanged={load} />}
       {tab === "try" && <TryAi />}
     </>
+  );
+}
+
+// M4 — Marketing → Segments: saved audiences (rules, kept up to date) and fixed lists (pasted / CSV, or a snapshot).
+export function Segments() {
+  const { user } = useAuth();
+  const writable = can(user, "marketing", "full");
+  const [d, setD] = useState(null);
+  const [counts, setCounts] = useState({});
+  const [edit, setEdit] = useState(null); // { kind, name, a, paste, _id }
+  const [busy, setBusy] = useState(false);
+  const load = () => api.get("/marketing/segments").then((r) => setD(r.data)).catch((e) => toast(errMsg(e), "error"));
+  useEffect(() => {
+    load();
+  }, []);
+  const count = (id) => api.get(`/marketing/segments/${id}/count`).then((r) => setCounts((c) => ({ ...c, [id]: r.data }))).catch((e) => toast(errMsg(e), "error"));
+  const parse = (txt) =>
+    String(txt || "")
+      .split(/\r?\n/)
+      .map((l) => l.split(/[,;\t]/).map((x) => x.trim()))
+      .filter((p) => p.some(Boolean) && !/^(phone|mobile|email|name)$/i.test(p[0]))
+      .map((p) => {
+        const email = p.find((x) => /@/.test(x)) || "";
+        const phone = p.find((x) => /\d{10}/.test(x.replace(/\D/g, ""))) || "";
+        const name = p.find((x) => x && x !== email && x !== phone) || "";
+        return { phone, email, name };
+      });
+  const save = async () => {
+    setBusy(true);
+    try {
+      if (edit._id) await api.put(`/marketing/segments/${edit._id}`, edit.kind === "rules" ? { name: edit.name, rules: audBody(edit.a) } : { name: edit.name, ...(edit.paste ? { addMembers: parse(edit.paste) } : {}) });
+      else await api.post("/marketing/segments", { name: edit.name, kind: edit.kind, rules: edit.kind === "rules" ? audBody(edit.a) : {}, members: edit.kind === "list" ? parse(edit.paste) : [] });
+      toast("Saved");
+      setEdit(null);
+      load();
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+    setBusy(false);
+  };
+  const archive = async (s) => {
+    if (!window.confirm(`Archive "${s.name}"? It's kept, just hidden from the pickers.`)) return;
+    await api.put(`/marketing/segments/${s._id}`, { archived: true }).then(load).catch((e) => toast(errMsg(e), "error"));
+  };
+  const file = (e) => {
+    const f = e.target.files?.[0];
+    if (!f) return;
+    f.text().then((t) => setEdit((x) => ({ ...x, paste: `${x.paste ? `${x.paste}\n` : ""}${t}` })));
+  };
+  if (!d) return <Spinner />;
+  return (
+    <div>
+      <PageHeader title="Segments" subtitle="Saved audiences for broadcasts: rules that stay up to date (who bought what, when, RFM groups), or fixed lists of people.">
+        {writable && (
+          <>
+            <button className="btn" onClick={() => setEdit({ kind: "list", name: "", paste: "" })}>New List</button>
+            <button className="btn btn-primary" onClick={() => setEdit({ kind: "rules", name: "", a: audForm({}) })}>New Segment</button>
+          </>
+        )}
+      </PageHeader>
+      {!d.list.length ? (
+        <p className="muted">No segments yet.</p>
+      ) : (
+        <div className="table-wrap">
+          <table className="table">
+            <thead><tr><th>Name</th><th>Kind</th><th>Reach now</th><th></th></tr></thead>
+            <tbody>
+              {d.list.map((s) => (
+                <tr key={s._id}>
+                  <td><b>{s.name}</b><div className="small muted">by {s.createdByName || "—"} · {when(s.createdAt)}</div></td>
+                  <td>{s.kind === "list" ? `List · ${s.memberCount} people` : "Rules"}</td>
+                  <td className="small">
+                    {counts[s._id] ? (
+                      <>
+                        WhatsApp {counts[s._id].whatsapp} · email {counts[s._id].email}
+                        {Object.keys(counts[s._id].rfm || {}).length > 0 && <div className="muted">{Object.entries(counts[s._id].rfm).map(([k, n]) => `${(d.rfmGroups[k] || k).split(" (")[0]} ${n}`).join(" · ")}</div>}
+                      </>
+                    ) : (
+                      <button className="btn btn-sm" onClick={() => count(s._id)}>Count</button>
+                    )}
+                  </td>
+                  <td>
+                    {writable && (
+                      <span style={{ display: "flex", gap: 6 }}>
+                        <button className="btn btn-sm" onClick={() => api.get(`/marketing/segments/${s._id}`).then((r) => setEdit({ _id: s._id, kind: s.kind, name: s.name, a: audForm(r.data.rules || {}), paste: "" }))}>{s.kind === "list" ? "Add people" : "Edit"}</button>
+                        <button className="btn btn-sm" onClick={() => archive(s)}>Archive</button>
+                      </span>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {edit && (
+        <Modal open wide title={edit._id ? `Edit ${edit.name}` : edit.kind === "list" ? "New list" : "New segment"} onClose={() => setEdit(null)} footer={<><button className="btn" onClick={() => setEdit(null)}>Cancel</button><button className="btn btn-primary" disabled={busy || !edit.name.trim()} onClick={save}>{busy ? "Saving…" : "Save"}</button></>}>
+          <Field label="Name" required><input value={edit.name} onChange={(e) => setEdit({ ...edit, name: e.target.value })} placeholder={edit.kind === "list" ? "Diwali stall visitors" : "Mumbai buyers, at risk"} /></Field>
+          {edit.kind === "rules" ? (
+            <AudienceEditor channel="whatsapp" a={edit.a} setA={(a) => setEdit({ ...edit, a: { ...a, segment: "" } })} />
+          ) : (
+            <>
+              <Field label={edit._id ? "People to add" : "People"} hint="One per line: phone, email, name (any order; a CSV with these columns works too). Duplicates are left out. Consent and opt-outs are still checked when you send.">
+                <textarea rows={8} value={edit.paste} onChange={(e) => setEdit({ ...edit, paste: e.target.value })} placeholder={"9876543210, asha@example.com, Asha\n9123456780, , Ravi"} />
+              </Field>
+              <input type="file" accept=".csv,.txt" onChange={file} />
+              <p className="small muted">{parse(edit.paste).length} people read from the text.</p>
+            </>
+          )}
+        </Modal>
+      )}
+    </div>
   );
 }
