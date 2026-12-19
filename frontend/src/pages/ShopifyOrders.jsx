@@ -3351,7 +3351,13 @@ function OrderModal({ id, couriers, onClose, onChanged, onShip, readOnly: roIn, 
                   {l.item?.reviewNote && (
                     <div className="muted small">{l.item.reviewNote}</div>
                   )}
-                  {l.stock && l.item?.trackInventory && (
+                  {(o.picked?.lines || []).filter((p) => String(p.item) === String(l.item?._id)).map((p, i) => (
+                    <div key={i} className="small text-paid">
+                      Picked {p.qty} from {p.rack ? <b>rack {p.rack}</b> : "stock not on a rack"}
+                      {o.picked.by ? ` by ${o.picked.by}` : ""} · {new Date(o.picked.at).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}
+                    </div>
+                  ))}
+                  {l.stock && l.item?.trackInventory && !o.picked && (
                     <div className="small">
                       Stock {l.stock.onHand}
                       {l.stock.racks.length > 0 && (
@@ -3530,6 +3536,126 @@ function WhatsAppLog({ orderId }) {
   );
 }
 
+// Pick list: everything to pick for the orders, rack by rack (racks in order, then stock not on a rack). Staff can
+// change the rack on a line, print it, and confirm what they picked: that rack's count goes down.
+function PickListModal({ req, onClose }) {
+  const [d, setD] = useState(null);
+  const [rackOf, setRackOf] = useState({}); // "rack|item" → chosen rack
+  const [busy, setBusy] = useState(false);
+  const load = () =>
+    api
+      .get("/shopify/pick-list", { params: { status: req.status, ids: req.ids.join(",") } })
+      .then((r) => (setD(r.data), setRackOf({})))
+      .catch((e) => (toast(errMsg(e), "error"), onClose()));
+  useEffect(() => {
+    load();
+  }, []);
+  const key = (g, l) => `${g.rack}|${l.item}`;
+  const chosen = (g, l) => (rackOf[key(g, l)] ?? g.rack);
+  const print = () => {
+    const w = window.open("", "_blank");
+    if (!w) return toast("Allow pop-ups to print", "error");
+    const esc = (t) => String(t ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+    const rows = d.racks
+      .map(
+        (g) =>
+          `<h2>${g.rack ? `Rack ${esc(g.rack)}` : "Not on a rack"}</h2><table><tr><th></th><th>SKU</th><th>Product</th><th>Qty</th><th>Orders</th><th>✓</th></tr>${g.lines
+            .map((l) => `<tr><td>${l.image ? `<img src="${esc(l.image)}">` : ""}</td><td><b>${esc(l.sku)}</b></td><td>${esc(l.name)}</td><td class="q">${l.qty}</td><td>${l.orders.map((o) => `${esc(o.name)}${o.qty > 1 ? ` ×${o.qty}` : ""}`).join(", ")}</td><td class="box"></td></tr>`)
+            .join("")}</table>`,
+      )
+      .join("");
+    w.document.write(`<!doctype html><title>Pick list</title><style>body{font:13px sans-serif;margin:16px}h1{font-size:18px}h2{font-size:15px;margin:14px 0 4px;border-bottom:2px solid #000}table{width:100%;border-collapse:collapse}td,th{border:1px solid #999;padding:4px;text-align:left;vertical-align:middle}img{width:40px;height:40px;object-fit:cover}.q{font-size:16px;font-weight:bold;text-align:center}.box{width:24px}</style><h1>Pick list · ${new Date().toLocaleString("en-IN")} · ${d.orders.length} orders</h1>${rows}<script>window.onload=()=>window.print()<\/script>`);
+    w.document.close();
+  };
+  const confirm = async () => {
+    if (!window.confirm(`Confirm ${d.orders.length} order${d.orders.length === 1 ? "" : "s"} picked from the racks shown?\n\nEach rack's count goes down by what was taken from it.`)) return;
+    // The rack chosen on each line applies to every order on that line.
+    const picks = [];
+    for (const g of d.racks) for (const l of g.lines) for (const o of l.orders) picks.push({ order: o.id, item: l.item, rack: chosen(g, l), qty: o.qty });
+    setBusy(true);
+    try {
+      const { data } = await api.post("/shopify/pick-list/confirm", { picks });
+      toast(`${data.picked.length} order${data.picked.length === 1 ? "" : "s"} picked`);
+      onClose();
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+    setBusy(false);
+  };
+  return (
+    <Modal
+      open
+      wide
+      title={`Pick list${req.ids.length ? ` · ${req.ids.length} selected orders` : ""}`}
+      onClose={onClose}
+      footer={
+        d && d.orders.length ? (
+          <>
+            <button className="btn" onClick={print}>
+              Print
+            </button>
+            <button className="btn btn-primary" disabled={busy} onClick={confirm}>
+              {busy ? "Saving…" : "Confirm Picked"}
+            </button>
+          </>
+        ) : (
+          <button className="btn" onClick={onClose}>
+            Close
+          </button>
+        )
+      }
+    >
+      {!d ? (
+        <Spinner />
+      ) : !d.orders.length ? (
+        <p className="muted">Nothing to pick{d.skipped.length ? ` — ${d.skipped.length} order${d.skipped.length === 1 ? " is" : "s are"} already picked` : ""}.</p>
+      ) : (
+        <>
+          <p className="muted small">
+            {d.orders.length} order{d.orders.length === 1 ? "" : "s"}, rack by rack. If an item is on another rack, change it on the line.
+            {d.skipped.length > 0 && ` Already picked: ${d.skipped.map((x) => x.name).join(", ")}.`}
+          </p>
+          {d.racks.map((g) => (
+            <div key={g.rack || "none"} style={{ marginBottom: 14 }}>
+              <div className="label-sm">{g.rack ? `Rack ${g.rack}` : "Not on a rack"}</div>
+              <div className="table-wrap">
+                <table className="table">
+                  <tbody>
+                    {g.lines.map((l) => (
+                      <tr key={l.item}>
+                        <td style={{ width: 48 }}>{l.image ? <img src={l.image} alt="" className="ship-thumb" /> : null}</td>
+                        <td>
+                          <b>{l.sku}</b>
+                          <div className="small">{l.name}</div>
+                          <div className="muted small">{l.orders.map((o) => `${o.name}${o.qty > 1 ? ` ×${o.qty}` : ""}`).join(", ")}</div>
+                        </td>
+                        <td className="num" style={{ fontSize: 18, fontWeight: 700 }}>
+                          {l.qty}
+                        </td>
+                        <td style={{ width: 150 }}>
+                          <select value={chosen(g, l)} onChange={(e) => setRackOf({ ...rackOf, [key(g, l)]: e.target.value })}>
+                            {l.racks.map((x) => (
+                              <option key={x.code} value={x.code}>
+                                {x.code} ({x.qty})
+                              </option>
+                            ))}
+                            {!l.racks.some((x) => x.code === g.rack) && g.rack && <option value={g.rack}>{g.rack}</option>}
+                            <option value="">Not on a rack</option>
+                          </select>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          ))}
+        </>
+      )}
+    </Modal>
+  );
+}
+
 function ReviewItems({ items, onClose, onChanged }) {
   return (
     <Modal
@@ -3635,6 +3761,7 @@ export function ShopifyOrders() {
     [sellers],
   );
   const [sel, setSel] = useState(new Set());
+  const [pickFor, setPickFor] = useState(null);
   const [busy, setBusy] = useState(false);
   const [results, setResults] = useState(null);
   const [ship, setShip] = useState(null);
@@ -3856,6 +3983,15 @@ export function ShopifyOrders() {
         <Link className="btn" to="/returns-scan">
           Scan Returns
         </Link>
+        {["new", "packed", "ready_to_ship"].includes(tab) && (
+          <button
+            className="btn"
+            title="Everything to pick for these orders, rack by rack (only the selected orders if any are ticked)"
+            onClick={() => setPickFor({ status: tab, ids: [...sel] })}
+          >
+            Pick List
+          </button>
+        )}
         <Link className="btn" to="/shopify-settings">
           <Icon name="settings" size={16} /> Settings
         </Link>
@@ -4629,6 +4765,7 @@ export function ShopifyOrders() {
       {results && (
         <ResultsModal {...results} onClose={() => setResults(null)} />
       )}
+      {pickFor && <PickListModal req={pickFor} onClose={() => setPickFor(null)} />}
       {easyShipFor && (
         <EasyShipModal
           order={easyShipFor}

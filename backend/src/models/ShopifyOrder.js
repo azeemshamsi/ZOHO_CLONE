@@ -136,6 +136,8 @@ const shopifyOrderSchema = new mongoose.Schema(
       at: Date,
     },
     statusChangedAt: Date,
+    // Picked from the racks (pick list): { at, by, lines: [{ item, rack (code, "" = not on a rack), qty }] }.
+    picked: { type: mongoose.Schema.Types.Mixed, default: undefined },
     // Cancelled before dispatch: the credit note that cancels its invoice ({ id, number, at, linked }).
     cancelCreditNote: { type: mongoose.Schema.Types.Mixed, default: undefined },
     shipment: {
