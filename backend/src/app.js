@@ -164,11 +164,23 @@ app.use(
   express.urlencoded({ extended: false, limit: "10kb" }),
 );
 app.use("/api", require("./routes/publicMarketing"));
+// M8: the buyer's delivery rating from the tracking page (form post; once per order, after delivery)
+app.post("/t/:code/rate", limits.publicForm, express.urlencoded({ extended: false, limit: "4kb" }), async (req, res, next) => {
+  try {
+    const code = await require("./utils/marketing/trackPage").rate(req.params.code, req.body);
+    if (code === 404) return res.status(404).send("Not found");
+    res.redirect(303, `/t/${encodeURIComponent(req.params.code)}`);
+  } catch (e) {
+    next(e);
+  }
+});
 // Public: the buyer's order-tracking page that WhatsApp updates link to (ordexago.com/t/<code>).
 app.get("/t/:code", limits.links, async (req, res, next) => {
   try {
     const { status, html } = await require("./utils/marketing/trackPage").render(req.params.code);
-    res.status(status).set({ "Cache-Control": "no-store", "X-Robots-Tag": "noindex" }).type("html").send(html);
+    // the page's own policy: no scripts at all; YouTube (no-cookie) is the only frame it may show
+    const csp = CSP.replace("frame-src 'self' blob:", "frame-src https://www.youtube-nocookie.com").replace("script-src 'self'", "script-src 'none'");
+    res.status(status).set({ "Cache-Control": "no-store", "X-Robots-Tag": "noindex", "Content-Security-Policy": csp }).type("html").send(html);
   } catch (e) {
     next(e);
   }
@@ -184,6 +196,7 @@ app.use("/api/payment-links", auth, permit("sales.payments"), require("./routes/
 app.use("/api/marketing/flows", auth, permit("marketing"), require("./routes/journeysBuilder"));
 app.use("/api/marketing/credits", auth, permit("marketing"), require("./routes/creditRules"));
 app.use("/api/marketing/email", auth, permit("marketing"), require("./routes/emailDesign"));
+app.use("/api/marketing/track-page", auth, permit("marketing"), require("./routes/trackPageSettings"));
 app.use(
   "/api/marketing",
   auth,
