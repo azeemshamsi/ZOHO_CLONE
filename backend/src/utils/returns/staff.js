@@ -67,8 +67,19 @@ async function list(org, { tab = "requested", q = "", type = "", source = "", li
     const t = Object.keys(TABS).find((k) => TABS[k].includes(E.stageOf(r)));
     if (t) counts[t] += 1;
   }
-  const rows = (tab && tab !== "all" ? all.filter((r) => (TABS[tab] || []).includes(E.stageOf(r))) : all).slice(0, Math.min(500, limit));
-  return { list: rows.map((r) => ({ ...r, stage: E.stageOf(r), stageLabel: E.STAGES[E.stageOf(r)]?.label })), counts, tabs: Object.keys(TABS) };
+  // Received more than 24 hours ago and still waiting for the quality check: counted, flagged, and a tab of their own.
+  const QC = require("./qc");
+  const now = Date.now();
+  const late = new Set(all.filter((r) => QC.qcOverdue(r, now)).map((r) => String(r._id)));
+  counts.qc_overdue = late.size;
+  const pick = tab === "qc_overdue" ? all.filter((r) => late.has(String(r._id))) : tab && tab !== "all" ? all.filter((r) => (TABS[tab] || []).includes(E.stageOf(r))) : all;
+  const rows = pick.slice(0, Math.min(500, limit));
+  return {
+    list: rows.map((r) => ({ ...r, stage: E.stageOf(r), stageLabel: E.STAGES[E.stageOf(r)]?.label, ...(late.has(String(r._id)) ? { qcOverdue: true, receivedAt: QC.receivedAt(r) } : {}) })),
+    counts,
+    tabs: Object.keys(TABS),
+    qcAlertHours: QC.QC_ALERT_HOURS,
+  };
 }
 
 /* ---------------- find an order to make a return on ---------------- */

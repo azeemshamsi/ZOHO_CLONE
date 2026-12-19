@@ -498,7 +498,8 @@ async function registerWebhooks(store, baseUrl) {
   if (store.authType !== "client" || !store.clientSecret || !/^https:\/\//.test(baseUrl || "") || /localhost|127\.0\.0\.1/.test(baseUrl)) return [];
   const uri = `${baseUrl.replace(/\/+$/, "")}/api/shopify-webhook/${store._id}`;
   const done = [];
-  for (const topic of ["ORDERS_CREATE", "ORDERS_UPDATED"]) {
+  // R5: Shopify returns too (needs the read_returns scope; refused topics are simply left out)
+  for (const topic of ["ORDERS_CREATE", "ORDERS_UPDATED", "RETURNS_REQUEST", "RETURNS_APPROVE", "RETURNS_DECLINE", "RETURNS_CANCEL", "RETURNS_CLOSE", "RETURNS_REOPEN", "RETURNS_UPDATE"]) {
     const r = await gql(store, `mutation($t: WebhookSubscriptionTopic!, $s: WebhookSubscriptionInput!) { webhookSubscriptionCreate(topic: $t, webhookSubscription: $s) { webhookSubscription { id } userErrors { message } } }`, { t: topic, s: { uri, format: "JSON" } }).catch((e) => ({ err: e.message }));
     const errs = r.webhookSubscriptionCreate?.userErrors || [];
     if (r.webhookSubscriptionCreate?.webhookSubscription || errs.some((e) => /already|taken/i.test(e.message))) done.push(topic);

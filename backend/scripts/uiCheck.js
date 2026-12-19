@@ -434,6 +434,13 @@ async function main() {
     await shot("m2-journey-editor");
     await page.locator(".modal").getByRole("button", { name: "Archive" }).click().catch(() => {});
     await page.waitForTimeout(300);
+    // Milestone 3: QC overdue tab on the returns board
+    await page.goto(`${APP}/customer-app`, { waitUntil: "networkidle" });
+    const qo = page.getByRole("button", { name: /QC overdue/ });
+    check("M3 returns board: 'QC overdue' tab", await qo.isVisible());
+    await qo.click();
+    await page.waitForTimeout(1500);
+    await shot("m3-qc-overdue");
     const m2 = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
     await m2.addInitScript(([t, oid]) => {
       localStorage.setItem("mgi_token", t);
