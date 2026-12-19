@@ -278,10 +278,19 @@ export function ReturnScan() {
                 {x.needsItems && !x.stockDone && (
                   <StockBackForm
                     entry={x}
-                    onDone={(msg) => setLog((l) => l.map((y) => (y === x ? { ...y, stockDone: msg } : y)))}
+                    onDone={(msg, data) => setLog((l) => l.map((y) => (y === x ? { ...y, stockDone: msg, putAway: data?.putAway, putAwayOrg: data?.putAwayOrg } : y)))}
                   />
                 )}
                 {x.stockDone && <div className="small text-paid">{x.stockDone}</div>}
+                {x.putAway?.length > 0 && !x.putDone && (
+                  <PutAwayForm
+                    plan={x.putAway}
+                    org={x.putAwayOrg}
+                    ref_={x.order?.name || x.orderId || x.code}
+                    onDone={(msg) => setLog((l) => l.map((y) => (y === x ? { ...y, putDone: msg } : y)))}
+                  />
+                )}
+                {x.putDone && <div className="small text-paid">{x.putDone}</div>}
                 {x.pending && !x.sync && <div className="muted small">Updating Shopify and the books…</div>}
                 {x.sync?.state === "done" && <div className="small text-paid">{x.sync.creditNoteNumber ? `Credit note ${x.sync.creditNoteNumber} made` : "Shopify updated"}{x.sync.message ? ` · ${x.sync.message}` : ""}</div>}
                 {x.sync?.state === "error" && <div className="small text-amber">{x.sync.message} — scan again to retry</div>}
@@ -298,6 +307,65 @@ export function ReturnScan() {
         Closing a return marks the order Returned, closes it in Shopify, and for invoiced orders makes a credit note so the stock comes back. <Link to="/shopify-orders?tab=returned">Returned orders</Link>
       </p>
       <NoStockBack />
+    </div>
+  );
+}
+
+// Which rack each returned item goes back on: the suggested rack (picked from / where it's kept) or another one,
+// typed or scanned from the rack's QR label.
+function PutAwayForm({ plan, org, ref_, onDone }) {
+  const [rows, setRows] = useState(plan.map((p) => ({ ...p, rack: p.suggest || "" })));
+  const [busy, setBusy] = useState(false);
+  const save = async () => {
+    const lines = rows.filter((r) => r.rack.trim()).map((r) => ({ item: r.item, rack: r.rack.trim().toUpperCase(), qty: r.qty }));
+    if (!lines.length) return toast("Enter the rack", "error");
+    setBusy(true);
+    try {
+      const { data } = await api.post("/shopify/returns/put-away", { org: org || "", ref: ref_ || "", lines });
+      toast(data.message);
+      onDone(data.message);
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+    setBusy(false);
+  };
+  return (
+    <div className="card" style={{ padding: 10, marginTop: 6 }}>
+      <div className="label-sm">Put back on rack</div>
+      {rows.map((r, i) => (
+        <div key={r.item} style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginTop: 6 }}>
+          {r.image ? <img src={r.image} alt="" className="ship-thumb" /> : null}
+          <div style={{ flex: "1 1 160px" }}>
+            <b>{r.qty} × {r.sku || r.name}</b>
+            <div className="muted small">
+              {r.name}
+              {r.suggest ? ` · ${r.why} ${r.suggest}` : ""}
+              {r.racks.length ? ` · now on ${r.racks.map((x) => `${x.code} (${x.qty})`).join(", ")}` : ""}
+            </div>
+          </div>
+          <input
+            style={{ width: 110, fontSize: 18, fontWeight: 700, textTransform: "uppercase" }}
+            value={r.rack}
+            placeholder="Rack"
+            list={`racks-${r.item}`}
+            onChange={(e) => setRows(rows.map((y, j) => (j === i ? { ...y, rack: e.target.value } : y)))}
+            onKeyDown={(e) => e.key === "Enter" && (e.preventDefault(), save())}
+          />
+          <datalist id={`racks-${r.item}`}>
+            {r.racks.map((x) => (
+              <option key={x.code} value={x.code} />
+            ))}
+          </datalist>
+        </div>
+      ))}
+      <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+        <button className="btn btn-primary" disabled={busy} onClick={save}>
+          {busy ? "Saving…" : "Put Back on Rack"}
+        </button>
+        <button className="btn" onClick={() => onDone("Left off the racks — put it away later in Items → Inventory")}>
+          Later
+        </button>
+      </div>
     </div>
   );
 }
@@ -323,7 +391,7 @@ function StockBackForm({ entry, onDone }) {
     try {
       const { data } = await api.post("/shopify/returns/stock-back", { channel: entry.channel || "other", orderId: orderId.trim(), code: entry.code || "", lines });
       toast(data.message);
-      onDone(data.message);
+      onDone(data.message, data);
     } catch (e) {
       toast(errMsg(e), "error");
     }

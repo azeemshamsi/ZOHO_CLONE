@@ -32,9 +32,34 @@ function RacksModal({ racks, warehouses, onClose, onChanged }) {
     }
   };
   const whName = (id) => warehouses.find((w) => w._id === id)?.name || "Primary";
+  // A label per rack: big code + QR (a scanner or the phone camera reads the code into the rack box).
+  const printLabels = async () => {
+    const list = racks.filter((r) => r.active);
+    if (!list.length) return toast("No racks yet", "error");
+    const w = window.open("", "_blank");
+    if (!w) return toast("Allow pop-ups to print", "error");
+    const QR = (await import("qrcode")).default;
+    const cells = await Promise.all(list.map(async (r) => `<div class="l"><img src="${await QR.toDataURL(r.code, { margin: 1, width: 300 })}"><div class="c">${r.code}</div>${warehouses.length > 1 ? `<div class="w">${whName(r.warehouse)}</div>` : ""}</div>`));
+    w.document.write(`<!doctype html><title>Rack labels</title><style>@page{margin:8mm}body{margin:0;font-family:sans-serif}.g{display:grid;grid-template-columns:repeat(3,1fr);gap:6mm}.l{border:1px dashed #999;padding:4mm;text-align:center;page-break-inside:avoid}.l img{width:42mm;height:42mm}.c{font-size:30px;font-weight:800;letter-spacing:1px}.w{font-size:12px;color:#555}</style><div class="g">${cells.join("")}</div><script>window.onload=()=>window.print()<\/script>`);
+    w.document.close();
+  };
   return (
-    <Modal open title="Racks" onClose={onClose} footer={<button className="btn btn-primary" onClick={onClose}>Done</button>}>
-      <p className="muted small">Racks (bins) inside a warehouse. Put stock away into racks from an item; sales take stock off racks automatically, starting with the first rack.</p>
+    <Modal
+      open
+      title="Racks"
+      onClose={onClose}
+      footer={
+        <>
+          <button className="btn" onClick={printLabels}>
+            Print Rack Labels
+          </button>
+          <button className="btn btn-primary" onClick={onClose}>
+            Done
+          </button>
+        </>
+      }
+    >
+      <p className="muted small">Racks (bins) inside a warehouse. Put stock away into racks from an item. Staff confirm the rack they pick from on the order Pick List, and put returns back on a rack when they scan them; anything not confirmed comes off the first rack.</p>
       <div className="row-actions" style={{ alignItems: "end" }}>
         <Field label="Add racks" hint="e.g. A1, A2 or a range A01-A20">
           <input value={codes} onChange={(e) => setCodes(e.target.value)} placeholder="A01-A20" />
