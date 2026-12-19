@@ -73,7 +73,7 @@ import SellerPortal from "./pages/SellerPortal";
 import Security from "./pages/Security";
 import Account from "./pages/Account";
 import Inbox from "./pages/Inbox";
-import { Integrations, Automations, Campaigns, AutoReplies, AbandonedCarts, Journeys, AiTraining } from "./pages/Marketing";
+import { Integrations, Automations, Campaigns, AutoReplies, AbandonedCarts, Journeys, AiTraining, Segments } from "./pages/Marketing";
 import { Contacts, Templates } from "./pages/MarketingContacts";
 
 function Private({ children }) {
@@ -253,6 +253,7 @@ export default function App() {
           <Route path="marketing/integrations" element={<Integrations />} />
           <Route path="marketing/automations" element={<Automations />} />
           <Route path="marketing/campaigns" element={<Campaigns />} />
+          <Route path="marketing/segments" element={<Segments />} />
           <Route path="marketing/auto-replies" element={<AutoReplies />} />
           <Route path="marketing/abandoned-carts" element={<AbandonedCarts />} />
           <Route path="marketing/ai-training" element={<AiTraining />} />

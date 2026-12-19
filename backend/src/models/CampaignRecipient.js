@@ -6,6 +6,7 @@ const recipientSchema = new mongoose.Schema(
     organization: { type: mongoose.Schema.Types.ObjectId, ref: "Organization", required: true },
     campaign: { type: mongoose.Schema.Types.ObjectId, ref: "Campaign", required: true },
     to: { type: String, required: true }, // WhatsApp number (digits with country code) or email
+    channel: { type: String, default: "" }, // M4: whatsapp | email (a "WhatsApp, else email" campaign has both)
     name: { type: String, default: "" },
     vars: { type: mongoose.Schema.Types.Mixed, default: {} },
     status: { type: String, enum: ["queued", "sent", "delivered", "read", "failed", "replied", "skipped"], default: "queued" },
