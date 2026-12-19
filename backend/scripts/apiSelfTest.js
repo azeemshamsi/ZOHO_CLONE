@@ -1010,6 +1010,11 @@ async function main() {
         const r = await fetch(`http://127.0.0.1:${process.env.PORT || 8090}/api/marketing/credits${path}`, { method, headers: { authorization: `Bearer ${tok}`, "content-type": "application/json", "x-org": String(org._id) }, body: body ? JSON.stringify(body) : undefined });
         return { status: r.status, body: await r.json().catch(() => ({})) };
       };
+      // rules left on by an earlier, interrupted run
+      {
+        const CRm = require("../src/models/CreditRule");
+        for (const x of (await CRm.find({ organization: org._id, status: { $ne: "archived" } }, { name: 1 }).lean()).filter((x) => String(x.name).startsWith("Self-test "))) await CRm.updateOne({ _id: x._id }, { $set: { status: "archived" } });
+      }
       const bad = await mc("POST", "/", { name: `Self-test % no cap ${runId}`, trigger: "order_placed", reward: { type: "percent", value: 5, max: 0 } });
       const badOn = await mc("POST", `/${bad.body._id}/activate`);
       check("M5 store credit: a rule starts as a draft; a % without a cap can't be switched on", bad.status === 201 && bad.body.status === "draft" && badOn.status === 400, `HTTP ${bad.status}/${badOn.status} ${badOn.body.message || ""}`);
@@ -1027,7 +1032,8 @@ async function main() {
       const e1 = await CR.onEvent(evx);
       const e2 = await CR.onEvent({ ...evx, _id: new (require("mongoose").Types.ObjectId)() });
       const aw = await CreditAward.findOne({ rule: rule.body._id, order: oc._id }).lean();
-      check("M5 store credit: earned once per order (₹123), a second event adds nothing", e1.earned === 1 && e2.earned === 0 && aw?.amount === 123, `${JSON.stringify(e1)} ${JSON.stringify(e2)} ${aw?.amount}`);
+      const mine = await CreditAward.countDocuments({ rule: rule.body._id, order: oc._id });
+      check("M5 store credit: earned once per order (₹123), a second event adds nothing", e1.earned >= 1 && mine === 1 && e2.earned === 0 && aw?.amount === 123, `${JSON.stringify(e1)} ${JSON.stringify(e2)} ${aw?.amount}`);
       await CR.tick(Date.now() + 1000);
       const ap = await mc("POST", `/awards/${aw._id}/approve`);
       const aw2 = await CreditAward.findById(aw._id).lean();
