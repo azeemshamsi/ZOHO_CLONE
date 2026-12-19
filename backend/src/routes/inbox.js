@@ -19,12 +19,12 @@ const convOf = async (req) => {
   return c;
 };
 
-const LIST_FIELDS = { channel: 1, externalId: 1, contact: 1, status: 1, assignedTo: 1, unread: 1, lastMessageAt: 1, lastMessagePreview: 1, windowEndsAt: 1, tags: 1, subject: 1, post: 1, customer: 1, important: 1, deliveryAlert: 1 };
+const LIST_FIELDS = { channel: 1, externalId: 1, contact: 1, status: 1, assignedTo: 1, unread: 1, lastMessageAt: 1, lastMessagePreview: 1, windowEndsAt: 1, tags: 1, subject: 1, post: 1, customer: 1, important: 1, deliveryAlert: 1, intent: 1, followUp: 1 };
 
 router.get(
   "/conversations",
   ah(async (req, res) => {
-    const { channel = "", status = "", filter = "", q = "", limit = 60, before = "", label = "" } = req.query;
+    const { channel = "", status = "", filter = "", q = "", limit = 60, before = "", label = "", intent = "" } = req.query;
     let all = await Conversation.find({ organization: req.org }, LIST_FIELDS).lean();
     const words = String(q).toLowerCase().split(/\s+/).filter(Boolean);
     const me = String(req.user._id);
@@ -37,11 +37,14 @@ router.get(
         (filter !== "unassigned" || !c.assignedTo) &&
         (filter !== "important" || c.important) &&
         (filter !== "delivery" || c.deliveryAlert?.kind) &&
+        (filter !== "followups" || (c.followUp?.at && !c.followUp?.done)) &&
+        (!intent || c.intent === intent) &&
         (!label || (c.tags || []).includes(label)) &&
         (!before || new Date(c.lastMessageAt || 0) < new Date(before)) &&
         (!words.length || words.every((w) => [c.contact?.name, c.contact?.phone, c.contact?.email, c.contact?.handle, c.lastMessagePreview, c.subject, ...(c.tags || [])].filter(Boolean).join(" ").toLowerCase().includes(w)))
     );
-    all.sort((a, b) => new Date(b.lastMessageAt || 0) - new Date(a.lastMessageAt || 0));
+    if (filter === "followups") all.sort((a, b) => new Date(a.followUp.at) - new Date(b.followUp.at));
+    else all.sort((a, b) => new Date(b.lastMessageAt || 0) - new Date(a.lastMessageAt || 0));
     res.send({ items: all.slice(0, Math.min(200, Number(limit) || 60)), total: all.length });
   })
 );
@@ -49,17 +52,24 @@ router.get(
 router.get(
   "/summary",
   ah(async (req, res) => {
-    const all = await Conversation.find({ organization: req.org }, { channel: 1, unread: 1, status: 1, assignedTo: 1, important: 1, deliveryAlert: 1 }).lean();
-    const counts = { open: 0, pending: 0, resolved: 0, closed: 0, important: 0, delivery: 0 };
+    const all = await Conversation.find({ organization: req.org }, { channel: 1, unread: 1, status: 1, assignedTo: 1, important: 1, deliveryAlert: 1, followUp: 1 }).lean();
+    const counts = { open: 0, pending: 0, resolved: 0, closed: 0, important: 0, delivery: 0, followups: 0, followupsDue: 0 };
+    const perAgent = {}; // unread chats per assigned person (open ones)
+    const now = Date.now();
     for (const c of all) {
       counts[c.status] = (counts[c.status] || 0) + 1;
       if (c.important) counts.important++;
       if (c.deliveryAlert?.kind) counts.delivery++;
+      if (c.followUp?.at && !c.followUp.done) {
+        counts.followups++;
+        if (new Date(c.followUp.at).getTime() <= now) counts.followupsDue++;
+      }
+      if (c.unread > 0 && c.assignedTo && !["closed", "resolved"].includes(c.status)) perAgent[String(c.assignedTo)] = (perAgent[String(c.assignedTo)] || 0) + 1;
     }
     const unread = {};
     for (const c of all) if (c.unread > 0 && !["closed", "resolved"].includes(c.status)) unread[c.channel] = (unread[c.channel] || 0) + 1;
     const i = await integrationOf(req.org);
-    res.send({ unread, totalUnread: Object.values(unread).reduce((s, n) => s + n, 0), channels: channelsOf(i), mine: all.filter((c) => String(c.assignedTo || "") === String(req.user._id) && !["closed", "resolved"].includes(c.status)).length, counts });
+    res.send({ unread, totalUnread: Object.values(unread).reduce((s, n) => s + n, 0), channels: channelsOf(i), mine: all.filter((c) => String(c.assignedTo || "") === String(req.user._id) && !["closed", "resolved"].includes(c.status)).length, counts, perAgent });
   })
 );
 
@@ -163,16 +173,23 @@ router.post(
 router.put(
   "/conversations/:id",
   ah(async (req, res) => {
-    const d = validate(Joi.object({ status: Joi.string().valid("open", "pending", "resolved", "closed"), important: Joi.boolean(), clearDelivery: Joi.boolean(), assignedTo: Joi.string().allow("", null), tags: Joi.array().items(Joi.string().trim().max(40)).max(20), contactName: Joi.string().allow("").max(120) }), req.body);
+    const d = validate(Joi.object({ status: Joi.string().valid("open", "pending", "resolved", "closed"), important: Joi.boolean(), clearDelivery: Joi.boolean(), assignedTo: Joi.string().allow("", null), tags: Joi.array().items(Joi.string().trim().max(40)).max(20), contactName: Joi.string().allow("").max(120), intent: Joi.string().valid("", ...Object.keys(require("../utils/marketing/inboxTeam").INTENTS)), followUp: Joi.object({ at: Joi.date().required(), note: Joi.string().allow("").max(300).default("") }).allow(null), followUpDone: Joi.boolean() }), req.body);
     const c = await convOf(req);
     if (d.status) c.status = d.status;
     if (d.assignedTo !== undefined) {
       if (d.assignedTo) {
         const Membership = require("../models/Membership");
         if (!(await Membership.exists({ organization: req.org, user: d.assignedTo, status: "active" }))) throw new HttpError(400, "That user isn't in this company");
+        if (String(c.assignedTo || "") !== String(d.assignedTo)) {
+          c.assignedAt = new Date();
+          c.assignedBy = req.user.name || "Staff";
+        }
         c.assignedTo = d.assignedTo;
       } else c.assignedTo = undefined;
     }
+    if (d.intent !== undefined) c.intent = d.intent;
+    if (d.followUp !== undefined) c.followUp = d.followUp ? { at: d.followUp.at, note: d.followUp.note, by: req.user.name || "Staff", done: false } : undefined;
+    if (d.followUpDone && c.followUp?.at) c.followUp = { ...(c.followUp.toObject?.() || c.followUp), done: true };
     if (d.tags) c.tags = [...new Set(d.tags.filter(Boolean))];
     if (d.important !== undefined) c.important = d.important;
     if (d.clearDelivery) c.deliveryAlert = undefined;
@@ -194,6 +211,74 @@ router.post(
     }
     if (!text) throw new HttpError(400, "Add a Google Gemini or Groq API key in Settings → Integrations to get AI drafts");
     res.send({ text });
+  })
+);
+
+// M9: a short AI summary of the chat (and what the customer wants)
+router.post(
+  "/conversations/:id/ai-summary",
+  ah(async (req, res) => {
+    const c = await convOf(req);
+    try {
+      res.send(await require("../utils/marketing/inboxTeam").aiSummary(req.org, c));
+    } catch (e) {
+      throw new HttpError(400, e.message);
+    }
+  })
+);
+
+/* ---------- M9: team — auto-assign, working hours, statistics, weekly report, Meta data requests ---------- */
+const teamAdmin = (req) => {
+  if ((req.perms?.marketing || "none") !== "full") throw new HttpError(403, "Only admins and Marketing can change inbox team settings");
+};
+const hhmm = Joi.string().pattern(/^([01]?\d|2[0-3]):[0-5]\d$/).allow("");
+router.get(
+  "/team",
+  ah(async (req, res) => {
+    const T = require("../utils/marketing/inboxTeam");
+    const days = [1, 7, 30].includes(Number(req.query.days)) ? Number(req.query.days) : 7;
+    const [settings, stats] = await Promise.all([T.settingsOf(req.org), T.stats(req.org, days)]);
+    const MetaDataRequest = require("../models/MetaDataRequest");
+    const privacy = await MetaDataRequest.find({ organizations: req.org }).sort({ at: -1 }).limit(50).lean();
+    res.send({ settings, stats, intents: T.INTENTS, privacy: privacy.map((r) => ({ id: r._id, kind: r.kind, code: r.code, conversations: r.conversations, status: r.status, at: r.at, doneAt: r.doneAt, doneBy: r.doneBy })) });
+  })
+);
+router.put(
+  "/team",
+  ah(async (req, res) => {
+    teamAdmin(req);
+    const d = validate(
+      Joi.object({
+        autoAssign: Joi.boolean(),
+        members: Joi.array().items(Joi.string().hex().length(24)).max(50),
+        hours: Joi.object().pattern(Joi.string().hex().length(24), Joi.object({ days: Joi.array().items(Joi.number().integer().min(0).max(6)).max(7), from: hhmm, to: hhmm })),
+        weeklyReport: Joi.object({ on: Joi.boolean(), to: Joi.array().items(Joi.string().email()).max(10) }),
+      }),
+      req.body || {}
+    );
+    if (d.members?.length) {
+      const Membership = require("../models/Membership");
+      const ok = (await Membership.find({ organization: req.org, user: { $in: d.members }, status: "active" }, { user: 1 }).lean()).map((m) => String(m.user));
+      if (ok.length !== new Set(d.members).size) throw new HttpError(400, "Someone in the list isn't in this company");
+    }
+    const MarketingConfig = require("../models/MarketingConfig");
+    const set = {};
+    for (const [k, v] of Object.entries(d)) set[`inboxTeam.${k}`] = v;
+    await MarketingConfig.updateOne({ organization: req.org }, { $set: set }, { upsert: true });
+    await audit.log(req, "inbox_team_changed", { target: "Inbox team", meta: { autoAssign: d.autoAssign, members: d.members?.length } });
+    res.send({ settings: await require("../utils/marketing/inboxTeam").settingsOf(req.org) });
+  })
+);
+router.post(
+  "/team/privacy/:id/done",
+  ah(async (req, res) => {
+    teamAdmin(req);
+    if (!mongoose.isValidObjectId(req.params.id)) throw new HttpError(404, "Not found");
+    const MetaDataRequest = require("../models/MetaDataRequest");
+    const u = await MetaDataRequest.updateOne({ _id: req.params.id, organizations: req.org, status: "received" }, { $set: { status: "done", doneAt: new Date(), doneBy: req.user.name || "Staff" } });
+    if (!u.modifiedCount) throw new HttpError(409, "Already completed or not found");
+    await audit.log(req, "meta_data_request_done", { target: req.params.id });
+    res.send({ ok: true });
   })
 );
 

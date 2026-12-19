@@ -164,6 +164,26 @@ app.use(
   express.urlencoded({ extended: false, limit: "10kb" }),
 );
 app.use("/api", require("./routes/publicMarketing"));
+// M9: Meta App Review callbacks (Deauthorize / Data Deletion) and the deletion status page
+const metaForm = [limits.publicForm, express.urlencoded({ extended: false, limit: "8kb" })];
+for (const [path, kind] of [["deauthorize", "deauthorize"], ["data-deletion", "deletion"]])
+  app.post(`/api/public/meta/${path}`, ...metaForm, async (req, res, next) => {
+    try {
+      const r = await require("./utils/marketing/metaPrivacy").handle(kind, req.body?.signed_request);
+      if (r.status !== 200) return res.status(r.status).json({ error: "Invalid signed_request" });
+      res.json(r.body);
+    } catch (e) {
+      next(e);
+    }
+  });
+app.get("/meta/deletion/:code", limits.links, async (req, res, next) => {
+  try {
+    const { status, html } = await require("./utils/marketing/metaPrivacy").statusPage(req.params.code);
+    res.status(status).set({ "Cache-Control": "no-store", "X-Robots-Tag": "noindex" }).type("html").send(html);
+  } catch (e) {
+    next(e);
+  }
+});
 // M8: the buyer's delivery rating from the tracking page (form post; once per order, after delivery)
 app.post("/t/:code/rate", limits.publicForm, express.urlencoded({ extended: false, limit: "4kb" }), async (req, res, next) => {
   try {

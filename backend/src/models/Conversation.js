@@ -41,6 +41,13 @@ const conversationSchema = new mongoose.Schema(
     lastAutoReplyAt: Date,
     humanRepliedAt: Date,
     aiDraft: { text: String, at: Date, by: String },
+    // M9: what the customer wants (complaint · return · order_status · payment · buying · other), the AI summary,
+    // who/what assigned the chat, and a follow-up reminder for staff.
+    intent: { type: String, default: "" },
+    aiSummary: { text: String, at: Date },
+    assignedAt: Date,
+    assignedBy: String, // "auto" or a user's name
+    followUp: { at: Date, note: String, by: String, done: Boolean },
   },
   { timestamps: true }
 );

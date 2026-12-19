@@ -675,6 +675,14 @@ address { font-style: normal; line-height: 1.6; }
 .delivery-banner { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 10px 14px; border-bottom: 1px solid var(--line); }
 .delivery-banner.out_for_delivery { background: #fff7e0; }
 .delivery-banner.delivery_failed { background: #fdecec; }
+.delivery-banner.followup { background: #eef4ff; }
+.chat-insight { display: flex; gap: 8px; align-items: center; padding: 6px 14px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.chat-insight .chat-summary { flex: 1; min-width: 160px; }
+.followup-box { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 6px 0; }
+.followup-box.due { background: #fdecec; border-color: #f3b3b3; }
+.followup-set { margin: 6px 0; }
+.followup-set summary { cursor: pointer; }
+.agent-unread { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; padding: 4px 10px; }
 .msg-link { color: var(--brand, #1a56b8); text-decoration: underline; word-break: break-all; }
 .pay-link { border: 1px solid var(--line); border-radius: 8px; padding: 8px; margin-bottom: 6px; }
 .ctx-card { display: flex; gap: 10px; align-items: flex-start; border: 1px solid var(--line); border-radius: 8px; padding: 8px; margin-bottom: 6px; background: var(--bg, #fff); max-width: 340px; }
