@@ -678,7 +678,11 @@ function AudienceEditor({ channel, a, setA }) {
 function CampaignEditor({ initial, onClose, onSaved }) {
   const [c, setC] = useState(() => ({ name: "", channel: "whatsapp", whatsapp: { template: "", language: "en", params: [], headerParam: "", headerMediaUrl: "" }, email: { subject: "", body: "Hi {{name}},\n\n" }, ...initial, audience: audForm(initial?.audience) }));
   const [tpls, setTpls] = useState([]);
+  const [designs, setDesigns] = useState([]);
   const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    api.get("/marketing/email/templates").then((r) => setDesigns(r.data)).catch(() => {});
+  }, []);
   useEffect(() => {
     api.get("/marketing/templates").then((r) => setTpls(r.data.filter((t) => t.status === "APPROVED" && t.category === "MARKETING"))).catch(() => {});
   }, []);
@@ -739,10 +743,18 @@ function CampaignEditor({ initial, onClose, onSaved }) {
       {c.channel === "whatsapp_email" && <h4 className="sec-h">Email (for people not on WhatsApp)</h4>}
       {c.channel !== "whatsapp" && (
         <>
+          <Field label="Email design" hint="Marketing → Email; opens and clicks are counted. Or leave it and write plain text below.">
+            <select value={c.email.template || ""} onChange={(e) => setC({ ...c, email: { ...c.email, template: e.target.value } })}>
+              <option value="">Plain text (below)</option>
+              {designs.map((x) => <option key={x._id} value={x._id}>{x.name}</option>)}
+            </select>
+          </Field>
+          {!c.email.template && <>
           <Field label="Subject"><input value={c.email.subject} onChange={(e) => setC({ ...c, email: { ...c.email, subject: e.target.value } })} /></Field>
           <Field label="Message" hint="Plain text; {{name}} etc. work. Your company address and an unsubscribe link are added at the bottom.">
             <textarea rows={8} value={c.email.body} onChange={(e) => setC({ ...c, email: { ...c.email, body: e.target.value } })} />
           </Field>
+          </>}
         </>
       )}
     </Modal>
@@ -789,7 +801,7 @@ function CampaignView({ id, onClose, onChanged }) {
       </p>
       {c.error && <div className="alert alert-warn">{c.error}</div>}
       <div className="stats-row">
-        {[["recipients", "People"], ["sent", "Sent"], ["delivered", "Delivered"], ["read", "Read"], ["replied", "Replied"], ["failed", "Failed"], ["skipped", "Skipped"]].map(([k, l]) => (
+        {[["recipients", "People"], ["sent", "Sent"], ["delivered", "Delivered"], ["read", "Read"], ["replied", "Replied"], ...(c.channel !== "whatsapp" ? [["opened", "Opened"], ["clicked", "Clicked"]] : []), ["failed", "Failed"], ["skipped", "Skipped"]].map(([k, l]) => (
           <div key={k}><div className="muted small">{l}</div><div className="stat-value">{(t[k] || 0).toLocaleString("en-IN")}</div></div>
         ))}
       </div>

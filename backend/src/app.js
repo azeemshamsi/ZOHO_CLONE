@@ -143,6 +143,9 @@ app.use("/api/auth", require("./routes/auth"));
 app.use("/api/public/amazon", limits.publicForm, require("./routes/publicAmazon"));
 // Public: signed, expiring links to one document's PDF (the invoice copy a courier downloads when booking).
 app.get("/api/public/doc/:token", limits.publicForm, (req, res) => require("./utils/docLinks").serve(req, res));
+// M6: marketing email opens and clicks (signed per message; clicks only to addresses that were in that email)
+app.get("/api/public/m/o/:token", (req, res) => require("./utils/marketing/emailTrack").open(req, res).catch(() => {}));
+app.get("/api/public/m/c/:token", limits.publicForm, (req, res, next) => require("./utils/marketing/emailTrack").click(req, res).catch(next));
 // Public: Google OAuth redirect, email unsubscribe pages, signed media links for Meta.
 app.use("/api/integrations", require("./routes/integrations").publicRouter);
 // Google sends the browser back here after connecting Google Drive for backups (signed state, no session).
@@ -180,6 +183,7 @@ app.use("/api/inbox", auth, permit("inbox"), require("./routes/inbox"));
 app.use("/api/payment-links", auth, permit("sales.payments"), require("./routes/paymentLinks"));
 app.use("/api/marketing/flows", auth, permit("marketing"), require("./routes/journeysBuilder"));
 app.use("/api/marketing/credits", auth, permit("marketing"), require("./routes/creditRules"));
+app.use("/api/marketing/email", auth, permit("marketing"), require("./routes/emailDesign"));
 app.use(
   "/api/marketing",
   auth,

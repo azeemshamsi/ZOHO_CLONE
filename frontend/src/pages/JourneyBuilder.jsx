@@ -93,8 +93,16 @@ function StepEditor({ s, i, n, meta, templates, onChange, onMove, onRemove, read
         )}
         {s.type === "email" && (
           <>
+            <Field label="Email design" hint="Marketing → Email (order and tracking blocks are filled from the order). Or write a plain one below.">
+              <select value={s.emailTemplate || ""} onChange={(e) => set("emailTemplate", e.target.value)}>
+                <option value="">Plain (below)</option>
+                {(meta.designs || []).map((d) => <option key={d._id} value={d._id}>{d.name}</option>)}
+              </select>
+            </Field>
+            {!s.emailTemplate && <>
             <Field label="Subject"><input value={s.subject || ""} onChange={(e) => set("subject", e.target.value)} /></Field>
             <Field label="Message (HTML)" hint="An unsubscribe link is added at the bottom"><textarea rows={5} value={s.html || ""} onChange={(e) => set("html", e.target.value)} /></Field>
+            </>}
           </>
         )}
         {s.type === "tag" && <Field label="Tag added to the order (OrdexaGo and Shopify)"><input value={s.tag || ""} maxLength={40} onChange={(e) => set("tag", e.target.value)} /></Field>}
@@ -283,7 +291,14 @@ export default function JourneyBuilder() {
   const [cap, setCap] = useState(null);
   const load = () => api.get("/marketing/flows").then((r) => setList(r.data)).catch((e) => toast(errMsg(e), "error"));
   useEffect(() => {
-    api.get("/marketing/flows/meta").then((r) => (setMeta(r.data), setCap(r.data.cap))).catch((e) => toast(errMsg(e), "error"));
+    api
+      .get("/marketing/flows/meta")
+      .then(async (r) => {
+        const designs = await api.get("/marketing/email/templates").then((x) => x.data).catch(() => []);
+        setMeta({ ...r.data, designs });
+        setCap(r.data.cap);
+      })
+      .catch((e) => toast(errMsg(e), "error"));
     api.get("/marketing/templates").then((r) => setTemplates(r.data)).catch(() => {});
     load();
   }, []);

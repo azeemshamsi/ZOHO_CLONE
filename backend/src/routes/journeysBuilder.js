@@ -40,6 +40,7 @@ const stepSchema = Joi.object({
   url: Joi.string().allow("").max(1000),
   subject: Joi.string().allow("").max(200),
   html: Joi.string().allow("").max(50000),
+  emailTemplate: Joi.string().allow("").max(24),
   tag: Joi.string().allow("").max(40),
   test: Joi.string().allow("").valid("", ...Object.keys(F.TESTS)),
   yes: Joi.number().integer().min(0).max(50),

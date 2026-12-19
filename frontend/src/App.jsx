@@ -46,6 +46,7 @@ import Attendance from "./pages/Attendance";
 import CustomerApp from "./pages/CustomerApp";
 import JourneyBuilder from "./pages/JourneyBuilder";
 import StoreCredit from "./pages/StoreCredit";
+import EmailDesigner from "./pages/EmailDesigner";
 import { CourierCharges } from "./pages/CourierCharges";
 import { GstCompliance } from "./pages/GstCompliance";
 import { GstReturns } from "./pages/GstReturns";
@@ -261,6 +262,7 @@ export default function App() {
           <Route path="marketing/journeys" element={<Journeys />} />
           <Route path="marketing/journey-builder" element={<JourneyBuilder />} />
           <Route path="marketing/store-credit" element={<StoreCredit />} />
+          <Route path="marketing/email" element={<EmailDesigner />} />
           <Route path="marketing/contacts" element={<Contacts />} />
           <Route path="marketing/templates" element={<Templates />} />
           {SOON.map((p) => (
