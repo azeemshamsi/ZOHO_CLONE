@@ -2286,8 +2286,11 @@ function ReverseModal({ order, couriers, onClose, onDone }) {
       <p className="small" style={{ marginTop: 0 }}>
         Picked up from <strong>{a.name || order.customer?.name}</strong>,{" "}
         {[a.address1, a.city, a.zip].filter(Boolean).join(", ")} ·{" "}
-        {a.phone || order.customer?.phone}. The return is also created in
-        Shopify. When it's back, close the return as usual.
+        {a.phone || order.customer?.phone}.
+        {order.channel && order.channel !== "shopify"
+          ? " Amazon isn't told about this pickup — make sure Amazon hasn't arranged one too."
+          : " The return is also created in Shopify."}{" "}
+        When it's back, close the return as usual.
       </p>
       <div className="form-grid">
         <div className="row-2">
@@ -2322,7 +2325,12 @@ function ReverseModal({ order, couriers, onClose, onDone }) {
           ) : !quotes.rows?.length ? (
             <div className="small muted">{quotes.note || "No courier accounts"}</div>
           ) : (
-            <table className="table" style={{ fontSize: 13 }}>
+            <table className="table" style={{ fontSize: 13, tableLayout: "fixed", width: "100%" }}>
+              <colgroup>
+                <col style={{ width: "42%" }} />
+                <col style={{ width: "38%" }} />
+                <col style={{ width: "20%" }} />
+              </colgroup>
               <tbody>
                 {quotes.rows.map((r) => (
                   <tr
@@ -2340,7 +2348,7 @@ function ReverseModal({ order, couriers, onClose, onDone }) {
                         <span className="muted small"> · book on its portal, enter AWB</span>
                       )}
                     </td>
-                    <td className="num" title={breakdownText(r)}>
+                    <td className="num" title={breakdownText(r)} style={{ whiteSpace: "normal" }}>
                       {r.serviceable === false ? (
                         <span className="muted small">{r.note || "Not serviceable"}</span>
                       ) : r.charge != null ? (
@@ -2357,7 +2365,7 @@ function ReverseModal({ order, couriers, onClose, onDone }) {
                         <span className="muted small">{r.note || "No rate"}</span>
                       )}
                     </td>
-                    <td className="muted small">{r.etd || ""}</td>
+                    <td className="muted small" style={{ whiteSpace: "normal", wordBreak: "break-word" }}>{r.etd || ""}</td>
                   </tr>
                 ))}
               </tbody>
