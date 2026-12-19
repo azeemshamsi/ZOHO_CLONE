@@ -143,6 +143,8 @@ const shopifyOrderSchema = new mongoose.Schema(
     // change with its time (courier "out for delivery" too).
     phoneNorm: { type: String, default: "" },
     statusHistory: { type: [{ _id: false, status: String, at: Date, source: String }], default: undefined },
+    // Cancelled before dispatch: the credit note that cancels its invoice ({ id, number, at, linked }).
+    cancelCreditNote: { type: mongoose.Schema.Types.Mixed, default: undefined },
     shipment: {
       account: { type: mongoose.Schema.Types.ObjectId, ref: "CourierAccount" },
       carrier: String, // shiprocket, delhivery…

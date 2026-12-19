@@ -143,7 +143,7 @@ async function creditPlan(order, inv) {
   return { swaps: swaps.length + done.length, plan, skipped, unsure, partial: plan.some((p) => p.qty !== p.line.quantity) };
 }
 
-async function creditNoteFor(ctx, order, store, { plan, restock: putBack = true, reason = "Sales Return", note = "" } = {}) {
+async function creditNoteFor(ctx, order, store, { plan, restock: putBack = true, reason = "Sales Return", note = "", notes = "" } = {}) {
   const inv = await Invoice.findById(order.invoice).lean();
   if (!inv || ["void", "draft"].includes(inv.status)) return null;
   // Stock comes back for every stock-tracked product (not a marketplace seller's), whatever its Shopify setting.
@@ -167,7 +167,7 @@ async function creditNoteFor(ctx, order, store, { plan, restock: putBack = true,
     adjustment: plan?.partial ? 0 : inv.adjustment || 0,
     ...(inv.ledger ? { ledger: String(inv.ledger) } : {}),
     lineItems: (plan ? plan.plan.filter((p) => p.qty > 0).map((p) => ({ ...p.line, quantity: p.qty })) : inv.lineItems).map((l) => ({ item: l.item && restock.has(String(l.item)) ? String(l.item) : null, name: l.name, description: l.description || "", hsnSac: l.hsnSac || "", unit: l.unit || "", quantity: l.quantity, rate: l.rate, discount: l.discount || 0, taxRate: l.taxRate || 0, ...(l.account ? { account: l.account } : {}) })),
-    customerNotes: `Return of ${order.channel === "amazon" ? "Amazon" : order.channel === "flipkart" ? "Flipkart" : "Shopify"} order ${order.name}${order.shipment?.awb ? ` (AWB ${order.shipment.awb})` : ""}${note ? ` — ${note}` : ""}`,
+    customerNotes: notes || `Return of ${order.channel === "amazon" ? "Amazon" : order.channel === "flipkart" ? "Flipkart" : "Shopify"} order ${order.name}${order.shipment?.awb ? ` (AWB ${order.shipment.awb})` : ""}${note ? ` — ${note}` : ""}`,
   });
   return cn;
 }
