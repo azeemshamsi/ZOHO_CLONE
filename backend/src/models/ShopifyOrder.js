@@ -136,6 +136,8 @@ const shopifyOrderSchema = new mongoose.Schema(
       at: Date,
     },
     statusChangedAt: Date,
+    // Cancelled before dispatch: the credit note that cancels its invoice ({ id, number, at, linked }).
+    cancelCreditNote: { type: mongoose.Schema.Types.Mixed, default: undefined },
     shipment: {
       account: { type: mongoose.Schema.Types.ObjectId, ref: "CourierAccount" },
       carrier: String, // shiprocket, delhivery…
