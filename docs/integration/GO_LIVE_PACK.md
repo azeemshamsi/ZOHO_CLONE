@@ -1,6 +1,8 @@
-# Go-live pack: customer app, new returns, Milestone 1 (draft, 12 Dec 2026)
+# Go-live pack: customer app, new returns, Milestones 1–3 (12 Dec 2026, updated 19 Dec 2026)
 
-For the owner. Nothing here has gone live; each step below needs your written "go".
+For the owner. Each step below needs your written "go".
+
+**Done (19 Dec 2026):** Steps 1 and 2 — the code is on live with every switch off, and Milestone 1 is working (your go, backup taken first). Question 1 answered: (a). Milestones 2 and 3 are built on the test copy only.
 
 ## The rule this pack follows
 
@@ -31,7 +33,7 @@ Your accounts, invoicing, trial balance and inventory must not change. The custo
 | Customer app can connect | No API key works; OrdexaGo is untouched | The app reads orders, tracking, invoices; sends reviews, events, push devices |
 | App can cancel / change address | The app only shows orders | Cancel or change the address before the courier is booked, through Shopify, as staff would |
 | New returns process | A scanned return makes the credit note and puts stock back, as today | Return records with steps; the credit note and stock follow the quality check |
-| App events start messages | Events are only recorded | Comes with Milestone 2 (journeys); can't be switched on yet |
+| App events start messages | Events are only recorded | App events (sign-up, cart, checkout, back in stock) can start builder journeys (Milestone 2) |
 
 ## New returns: same end result in the books
 
@@ -81,8 +83,19 @@ Before **every** step:
    - each day, compare the day's credit notes and stock with the returns received
    - in the first week, book one real reverse pickup per courier you use
 
-**Step 6 — messages from app events.**
-- After Milestone 2 is built and approved.
+**Step 6 — Milestone 2: the journey builder.**
+- I put the builder live. Every journey arrives as a draft: nothing sends until you switch one on. Your current journeys (classic) keep running unchanged (your decision, 19 Dec).
+- First two journeys (recommended): **COD confirmation (tag only)** — sends nothing, tags new COD orders "COD-Pending"; **Post-purchase follow-up** — one WhatsApp 3 days after delivery with your review link.
+- Before switching each on: pick its approved template; test it on a staff phone.
+- Daily limit: 1 marketing message a day, 3 a week per person (order updates don't count).
+
+**Step 7 — messages from app events.**
+- Switch on "App events can start messages", then the app cart / checkout reminders (push after 10 minutes, WhatsApp later).
+
+**Step 8 — Shopify two-way returns (with new returns, Step 5).**
+- Needs the Shopify app's `read_returns` / `write_returns` access and the returns webhooks (I add them; you approve the access in Shopify).
+- From then on: a return accepted in OrdexaGo is made in Shopify (no Shopify email to the customer); rejected / cancelled / QC done follow; a return started in Shopify (customer account or Shopify admin) appears in Customer App → Return requests, flagged if the order already has one open.
+- First week: check each Shopify return against OrdexaGo's list once a day.
 
 ## Staff steps with the new returns
 
@@ -91,6 +104,8 @@ Before **every** step:
 3. The parcel arrives: **scan it** as today (Store → Returns → Scan). It shows as "received".
 4. **Customer App → Inwarding & QC:** for each item choose good / damaged / missing, the rack and a photo, then complete. This makes the credit note and puts good stock back. Damaged units go to Damaged stock; missing ones to Missing claims.
 5. Refund, if decided: issue it as today. No money moves automatically.
+6. **QC overdue:** a parcel received more than 24 hours ago without its QC shows a red line on Return requests and its own tab "QC overdue (24 h+)". Stock and the credit note only follow the QC, so clear that tab daily.
+7. **A QC counted wrong** (found later): an admin opens the return → **Correct the QC…** → line, from / to, how many, why. Good ↔ damaged only moves the stock; a missing unit found later comes into stock, gets its credit note (refund returns) and lowers the claim. Units already credited can't be made "missing" there — that needs a hand correction of the credit note.
 
 ## How to undo each step
 
@@ -135,3 +150,7 @@ Before **every** step:
    - **(b) Same as today**: only Shopify-synced products.
 
    *Recommendation:* (a), since the product physically came back. It changes nothing for Shopify-synced products, which are most of your catalogue.
+
+   **Answered 19 Dec 2026: (a).**
+
+2. **Still open before Step 5:** the RTO trial-balance comparison on the test copy (see "Checks" above) — it must match before the new returns process is switched on.
