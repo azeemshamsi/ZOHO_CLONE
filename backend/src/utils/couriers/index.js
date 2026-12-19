@@ -1295,7 +1295,83 @@ const bigship = {
   },
 };
 
-const CARRIERS = { shiprocket, shiprocket_cargo, velocity, bigship, delhivery, bluedart, dtdc, shadowfax, custom };
+/* ---------------- GatiVia (Auditrax merchant API, api.auditrax.in) ---------------- */
+// One call books it (POST /shipments: order + courier + AWB, charge taken from the GatiVia wallet). The API has no
+// label, cancel or reverse-pickup endpoints: OrdexaGo prints its own 4x6 label (or print GatiVia's from its panel),
+// and cancels / reverse pickups are done in the GatiVia panel.
+const gvErr = (d) => {
+  const e = d?.error;
+  if (e && typeof e === "object") return [e.message || e.code, e.details ? (typeof e.details === "object" ? JSON.stringify(e.details) : String(e.details)) : ""].filter(Boolean).join(" — ").slice(0, 300);
+  return short(d?.message || d || "");
+};
+const gativia = {
+  title: "GatiVia",
+  fields: { credentials: ["apiKey"], options: ["warehouseId", "carrierId"] },
+  help: "GatiVia panel → Developer / API → create an API key (atx_live_…). Warehouse ID is optional (blank = your default pickup warehouse in GatiVia). Carrier ID is optional (blank = cheapest carrier, or the one you pick when booking). Shipping charges come out of your GatiVia wallet, so keep it recharged.",
+  base: (acc) => (acc.baseUrl || "https://api.auditrax.in").replace(/\/$/, ""),
+  async call(acc, path, { method = "GET", json } = {}) {
+    need(acc, ["apiKey"]);
+    const res = await request(`${this.base(acc)}/api/v1${path}`, { method, headers: { "X-API-Key": String(acc.credentials.apiKey).trim() }, json, timeout: 40000 });
+    if (res.status === 401) throw new Error("GatiVia rejected the API key — create a new one in the GatiVia panel and save it here");
+    return res;
+  },
+  // A light call to check the key (Couriers → Save).
+  async token(acc) {
+    const { status, data } = await this.call(acc, `/carriers${acc.options?.warehouseId ? `?warehouseId=${encodeURIComponent(acc.options.warehouseId)}` : ""}`);
+    if (status >= 400 || data?.success === false) throw new Error(`GatiVia: ${gvErr(data)}`);
+    return "ok";
+  },
+  orderOf(s) {
+    const c = s.consignee;
+    const addr = { name: c.name, phone: c.phone, ...(c.email ? { email: c.email } : {}), addressLine1: c.address1 || c.address2, ...(c.address1 && c.address2 ? { addressLine2: c.address2 } : {}), city: c.city, state: c.stateName, pincode: String(c.pincode), country: "India" };
+    return {
+      orderNumber: s.reference,
+      customerName: c.name,
+      customerPhone: c.phone,
+      ...(c.email ? { customerEmail: c.email } : {}),
+      paymentMethod: s.cod ? "COD" : "PREPAID",
+      totalAmount: r2(s.cod ? s.codAmount : s.value),
+      weightKg: Number(s.weight) || 0.5,
+      shippingAddress: addr,
+      items: s.items.map((i) => ({ name: i.name, ...(i.sku ? { sku: i.sku } : {}), quantity: i.quantity, price: r2(i.price), ...(i.hsn ? { hsn: String(i.hsn) } : {}) })),
+      metadata: { source: "OrdexaGo", ...(s.invoiceNumber ? { invoiceNumber: s.invoiceNumber } : {}), orderValue: r2(s.value) },
+    };
+  },
+  async book(acc, s, manual = {}) {
+    const carrierId = String(manual.courierId || acc.options?.carrierId || "");
+    const { status, data } = await this.call(acc, "/shipments", {
+      method: "POST",
+      json: {
+        order: this.orderOf(s),
+        ...(acc.options?.warehouseId ? { warehouseId: acc.options.warehouseId } : {}),
+        ...(carrierId ? { carrierId } : {}),
+        length: s.length,
+        breadth: s.breadth,
+        height: s.height,
+        weightKg: Number(s.weight) || 0.5,
+      },
+    });
+    const d = data?.data || {};
+    if (status >= 400 || data?.success === false || !d.awb_number) throw new Error(`GatiVia didn't book it (${status}): ${gvErr(data)}`);
+    return { awb: String(d.awb_number), courierName: d.courier_name || "GatiVia", trackingUrl: d.tracking_url || "", refs: { orderId: d.order_id, shipmentId: d.shipment_id, courierCode: d.courier_code || "", charge: d.shipping_cost ?? "" } };
+  },
+  async track(acc, sh) {
+    const { status, data } = await this.call(acc, `/shipments/${encodeURIComponent(sh.awb)}`);
+    if (status >= 400 || data?.success === false) throw new Error(gvErr(data));
+    const t = data?.data?.tracking || {};
+    const cur = t.status || data?.data?.shipment?.shipmentStatus || "";
+    const events = (t.activities || []).map((e) => ({ at: new Date(e.timestamp), status: e.status || e.description || "", location: e.location || "", ...(e.description ? { text: e.description } : {}) }));
+    return { status: normStatus(String(cur).replace(/_/g, " ")), text: String(cur).replace(/_/g, " "), events };
+  },
+  async label() {
+    return null; // no label API: OrdexaGo's own 4x6 label
+  },
+  async cancel(acc, sh) {
+    throw new Error(`GatiVia's API can't cancel a shipment: cancel AWB ${sh.awb} in the GatiVia panel (app.gativia.in), then cancel it here as already cancelled at the courier`);
+  },
+};
+
+const CARRIERS = { shiprocket, shiprocket_cargo, velocity, bigship, gativia, delhivery, bluedart, dtdc, shadowfax, custom };
 
 // Amount to collect on delivery: all of a COD order, the unpaid part of a partly paid one.
 function codOf(order) {
