@@ -633,7 +633,6 @@ router.put(
     const SW = require("../utils/integration/switches");
     const d = validate(Joi.object(Object.fromEntries(SW.NAMES.map((n) => [n, Joi.boolean()]))).min(1), req.body);
     const before = await SW.all(storeOrg(req));
-    if (d.eventMarketing) throw new HttpError(400, "Messages from app events come with the journeys (Milestone 2) — not ready to switch on yet");
     const set = { "switches.changedAt": new Date(), "switches.changedBy": req.user?.name || "" };
     for (const [k, v] of Object.entries(d)) set[`switches.${k}`] = v;
     await R.policyOf(storeOrg(req));

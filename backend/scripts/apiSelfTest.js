@@ -1004,6 +1004,44 @@ async function main() {
       check("M4 segments: archived → hidden, kept", ar.status === 200 && !sg2.body.list.some((x) => x._id === ls.body._id), `HTTP ${ar.status}`);
       await mk4("PUT", `/segments/${rs.body._id}`, { archived: true });
     }
+    /* ---- M5: store credit rules ---- */
+    {
+      const mc = async (method, path, body) => {
+        const r = await fetch(`http://127.0.0.1:${process.env.PORT || 8090}/api/marketing/credits${path}`, { method, headers: { authorization: `Bearer ${tok}`, "content-type": "application/json", "x-org": String(org._id) }, body: body ? JSON.stringify(body) : undefined });
+        return { status: r.status, body: await r.json().catch(() => ({})) };
+      };
+      const bad = await mc("POST", "/", { name: `Self-test % no cap ${runId}`, trigger: "order_placed", reward: { type: "percent", value: 5, max: 0 } });
+      const badOn = await mc("POST", `/${bad.body._id}/activate`);
+      check("M5 store credit: a rule starts as a draft; a % without a cap can't be switched on", bad.status === 201 && bad.body.status === "draft" && badOn.status === 400, `HTTP ${bad.status}/${badOn.status} ${badOn.body.message || ""}`);
+      await mc("POST", `/${bad.body._id}/archive`);
+      const rule = await mc("POST", "/", { name: `Self-test ₹123 ${runId}`, trigger: "order_placed", payment: "prepaid", minValue: 1000, reward: { type: "fixed", value: 123 }, delayDays: 0, approval: "manual" });
+      const on = await mc("POST", `/${rule.body._id}/activate`);
+      check("M5 store credit: a fixed ₹ rule switched on", on.status === 200 && on.body.status === "active", `HTTP ${on.status} ${on.body.message || ""}`);
+      const edit = await mc("PUT", `/${rule.body._id}`, { minValue: 1 });
+      check("M5 store credit: can't change a rule while it's on", edit.status === 409, `HTTP ${edit.status}`);
+      const CR = require("../src/utils/marketing/credits");
+      const CreditAward = require("../src/models/CreditAward");
+      const oc = await ShopifyOrder.create({ organization: org._id, shopifyId: `gid://shopify/Order/m5${Date.now()}`, name: `#M5${runId.slice(0, 5)}`, status: "new", channel: "shopify", paymentMode: "prepaid", total: 2500, orderDate: new Date(), customer: { name: "Credit Test", phone: `+91${PH(71)}` }, lines: [] });
+      const evx = { _id: new (require("mongoose").Types.ObjectId)(), organization: org._id, kind: "order_placed", state: "accepted", order: oc._id, phone: PH(71), name: "Credit Test", at: new Date(), props: {} };
+      const e1 = await CR.onEvent(evx);
+      const e2 = await CR.onEvent({ ...evx, _id: new (require("mongoose").Types.ObjectId)() });
+      const aw = await CreditAward.findOne({ rule: rule.body._id, order: oc._id }).lean();
+      check("M5 store credit: earned once per order (₹123), a second event adds nothing", e1.earned === 1 && e2.earned === 0 && aw?.amount === 123, `${JSON.stringify(e1)} ${JSON.stringify(e2)} ${aw?.amount}`);
+      await CR.tick(Date.now() + 1000);
+      const ap = await mc("POST", `/awards/${aw._id}/approve`);
+      const aw2 = await CreditAward.findById(aw._id).lean();
+      check("M5 store credit: due → staff approve → given (test copy: Shopify not called)", ap.status === 200 && aw2.status === "issued" && aw2.txId === "sandbox", `HTTP ${ap.status} ${ap.body.message || ""} ${aw2.status}`);
+      const ap2 = await mc("POST", `/awards/${aw._id}/approve`);
+      check("M5 store credit: approving again → refused (never given twice)", ap2.status === 409, `HTTP ${ap2.status}`);
+      await CR.onEvent({ ...evx, _id: new (require("mongoose").Types.ObjectId)(), kind: "order_cancelled" });
+      const aw3 = await CreditAward.findById(aw._id).lean();
+      const tb = await mc("POST", `/awards/${aw._id}/reverse`, { note: "order cancelled" });
+      const aw4 = await CreditAward.findById(aw._id).lean();
+      check("M5 store credit: order cancelled after it was given → 'take back?' → taken back", aw3.status === "reverse_needed" && tb.status === 200 && aw4.status === "reversed", `${aw3.status} → HTTP ${tb.status} ${aw4.status}`);
+      await mc("POST", `/${rule.body._id}/pause`);
+      await mc("POST", `/${rule.body._id}/archive`);
+      await ShopifyOrder.updateOne({ _id: oc._id }, { $set: { status: "cancelled" } });
+    }
     /* ---- Connect with Amazon (OAuth): addresses, and a callback with a wrong state is refused ---- */
     {
       const u = await api2("GET", "/amazon-orders/oauth/uris");
