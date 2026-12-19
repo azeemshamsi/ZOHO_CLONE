@@ -9,7 +9,8 @@ const campaignSchema = new mongoose.Schema(
   {
     organization: { type: mongoose.Schema.Types.ObjectId, ref: "Organization", required: true },
     name: { type: String, required: true, trim: true },
-    channel: { type: String, enum: ["whatsapp", "email"], required: true },
+    channel: { type: String, enum: ["whatsapp", "email", "whatsapp_email"], required: true }, // whatsapp_email: WhatsApp, else email (M4)
+    window: { type: Boolean, default: true }, // M4: sends only 09:00–21:00 India time
     audience: { type: mongoose.Schema.Types.Mixed, default: {} },
     whatsapp: { template: String, language: String, params: [String], headerParam: String, headerMediaUrl: String, headerFormat: String },
     email: { subject: String, body: String }, // body: plain text with {{name}}; sent as text + simple HTML

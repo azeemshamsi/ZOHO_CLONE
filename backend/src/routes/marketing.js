@@ -564,13 +564,21 @@ const audienceJoi = Joi.object({
   maxSpend: Joi.number().min(0).allow(null),
   tags: Joi.array().items(Joi.string()).max(30),
   consent: Joi.string().valid("subscribed", "any").default("subscribed"),
+  rfm: Joi.array().items(Joi.string().valid(...Object.keys(require("../utils/marketing/audience").RFM_GROUPS))).max(8),
+  segment: Joi.string().hex().length(24).allow(""),
 });
 
 const mask = (s) => (/@/.test(s) ? s.replace(/^(.).*?(.)@/, "$1•••$2@") : String(s).replace(/^(\d+)(\d{4})$/, (m, a, b) => `${a.slice(0, 2)}${"•".repeat(Math.max(0, a.length - 2))}${b}`));
 router.post(
   "/audience/preview",
   ah(async (req, res) => {
-    const d = validate(Joi.object({ channel: Joi.string().valid("whatsapp", "email").required(), audience: audienceJoi.default({}) }), req.body);
+    const d = validate(Joi.object({ channel: Joi.string().valid("whatsapp", "email", "whatsapp_email").required(), audience: audienceJoi.default({}) }), req.body);
+    if (!d.audience.segment) delete d.audience.segment;
+    if (d.channel === "whatsapp_email") {
+      const list = await require("../utils/marketing/campaigns").audienceOf({ organization: req.org, channel: d.channel, audience: d.audience });
+      const wa = list.filter((x) => x.channel === "whatsapp").length;
+      return res.send({ count: list.length, whatsapp: wa, email: list.length - wa, excluded: { consent: 0, optedOut: 0 }, consentRecords: 1, matchedBeforeConsent: list.length, sample: list.slice(0, 8).map((c) => ({ name: c.name, to: mask(c.to), orders: c.vars.orders, spend: c.vars.spend })) });
+    }
     const a = await require("../utils/marketing/audience").build(req.org, d.channel, d.audience);
     res.send({ count: a.count, excluded: a.excluded, consentRecords: a.consentRecords, matchedBeforeConsent: a.matchedBeforeConsent, sample: a.contacts.slice(0, 8).map((c) => ({ name: c.name, to: mask(c.to), orders: c.vars.orders, spend: c.vars.spend })) });
   })
@@ -578,7 +586,8 @@ router.post(
 
 const campaignJoi = Joi.object({
   name: Joi.string().trim().max(120).required(),
-  channel: Joi.string().valid("whatsapp", "email").required(),
+  channel: Joi.string().valid("whatsapp", "email", "whatsapp_email").required(),
+  window: Joi.boolean().default(true),
   audience: audienceJoi.default({}),
   whatsapp: Joi.object({ template: Joi.string().allow(""), language: Joi.string().allow(""), params: Joi.array().items(Joi.string().allow("")).max(10), headerParam: Joi.string().allow(""), headerMediaUrl: Joi.string().allow("").uri({ scheme: ["https"] }), headerFormat: Joi.string().allow("").valid("", "TEXT", "IMAGE", "VIDEO", "DOCUMENT") }),
   email: Joi.object({ subject: Joi.string().allow("").max(200), body: Joi.string().allow("").max(20000) }),
@@ -636,11 +645,11 @@ router.delete(
 );
 
 function checkReady(c) {
-  if (c.channel === "whatsapp" && !c.whatsapp?.template) throw new HttpError(400, "Choose a WhatsApp template");
-  if (c.channel === "email" && (!c.email?.subject || !c.email?.body)) throw new HttpError(400, "Write the subject and the message");
+  if (c.channel !== "email" && !c.whatsapp?.template) throw new HttpError(400, "Choose a WhatsApp template");
+  if (c.channel !== "whatsapp" && (!c.email?.subject || !c.email?.body)) throw new HttpError(400, "Write the email subject and message");
 }
 async function checkTemplate(c) {
-  if (c.channel !== "whatsapp") return;
+  if (c.channel === "email") return;
   const t = await WaTemplate.findOne({ organization: c.organization, name: c.whatsapp.template, language: c.whatsapp.language || "en" }).lean();
   if (!t) throw new HttpError(400, "That template isn't synced — press “Sync templates” on Marketing → Automations");
   if (t.status !== "APPROVED") throw new HttpError(400, `The template is ${t.status}, not approved`);
@@ -672,10 +681,10 @@ router.post(
     if (!["draft", "scheduled"].includes(c.status)) throw new HttpError(400, "This campaign was already sent");
     checkReady(c);
     await checkTemplate(c);
-    if (c.channel === "email" && !require("../utils/mailer").canEmail(await require("../models/Organization").findById(req.org))) throw new HttpError(400, "Email isn't set up (Settings → Email)");
-    if (c.channel === "whatsapp" && !canWhatsApp(await integrationOf(req.org))) throw new HttpError(400, "WhatsApp isn't connected (Marketing → Integrations)");
-    const { build } = require("../utils/marketing/audience");
-    const a = await build(req.org, c.channel, c.audience || {});
+    if (c.channel !== "whatsapp" && !require("../utils/mailer").canEmail(await require("../models/Organization").findById(req.org))) throw new HttpError(400, "Email isn't set up (Settings → Email)");
+    if (c.channel !== "email" && !canWhatsApp(await integrationOf(req.org))) throw new HttpError(400, "WhatsApp isn't connected (Marketing → Integrations)");
+    const people = await require("../utils/marketing/campaigns").audienceOf(c);
+    const a = { count: people.length };
     if (!a.count) throw new HttpError(400, "Nobody matches this audience (after consent and opt-outs)");
     c.status = "scheduled";
     c.scheduledAt = d.at ? new Date(d.at) : new Date();
@@ -704,6 +713,118 @@ for (const [action, from, to] of [["pause", ["running", "scheduled"], "paused"],
     })
   );
 }
+// M4: everyone the campaign went to, as a CSV file (masked numbers / emails, as on screen; full ones for admins).
+router.get(
+  "/campaigns/:id/recipients.csv",
+  ah(async (req, res) => {
+    const c = await campaignOf(req);
+    const full = !!(req.user?.superadmin || req.role === "admin" || req.membership?.role === "admin");
+    const rs = await CampaignRecipient.find({ campaign: c._id }).lean();
+    const q = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+    const rows = [["Name", "To", "Channel", "Status", "Sent at", "Attempts", "Error"], ...rs.map((r) => [r.name, full ? r.to : mask(r.to), r.channel || c.channel, r.status, r.sentAt ? new Date(r.sentAt).toISOString() : "", r.attempts || 0, r.error || ""])];
+    await audit.log(req, "campaign_exported", { target: `campaign:${c._id}`, meta: { rows: rs.length, full } });
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader("Content-Disposition", `attachment; filename="campaign-${String(c.name).replace(/[^\w-]+/g, "-").slice(0, 40)}.csv"`);
+    res.send(rows.map((r) => r.map(q).join(",")).join("\n"));
+  })
+);
+// M4: send again to the people it failed for (not opted out / skipped ones).
+router.post(
+  "/campaigns/:id/retry-failed",
+  ah(async (req, res) => {
+    const c = await campaignOf(req);
+    if (!["done", "paused", "running"].includes(c.status)) throw new HttpError(400, "Only a sent campaign can retry its failed messages");
+    const failed = await CampaignRecipient.find({ campaign: c._id, status: "failed" }, { _id: 1 }).lean();
+    if (!failed.length) throw new HttpError(400, "Nothing failed");
+    for (const r of failed) await CampaignRecipient.updateOne({ _id: r._id, status: "failed" }, { $set: { status: "queued", attempts: 0, nextTryAt: null, error: "" } });
+    c.status = "running";
+    c.finishedAt = undefined;
+    await c.save();
+    await require("../utils/marketing/campaigns").bumpTotals(c._id);
+    await audit.log(req, "campaign_retry_failed", { target: `campaign:${c._id}`, meta: { count: failed.length } });
+    res.send({ retried: failed.length });
+  })
+);
+
+/* ---------- M4: segments (saved audiences) and lists ---------- */
+const Segment = require("../models/Segment");
+const segOf = async (req) => {
+  const s = await Segment.findOne({ _id: idOk(req.params.id), organization: req.org });
+  if (!s) throw new HttpError(404, "Segment not found");
+  return s;
+};
+const memberJoi = Joi.object({ phone: Joi.string().allow("").max(20), email: Joi.string().allow("").max(200), name: Joi.string().allow("").max(120) });
+const cleanMembers = (list) => {
+  const { last10, cleanEmail } = require("../utils/marketing/phone");
+  const seen = new Set();
+  const out = [];
+  for (const m of list || []) {
+    const phone = last10(m.phone) || "";
+    const email = cleanEmail(m.email) || "";
+    const k = phone || email;
+    if (!k || seen.has(k)) continue;
+    seen.add(k);
+    out.push({ phone, email, name: String(m.name || "").slice(0, 120) });
+  }
+  return out;
+};
+router.get(
+  "/segments",
+  ah(async (req, res) => {
+    const list = await Segment.find({ organization: req.org, ...(req.query.archived === "1" ? {} : { archived: { $ne: true } }) }).sort({ createdAt: -1 }).lean();
+    res.send({ list: list.map((s) => ({ ...s, members: undefined, memberCount: (s.members || []).length })), rfmGroups: require("../utils/marketing/audience").RFM_GROUPS });
+  })
+);
+router.get("/segments/:id", ah(async (req, res) => res.send(await segOf(req))));
+router.post(
+  "/segments",
+  ah(async (req, res) => {
+    const d = validate(Joi.object({ name: Joi.string().trim().min(1).max(100).required(), kind: Joi.string().valid("rules", "list").required(), rules: audienceJoi.default({}), members: Joi.array().items(memberJoi).max(50000).default([]), note: Joi.string().allow("").max(500).default(""), fromCampaignAudience: Joi.object({ channel: Joi.string().valid("whatsapp", "email").required(), audience: audienceJoi.required() }) }), req.body);
+    delete d.rules.segment;
+    let members = cleanMembers(d.members);
+    // "save these people as a list": a snapshot of who matches now
+    if (d.kind === "list" && d.fromCampaignAudience) {
+      const a = await require("../utils/marketing/audience").build(req.org, d.fromCampaignAudience.channel, d.fromCampaignAudience.audience);
+      members = cleanMembers(a.contacts.map((c) => ({ phone: c.phone10, email: c.email, name: c.name })));
+    }
+    const s = await Segment.create({ organization: req.org, name: d.name, kind: d.kind, rules: d.kind === "rules" ? d.rules : {}, members: d.kind === "list" ? members : [], note: d.note, createdByName: req.user?.name || "" });
+    await audit.log(req, "segment_created", { target: s.name, meta: { kind: s.kind, members: members.length } });
+    res.status(201).send({ ...s.toObject(), members: undefined, memberCount: s.members.length });
+  })
+);
+router.put(
+  "/segments/:id",
+  ah(async (req, res) => {
+    const s = await segOf(req);
+    const d = validate(Joi.object({ name: Joi.string().trim().min(1).max(100), rules: audienceJoi, members: Joi.array().items(memberJoi).max(50000), addMembers: Joi.array().items(memberJoi).max(50000), note: Joi.string().allow("").max(500), archived: Joi.boolean() }), req.body);
+    if (d.name) s.name = d.name;
+    if (d.note !== undefined) s.note = d.note;
+    if (d.archived !== undefined) s.archived = d.archived;
+    if (s.kind === "rules" && d.rules) {
+      delete d.rules.segment;
+      s.rules = d.rules;
+      s.markModified("rules");
+    }
+    if (s.kind === "list" && d.members) s.members = cleanMembers(d.members);
+    if (s.kind === "list" && d.addMembers) s.members = cleanMembers([...s.members, ...d.addMembers]);
+    await s.save();
+    await audit.log(req, "segment_changed", { target: s.name, meta: { fields: Object.keys(d), members: s.members.length } });
+    res.send({ ...s.toObject(), members: undefined, memberCount: s.members.length });
+  })
+);
+// How many people a segment reaches on each channel now (after consent and opt-outs), and its RFM spread.
+router.get(
+  "/segments/:id/count",
+  ah(async (req, res) => {
+    const s = await segOf(req);
+    const A = require("../utils/marketing/audience");
+    const [wa, em] = await Promise.all([A.build(req.org, "whatsapp", { segment: String(s._id) }), A.build(req.org, "email", { segment: String(s._id) })]);
+    const rfm = {};
+    for (const c of wa.contacts) if (c.rfm) rfm[c.rfm] = (rfm[c.rfm] || 0) + 1;
+    res.send({ whatsapp: wa.count, email: em.count, matchedWhatsapp: wa.matchedBeforeConsent, matchedEmail: em.matchedBeforeConsent, rfm });
+  })
+);
+
 router.post(
   "/campaigns/:id/duplicate",
   ah(async (req, res) => {

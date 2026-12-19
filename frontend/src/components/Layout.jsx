@@ -139,6 +139,7 @@ const NAV = [
     mod: "marketing",
     children: [
       { to: "/marketing/campaigns", label: "Campaigns" },
+      { to: "/marketing/segments", label: "Segments" },
       { to: "/marketing/automations", label: "Automations" },
       { to: "/marketing/abandoned-carts", label: "Abandoned carts" },
       { to: "/marketing/journey-builder", label: "Journey builder" },

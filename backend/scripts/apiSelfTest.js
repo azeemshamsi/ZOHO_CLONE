@@ -979,6 +979,31 @@ async function main() {
       check("M2 builder: pause, archive (kept, hidden from the list)", pa.status === 200 && ar.body.status === "archived" && !lst.body.some((j) => j._id === mine.body._id) && lstAll.body.some((j) => j._id === mine.body._id), `HTTP ${pa.status}/${ar.status}`);
       await fl("POST", `/${d1.body._id}/archive`);
     }
+    /* ---- M4: segments, lists, RFM, broadcast upgrades ---- */
+    {
+      const mk4 = async (method, path, body) => {
+        const r = await fetch(`http://127.0.0.1:${process.env.PORT || 8090}/api/marketing${path}`, { method, headers: { authorization: `Bearer ${tok}`, "content-type": "application/json", "x-org": String(org._id) }, body: body ? JSON.stringify(body) : undefined });
+        return { status: r.status, body: await r.json().catch(() => ({})), text: r.headers.get("content-type")?.includes("csv") ? "csv" : "" };
+      };
+      const sg = await mk4("GET", "/segments");
+      check("M4 segments: list with the RFM groups", sg.status === 200 && !!sg.body.rfmGroups?.champions, `HTTP ${sg.status}`);
+      const rs = await mk4("POST", "/segments", { name: `Self-test champions ${runId}`, kind: "rules", rules: { rfm: ["champions", "loyal"], consent: "any" } });
+      check("M4 segments: a rules segment (RFM groups) saved", rs.status === 201 && rs.body.kind === "rules", `HTTP ${rs.status} ${rs.body.message || ""}`);
+      const ls = await mk4("POST", "/segments", { name: `Self-test list ${runId}`, kind: "list", members: [{ phone: PH(70), name: "List A" }, { phone: `+91 ${PH(70)}`, name: "dup" }, { email: `list${runId}@example.com`, name: "List B" }, { name: "nobody" }] });
+      check("M4 lists: pasted people saved once each (duplicates and blanks left out)", ls.status === 201 && ls.body.memberCount === 2, `HTTP ${ls.status} ${ls.body.memberCount}`);
+      const cnt = await mk4("GET", `/segments/${ls.body._id}/count`);
+      check("M4 lists: reach counted per channel (consent and opt-outs applied)", cnt.status === 200 && typeof cnt.body.whatsapp === "number" && cnt.body.matchedWhatsapp === 1 && cnt.body.matchedEmail >= 1, JSON.stringify(cnt.body));
+      const pv = await mk4("POST", "/audience/preview", { channel: "whatsapp_email", audience: { segment: rs.body._id, consent: "any" } });
+      check("M4 broadcast: 'WhatsApp, else email' preview splits the audience", pv.status === 200 && typeof pv.body.whatsapp === "number" && pv.body.count === pv.body.whatsapp + pv.body.email, JSON.stringify(pv.body).slice(0, 200));
+      const cp = await mk4("POST", "/campaigns", { name: `Self-test fallback ${runId}`, channel: "whatsapp_email", window: true, audience: { segment: ls.body._id, consent: "any" }, whatsapp: { template: "", language: "en", params: [] }, email: { subject: "Hi", body: "Hello {{name}}" } });
+      check("M4 broadcast: a 'WhatsApp, else email' campaign with the sending-hours rule", cp.status === 201 && cp.body.channel === "whatsapp_email" && cp.body.window === true, `HTTP ${cp.status} ${cp.body.message || ""}`);
+      const rf = await mk4("POST", `/campaigns/${cp.body._id}/retry-failed`);
+      check("M4 broadcast: retry refused on a draft", rf.status === 400, `HTTP ${rf.status}`);
+      const ar = await mk4("PUT", `/segments/${ls.body._id}`, { archived: true });
+      const sg2 = await mk4("GET", "/segments");
+      check("M4 segments: archived → hidden, kept", ar.status === 200 && !sg2.body.list.some((x) => x._id === ls.body._id), `HTTP ${ar.status}`);
+      await mk4("PUT", `/segments/${rs.body._id}`, { archived: true });
+    }
     /* ---- Connect with Amazon (OAuth): addresses, and a callback with a wrong state is refused ---- */
     {
       const u = await api2("GET", "/amazon-orders/oauth/uris");
