@@ -1118,6 +1118,44 @@ async function main() {
       } else check("M8 tracking page: a delivered order to try", true, "no delivered order in the test copy — skipped");
       await mt("PUT", { reviewUrl: keep.reviewUrl || "", banner: { text: keep.banner?.text || "", image: keep.banner?.image || "", url: keep.banner?.url || "" } });
     }
+    /* ---- M9: inbox team — auto-assign, intent, follow-ups, stats, AI summary, Meta callbacks ---- */
+    {
+      const ib = async (method, path, body) => {
+        const r = await fetch(`http://127.0.0.1:${process.env.PORT || 8090}/api/inbox${path}`, { method, headers: { authorization: `Bearer ${tok}`, "content-type": "application/json", "x-org": String(org._id) }, body: body ? JSON.stringify(body) : undefined });
+        return { status: r.status, body: await r.json().catch(() => ({})) };
+      };
+      const before = await ib("GET", "/team");
+      const keep = before.body.settings || {};
+      const put = await ib("PUT", "/team", { autoAssign: true, members: [String(admin._id)], hours: {} });
+      const badHours = await ib("PUT", "/team", { hours: { [String(admin._id)]: { from: "25:00" } } });
+      check("M9 inbox team: settings saved; a wrong time refused", before.status === 200 && put.status === 200 && put.body.settings.autoAssign === true && badHours.status === 400, `HTTP ${before.status}/${put.status}/${badHours.status}`);
+      const Conversation = require("../src/models/Conversation");
+      const conv = await Conversation.create({ organization: org._id, channel: "whatsapp", externalId: `9199${String(runId).replace(/\D/g, "").slice(-8).padStart(8, "0")}`, contact: { name: "Self-test M9", phone: "919900000000" }, lastMessageAt: new Date(), unread: 1 });
+      const r1 = await require("../src/utils/marketing/inboxTeam").onInbound(org._id, conv.toObject(), { text: "mera order kab aayega?" });
+      const c1 = await Conversation.findById(conv._id).lean();
+      check("M9 inbox team: a new chat assigned in turn; intent from the words", String(c1.assignedTo) === String(admin._id) && c1.assignedBy === "auto" && c1.intent === "order_status", `${JSON.stringify(r1)} ${c1.assignedTo} ${c1.intent}`);
+      const other = new (require("mongoose").Types.ObjectId)();
+      await Conversation.updateOne({ _id: conv._id }, { $set: { assignedTo: other } });
+      await require("../src/utils/marketing/inboxTeam").onInbound(org._id, { ...c1, assignedTo: other }, { text: "hello" });
+      const c2 = await Conversation.findById(conv._id).lean();
+      check("M9 inbox team: an assigned chat is never moved", String(c2.assignedTo) === String(other), `${c2.assignedTo}`);
+      await ib("PUT", `/conversations/${conv._id}`, { assignedTo: String(admin._id) });
+      const fu = await ib("PUT", `/conversations/${conv._id}`, { followUp: { at: new Date(Date.now() - 60000).toISOString(), note: "self-test" } });
+      const sm = await ib("GET", "/summary");
+      const fl = await ib("GET", "/conversations?filter=followups");
+      check("M9 inbox: follow-up due shows in the count and the Follow-ups list", fu.status === 200 && sm.body.counts.followupsDue >= 1 && fl.body.items.some((x) => x._id === String(conv._id)), `HTTP ${fu.status} due ${sm.body.counts?.followupsDue}`);
+      const dn = await ib("PUT", `/conversations/${conv._id}`, { followUpDone: true, intent: "buying", status: "closed" });
+      check("M9 inbox: follow-up done; staff can change the intent", dn.status === 200 && dn.body.followUp?.done === true && dn.body.intent === "buying", `HTTP ${dn.status}`);
+      const as = await ib("POST", `/conversations/${conv._id}/ai-summary`);
+      check("M9 inbox: AI summary answers (no key on the test copy → a clear message)", [200, 400].includes(as.status), `HTTP ${as.status} ${as.body.message || ""}`);
+      const tm = await ib("GET", "/team?days=30");
+      check("M9 inbox team: statistics answer", tm.status === 200 && typeof tm.body.stats.chats === "number" && Array.isArray(tm.body.stats.people), `HTTP ${tm.status}`);
+      const P = `http://127.0.0.1:${process.env.PORT || 8090}`;
+      const del = await fetch(`${P}/api/public/meta/data-deletion`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "signed_request=abc.def" });
+      const sp = await fetch(`${P}/meta/deletion/0000000000000000`);
+      check("M9 Meta: data-deletion with a bad signature → 400; unknown status code → 404", del.status === 400 && sp.status === 404, `${del.status} ${sp.status}`);
+      await ib("PUT", "/team", { autoAssign: !!keep.autoAssign, members: keep.members || [], hours: keep.hours || {} });
+    }
     /* ---- Connect with Amazon (OAuth): addresses, and a callback with a wrong state is refused ---- */
     {
       const u = await api2("GET", "/amazon-orders/oauth/uris");

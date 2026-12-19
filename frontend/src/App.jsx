@@ -76,6 +76,7 @@ import SellerPortal from "./pages/SellerPortal";
 import Security from "./pages/Security";
 import Account from "./pages/Account";
 import Inbox from "./pages/Inbox";
+import InboxTeam from "./pages/InboxTeam";
 import { Integrations, Automations, Campaigns, AutoReplies, AbandonedCarts, Journeys, AiTraining, Segments } from "./pages/Marketing";
 import { Contacts, Templates } from "./pages/MarketingContacts";
 
@@ -252,6 +253,7 @@ export default function App() {
           <Route path="tickets" element={<Tickets />} />
           <Route path="tickets/:id" element={<TicketDetail />} />
           <Route path="inbox" element={<Inbox />} />
+          <Route path="inbox/team" element={<InboxTeam />} />
           <Route path="marketing" element={<Navigate to="/marketing/campaigns" replace />} />
           <Route path="marketing/integrations" element={<Integrations />} />
           <Route path="marketing/automations" element={<Automations />} />

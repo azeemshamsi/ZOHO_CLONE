@@ -81,6 +81,8 @@ const configSchema = new mongoose.Schema(
     // M8: the buyer's tracking page (ordexago.com/t/…): look, offer banner, products to show, a video, the Google
     // review link (the same for everyone, shown to every buyer after delivery — never only to happy ones), rating.
     trackPage: { type: mongoose.Schema.Types.Mixed, default: () => ({}) },
+    // M9: inbox team settings (auto-assign, members, working hours, weekly report) — see utils/marketing/inboxTeam
+    inboxTeam: { type: mongoose.Schema.Types.Mixed, default: () => ({}) },
     contactsBuiltAt: Date, // MarketingContact list built from all store orders
   },
   { timestamps: true, minimize: false }

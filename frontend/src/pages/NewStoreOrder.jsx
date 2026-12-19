@@ -113,7 +113,10 @@ function LiveSearch({
 export default function NewStoreOrder() {
   const nav = useNavigate();
   // Opened from Abandoned Checkouts: the cart's customer, address and items filled in (all editable).
-  const ck = useLocation().state?.checkout || null;
+  const navState = useLocation().state;
+  // Opened from an Inbox chat (M9): the customer's name, phone and email filled in; tagged "Inbox chat".
+  const fromChat = navState?.fromChat || null;
+  const ck = navState?.checkout || fromChat || null;
   const ckLines = (ck?.items || []).filter((l) => l.variantId);
   const ckMissing = (ck?.items || []).length - ckLines.length;
   const [customerId, setCustomerId] = useState(ck?.customerId || null);
@@ -263,8 +266,8 @@ export default function NewStoreOrder() {
         proofs: proofData,
         proofReference: proofRef.trim(),
         note,
-        checkoutId: ck?.id || "",
-        tags: ck ? ["Recovered checkout"] : [],
+        checkoutId: fromChat ? "" : ck?.id || "",
+        tags: fromChat ? ["Inbox chat"] : ck ? ["Recovered checkout"] : [],
         ...(other ? { channel: "other", marketplace, orderNumber: chan.number.trim(), orderDate: chan.date || undefined } : {}),
       });
       if (data.order && other) {
@@ -352,7 +355,8 @@ export default function NewStoreOrder() {
         title="New order"
         subtitle={other ? `A ${marketplace || "channel"} order: saved in OrdexaGo only, under its own order number — not created in Shopify` : "Created in Shopify with the next Shopify order number, then shown in Store → Orders"}
       />
-      {ck && (
+      {fromChat && <p className="alert alert-info">Filled in from the Inbox chat with {fromChat.customer || "the customer"}. Add the products and address, then create the order.</p>}
+      {ck && !fromChat && (
         <div className="alert" style={{ marginBottom: 12 }}>
           Filled in from abandoned checkout #{ck.id} ({ck.customer || "no name"}
           ). Check the details, change anything, choose the payment and create
