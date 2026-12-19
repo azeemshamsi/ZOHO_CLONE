@@ -419,6 +419,34 @@ router.put(
     }
   })
 );
+// Admin correction of a completed QC (a counting mistake found later): one line, units moved between good /
+// damaged / missing, with a note. Stock, credit note and claim follow (utils/returns/qc.js correctQc).
+router.post(
+  "/returns/:id/qc-correct",
+  ah(async (req, res) => {
+    if (!(req.user?.superadmin || req.role === "admin" || req.membership?.role === "admin")) throw new HttpError(403, "Only admins can correct a completed quality check");
+    const d = validate(
+      Joi.object({
+        lineId: Joi.string().max(100).required(),
+        from: Joi.string().valid("good", "damaged", "missing").required(),
+        to: Joi.string().valid("good", "damaged", "missing").required(),
+        qty: Joi.number().integer().min(1).max(10000).required(),
+        note: Joi.string().trim().min(1).max(500).required().label("Note"),
+      }),
+      req.body,
+    );
+    const r = await AppReturn.findOne({ _id: oid(req.params.id), organization: storeOrg(req) });
+    if (!r) throw new HttpError(404, "Request not found");
+    let out;
+    try {
+      out = await QC().correctQc(r, { ...d, by: who(req) });
+    } catch (e) {
+      throw asHttp(e);
+    }
+    audit.log(req, "app_return_qc_corrected", { organization: storeOrg(req), target: r.number, meta: { sku: out.sku, from: d.from, to: d.to, qty: d.qty, note: d.note, done: out.done } });
+    res.send(out);
+  }),
+);
 // Staff photo (QC): the image bytes as the request body.
 router.post(
   "/media",

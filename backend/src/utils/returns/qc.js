@@ -396,4 +396,142 @@ async function updateClaim(c, { status, ref, settledAmount, note, by }) {
   return c;
 }
 
-module.exports = { findReturn, openSheet, addToSheet, closeSheet, qcLines, rackHints, checkLines, saveQc, completeQc, creditReturn, damagedWarehouse, damagedStock, damagedAction, updateClaim, stockOrgOf, itemsBySku };
+
+/* ---------------- admin correction of a finished QC ---------------- */
+/**
+ * An admin moves units of one line from one QC result to another after the QC was completed (a counting mistake
+ * found later). Each correction is one record on the return (qc.corrections), claimed before it does anything, so
+ * a retry never moves stock twice. What it does:
+ *   good → damaged / damaged → good: stock moves between the main warehouse and the Damaged-stock warehouse
+ *     (two inventory adjustments, nothing else changes in the books).
+ *   missing → good / damaged ("found later"): the units come into stock (main or Damaged stock); a refund return
+ *     gets a credit note for them; the courier claim is reduced (rejected when nothing is left to claim).
+ *   good / damaged → missing ("wasn't there after all"): only when the return made no credit note (a credit note is
+ *     never reversed here — do that by hand): the stock goes out again and the claim grows (made if there is none).
+ *   A correction can't move units the QC doesn't have on that line, and needs a note.
+ */
+const KINDS = ["good", "damaged", "missing"];
+async function correctQc(r0, { lineId, from, to, qty, note, by }) {
+  if (r0.qc?.state !== "done") throw err(409, "qc_not_done", `QC of ${r0.number} isn't completed — change the check itself`);
+  if (!KINDS.includes(from) || !KINDS.includes(to) || from === to) throw err(400, "bad_move", "Pick what to move from and to");
+  if (!Number.isInteger(qty) || qty < 1) throw err(400, "bad_qty", "Enter how many");
+  if (!String(note || "").trim()) throw err(400, "note_required", "Say why the check is corrected");
+  const line = (r0.qc.lines || []).find((l) => l.lineId === lineId);
+  if (!line) throw err(404, "line_unknown", "That line isn't on this return");
+  if ((line[from] || 0) < qty) throw err(400, "bad_qty", `${line.sku}: only ${line[from] || 0} ${from}`);
+  if (to === "missing" && r0.credit?.id) throw err(409, "credited", `${r0.number} already has credit note ${r0.credit.number} for these units — a credit note isn't reversed here; correct it by hand`);
+  const id = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  const entry = { id, lineId, sku: line.sku, from, to, qty, note: String(note).trim().slice(0, 500), by, at: new Date(), state: "processing", done: {} };
+  // Claim: the line still has the units (nobody corrected it meanwhile), and no other correction is running.
+  const claim = await AppReturn.collection.updateOne(
+    { _id: r0._id, "qc.state": "done", "qc.correcting": { $ne: true }, qc: { $exists: true } },
+    { $set: { "qc.correcting": true }, $push: { "qc.corrections": entry } },
+  );
+  if (!claim.modifiedCount) throw err(409, "qc_busy", `Another correction of ${r0.number} is running — try again in a moment`);
+  const r = await AppReturn.findById(r0._id);
+  const setDone = (done) => AppReturn.collection.updateOne({ _id: r._id, "qc.corrections.id": id }, { $set: { "qc.corrections.$.done": done } });
+  const done = {};
+  try {
+    const order = await ShopifyOrder.findById(r.order).lean();
+    const org = stockOrgOf(order);
+    const items = await itemsBySku(org, [line.sku]);
+    for (const [k, v] of await invoiceItems(order)) items.set(k, v);
+    const it = items.get(up(line.sku));
+    const { call } = require("../import/commit");
+    const adj = (q, reason, warehouse) =>
+      call(require("../../routes/inventoryAdjustments"), "POST", "/", { org, user: null }, { mode: "quantity", date: iso(), reason, reference: `${r.number} QC correction`.slice(0, 100), description: `${r.number} (${r.orderName}) QC corrected by ${by}: ${qty} × ${line.sku} ${from} → ${to} — ${entry.note}`.slice(0, 500), account: "cogs", status: "adjusted", ...(warehouse ? { warehouse: String(warehouse) } : {}), lines: [{ item: String(it._id), quantityAdjusted: q }] });
+    const tracked = !!it?.trackInventory;
+    const dmg = tracked ? (await damagedWarehouse(org))._id : null;
+    const wh = (k) => (k === "damaged" ? dmg : null);
+    // stock
+    if (tracked) {
+      if (from !== "missing") done.out = (await adj(-qty, "Return QC corrected (out)", wh(from)))?.referenceNumber || "";
+      if (to !== "missing") done.in = (await adj(qty, "Return QC corrected (in)", wh(to)))?.referenceNumber || "";
+      await setDone(done);
+    }
+    // credit note for units found later (refund returns)
+    if (from === "missing" && ["return", "refund_only"].includes(r.type)) {
+      const c = await extraCredit(r, order, new Map([[up(line.sku), qty]]), { by, note: `${r.number}: ${qty} × ${line.sku} found after QC` });
+      if (c.creditNote) done.creditNote = c.creditNote.number;
+      if (c.warning) done.warning = c.warning;
+      await setDone(done);
+    }
+    // the claim
+    const unit = (r.items || []).find((i) => i.lineId === lineId)?.unitPrice || 0;
+    if (from === "missing" && r.qc.results?.claim?.id) {
+      const c = await AppClaim.findById(r.qc.results.claim.id);
+      if (c && !["settled"].includes(c.status)) {
+        const l = c.lines.find((x) => up(x.sku) === up(line.sku));
+        if (l) {
+          l.quantity = Math.max(0, l.quantity - qty);
+          l.value = r2(l.quantity * unit);
+        }
+        c.amount = r2(c.lines.reduce((a, x) => a + (x.value || 0), 0));
+        const empty = !c.lines.some((x) => x.quantity > 0);
+        if (empty && c.status !== "rejected") c.status = "rejected";
+        c.history.push({ status: c.status, at: new Date(), by, note: `QC corrected: ${qty} × ${line.sku} found${empty ? " — nothing left to claim" : ""}` });
+        c.markModified("lines");
+        await c.save();
+        done.claim = c.number;
+      } else if (c) done.warning = [done.warning, `claim ${c.number} is already settled — sort it out with the courier`].filter(Boolean).join(" · ");
+    }
+    if (to === "missing") {
+      let c = r.qc.results?.claim?.id ? await AppClaim.findById(r.qc.results.claim.id) : null;
+      if (c && c.status === "open") {
+        const l = c.lines.find((x) => up(x.sku) === up(line.sku));
+        if (l) l.quantity += qty;
+        else c.lines.push({ sku: line.sku, title: line.title, quantity: qty, value: 0 });
+        for (const x of c.lines) if (up(x.sku) === up(line.sku)) x.value = r2(x.quantity * unit);
+        c.amount = r2(c.lines.reduce((a, x) => a + (x.value || 0), 0));
+        c.history.push({ status: c.status, at: new Date(), by, note: `QC corrected: ${qty} × ${line.sku} missing` });
+        c.markModified("lines");
+        await c.save();
+      } else {
+        c = await AppClaim.create({ organization: r.organization, number: await nextNum(AppClaim, r.organization, "CLM", 5), return: r._id, returnNumber: r.number, order: r.order, orderName: r.orderName, courier: r.pickup?.courierName || r.pickup?.courier || "", awb: r.pickup?.awb || "", lines: [{ sku: line.sku, title: line.title, quantity: qty, value: r2(qty * unit) }], amount: r2(qty * unit), note: `QC corrected: ${entry.note}`.slice(0, 1000), history: [{ status: "open", at: new Date(), by, note: `from the QC correction of ${r.number}` }] });
+        await AppReturn.collection.updateOne({ _id: r._id }, { $set: { "qc.results.claim": { id: String(c._id), number: c.number, amount: c.amount } } });
+      }
+      done.claim = c.number;
+    }
+    // the line's new counts, the history line, release
+    const lines = r.qc.lines.map((l) => (l.lineId === lineId ? { ...l, [from]: l[from] - qty, [to]: (l[to] || 0) + qty } : l));
+    await AppReturn.collection.updateOne(
+      { _id: r._id, "qc.corrections.id": id },
+      { $set: { "qc.lines": lines, "qc.correcting": false, "qc.corrections.$.state": "done", "qc.corrections.$.done": done }, $push: { history: { status: r.status, stage: E.stageOf(r), at: new Date(), by, note: `QC corrected: ${qty} × ${line.sku} ${from} → ${to} (${entry.note})${done.creditNote ? ` · credit note ${done.creditNote}` : ""}${done.claim ? ` · claim ${done.claim}` : ""}` } } },
+    );
+    return { ...entry, state: "done", done };
+  } catch (e) {
+    await AppReturn.collection.updateOne({ _id: r._id, "qc.corrections.id": id }, { $set: { "qc.correcting": false, "qc.corrections.$.state": "error", "qc.corrections.$.error": e.message, "qc.corrections.$.done": done } });
+    throw err(e.status || 500, "correction_failed", `The correction stopped: ${e.message}. What was already done is kept: ${JSON.stringify(done)} — check before trying again.`);
+  }
+}
+
+// A further credit note on a return that may already have one (units found after QC): recorded in r.credit.lines
+// too, so a later whole-order credit leaves them out.
+async function extraCredit(r, order, qtyBySku, { by, note }) {
+  if (!r.credit?.id) return creditReturn(r, order, qtyBySku, { by, note });
+  const before = r.credit;
+  const tmp = { ...r.toObject?.() || r, _id: r._id, credit: undefined };
+  const c = await creditReturn(tmp, order, qtyBySku, { by, note });
+  if (c.creditNote) {
+    const added = tmp.credit;
+    const credit = { ...before, lines: [...(before.lines || []), ...(added?.lines || [])], extra: [...(before.extra || []), { id: added.id, number: added.number, at: added.at, by }] };
+    await AppReturn.collection.updateOne({ _id: r._id }, { $set: { credit } });
+  } else await AppReturn.collection.updateOne({ _id: r._id }, { $set: { credit: before } });
+  return c;
+}
+
+/* ---------------- received, QC not done ---------------- */
+const QC_ALERT_HOURS = 24;
+// When the return reached "received" (its history), or null.
+function receivedAt(r) {
+  const h = [...(r.history || [])].reverse().find((x) => x.stage === "received");
+  return h ? new Date(h.at) : null;
+}
+// Received more than `hours` ago and the QC isn't completed.
+function qcOverdue(r, now = Date.now(), hours = QC_ALERT_HOURS) {
+  if (E.stageOf(r) !== "received" || r.qc?.state === "done") return false;
+  const at = receivedAt(r);
+  return !!at && now - at.getTime() > hours * 3600000;
+}
+
+module.exports = { correctQc, extraCredit, receivedAt, qcOverdue, QC_ALERT_HOURS, findReturn, openSheet, addToSheet, closeSheet, qcLines, rackHints, checkLines, saveQc, completeQc, creditReturn, damagedWarehouse, damagedStock, damagedAction, updateClaim, stockOrgOf, itemsBySku };

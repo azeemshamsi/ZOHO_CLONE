@@ -672,6 +672,77 @@ async function main() {
       const bs = await staff("GET", `/returns-board?tab=all&q=${encodeURIComponent(rq.body.number)}`);
       check("R4: board search finds by return number (no database regex)", bs.status === 200 && bs.body.list.some((x) => x.number === rq.body.number), `HTTP ${bs.status} ${bs.body.list?.length}`);
 
+      /* Milestone 3: admin correction of the completed QC (rq: 1 good, 1 damaged → repaired, 1 missing; refunded) */
+      {
+        const ln = q0.body.lines[0].lineId;
+        const c0b = await sv();
+        const nf = await staff("POST", `/returns/${rq.body._id}/qc-correct`, { lineId: ln, from: "good", to: "damaged", qty: 1 });
+        check("M3 QC correction: a note is required → 400", nf.status === 400, `HTTP ${nf.status}`);
+        const tooMany = await staff("POST", `/returns/${rq.body._id}/qc-correct`, { lineId: ln, from: "damaged", to: "good", qty: 5, note: "x" });
+        check("M3 QC correction: can't move more than the line has → 400", tooMany.status === 400, `HTTP ${tooMany.status} ${tooMany.body.message || ""}`);
+        const gd = await staff("POST", `/returns/${rq.body._id}/qc-correct`, { lineId: ln, from: "good", to: "damaged", qty: 1, note: "scratch found on the top later" });
+        const c1 = await sv();
+        check("M3 QC correction: good → damaged moves the stock to Damaged stock (nothing else)", gd.status === 200 && c1.onHand === c0b.onHand - 1 && c1.damaged === (c0b.damaged || 0) + 1 && !gd.body.done?.creditNote, `HTTP ${gd.status} ${gd.body.message || ""} · ${c0b.onHand}/${c0b.damaged} → ${c1.onHand}/${c1.damaged}`);
+        const cnBefore = (await staff("GET", `/returns/${rq.body._id}`)).body.credit;
+        const mf = await staff("POST", `/returns/${rq.body._id}/qc-correct`, { lineId: ln, from: "missing", to: "good", qty: 1, note: "found in the second box" });
+        const c2 = await sv();
+        const rAfter = (await staff("GET", `/returns/${rq.body._id}`)).body;
+        const cnX = mf.body.done?.creditNote ? await CreditNote.findOne({ organization: org._id, number: mf.body.done.creditNote }).lean() : null;
+        check("M3 QC correction: missing → good (found later) puts it in stock and credits that unit", mf.status === 200 && c2.onHand === c1.onHand + 1 && !!cnX && cnX.lineItems[0]?.quantity === 1 && rAfter.credit?.id === cnBefore?.id && (rAfter.credit?.extra || []).length === 1, `HTTP ${mf.status} ${mf.body.message || ""} · ${JSON.stringify(mf.body.done)}`);
+        check("M3 QC correction: the counts and the timeline show it", rAfter.qc.lines[0].missing === 0 && rAfter.qc.lines[0].good === 1 && rAfter.history.some((h) => /QC corrected/.test(h.note || "")), JSON.stringify(rAfter.qc.lines[0]));
+        const toMiss = await staff("POST", `/returns/${rq.body._id}/qc-correct`, { lineId: ln, from: "good", to: "missing", qty: 1, note: "test" });
+        check("M3 QC correction: credited units can't be made missing (credit note not reversed) → 409", toMiss.status === 409, `HTTP ${toMiss.status}`);
+      }
+
+      /* Milestone 3: received more than 24 h ago without QC → flagged on the board */
+      {
+        const oL = await mk(PH(17), "prepaid_cashfree", [{ sku: "TEST-QC-08", price: 1999, variantId: 970008 }], 3 * 1440);
+        for (const to of ["shipped", "delivered"]) await call("POST", `/sandbox/orders/${oL.id}/advance`, { body: { to, days_ago: 1 } });
+        const ofL = await staff("GET", `/order-offer?ref=${encodeURIComponent(oL.name)}`);
+        const rL = await staff("POST", "/returns", { ref: oL.name, type: "return", reason: "other", items: [{ line_id: ofL.body.eligibility.lines[0].line_id, quantity: 1 }], refundMethod: "store_credit" });
+        if (rL.body.stage === "requested") await staff("POST", `/returns/${rL.body._id}/approve`, { refundMethod: "store_credit" });
+        const shL = await staff("POST", "/inward-sheets", {});
+        await staff("POST", `/inward-sheets/${shL.body._id}/add`, { ref: rL.body.number });
+        const { AppReturn } = require("../src/models/Integration_App");
+        await AppReturn.collection.updateOne({ _id: new (require("mongoose").Types.ObjectId)(rL.body._id), "history.stage": "received" }, { $set: { "history.$.at": new Date(Date.now() - 30 * 3600000) } });
+        const bL = await staff("GET", "/returns-board?tab=qc_overdue");
+        check("M3 alert: received 30 h ago, QC not done → counted and listed under 'QC overdue'", bL.status === 200 && bL.body.counts?.qc_overdue >= 1 && bL.body.list.some((x) => x.number === rL.body.number && x.qcOverdue), `HTTP ${bL.status} ${bL.body.counts?.qc_overdue}`);
+        await staff("POST", `/inward-sheets/${shL.body._id}/close`, {});
+      }
+
+      /* Milestone 3 (R5): returns kept the same in Shopify — test copy: Shopify isn't called, the timeline says what would be sent */
+      {
+        const SS = require("../src/utils/returns/shopifySync");
+        const oS = await mk(PH(18), "prepaid_cashfree", [{ sku: "TEST-QC-08", price: 1999, variantId: 970008 }], 3 * 1440);
+        for (const to of ["shipped", "delivered"]) await call("POST", `/sandbox/orders/${oS.id}/advance`, { body: { to, days_ago: 1 } });
+        const ordS = await ShopifyOrder.findById(oS.id).lean();
+        const store = { organization: org._id };
+        const gid = `gid://shopify/Return/${Date.now()}`;
+        const look = { id: gid, name: `${ordS.name}-R1`, status: "REQUESTED", order: { id: ordS.shopifyId }, returnLineItems: { nodes: [{ quantity: 1, returnReasonNote: "too small", returnReasonDefinition: { handle: "size-too-small" }, fulfillmentLineItem: { lineItem: { id: ordS.lines[0].lineId, sku: "TEST-QC-08", title: "Side table" } } }] } };
+        const w1 = await SS.onWebhook(store, "returns/request", { admin_graphql_api_id: gid, status: "requested" }, { lookup: look, wait: 0 });
+        const { AppReturn } = require("../src/models/Integration_App");
+        const rS = await AppReturn.findOne({ organization: org._id, "shopify.returnId": gid }).lean();
+        check("R5: a return requested in Shopify appears in the list (source shopify, reason mapped)", !!w1.created && rS?.source === "shopify" && rS.reason === "size_colour_exchange" && rS.stage === "requested", JSON.stringify(w1));
+        const w2 = await SS.onWebhook(store, "returns/request", { admin_graphql_api_id: `gid://shopify/Return/${Date.now() + 1}`, status: "requested" }, { lookup: { ...look, id: "x" }, wait: 0 });
+        check("R5: a second Shopify return for the same order is flagged as a possible duplicate", !!w2.created && w2.duplicateOf === rS.number, JSON.stringify(w2));
+        const ap = await staff("POST", `/returns/${rS._id}/approve`, { refundMethod: "store_credit" });
+        await wait(1500);
+        const rS2 = await AppReturn.findById(rS._id).lean();
+        check("R5: approving it in OrdexaGo would approve it in Shopify (test copy: timeline note only)", ap.status === 200 && rS2.history.some((h) => /would approve/.test(h.note || "")), `HTTP ${ap.status} ${JSON.stringify(rS2.history.map((h) => h.note).slice(-2))}`);
+        const w3 = await SS.onWebhook(store, "returns/cancel", { admin_graphql_api_id: gid, status: "canceled" }, { wait: 0 });
+        const rS3 = await AppReturn.findById(rS._id).lean();
+        check("R5: cancelled in Shopify → cancelled here", w3.moved === "cancelled" && rS3.stage === "cancelled", JSON.stringify(w3));
+        const w4 = await SS.onWebhook(store, "returns/approve", { admin_graphql_api_id: `gid://shopify/Return/none${Date.now()}`, status: "open", order: { admin_graphql_api_id: "gid://shopify/Order/0" } }, { lookup: { order: { id: "gid://shopify/Order/0" }, returnLineItems: { nodes: [] } }, wait: 0 });
+        check("R5: a Shopify return for an order OrdexaGo doesn't have is skipped", !!w4.skipped, JSON.stringify(w4));
+        const rQd = await AppReturn.findById(rq.body._id);
+        rQd.shopify = { returnId: `gid://shopify/Return/q${Date.now()}`, status: "OPEN" };
+        rQd.markModified("shopify");
+        await rQd.save();
+        const w5 = await SS.onWebhook(store, "returns/cancel", { admin_graphql_api_id: rQd.shopify.returnId, status: "canceled" }, { wait: 0 });
+        const rQ2 = await AppReturn.findById(rq.body._id).lean();
+        check("R5: never moved back after QC — a Shopify cancel on a refunded return is only noted", !!w5.ignored && rQ2.stage === "refunded" && /not applied/.test(rQ2.history.at(-1).note || ""), JSON.stringify(w5));
+      }
+
       /* RTO through QC (India, 8 Dec): the scan only receives it; the QC puts the stock back and reverses the whole invoice */
       const oT = await mk(PH(16), "cod_tagged", [{ sku: "TEST-QC-08", price: 1999, variantId: 970008 }], 3 * 1440);
       const ivT = await api2("POST", "/shopify/orders/invoice", { ids: [oT.id] });

@@ -241,6 +241,10 @@ const AppReturn = mongoose.model(
       //       by, at, startedAt, doneAt, message, results: { stock, putAway, claim, creditNote, warnings } }
       inward: { sheet: { type: ObjectId, ref: "AppInward" }, number: String, at: Date, by: String },
       qc: { type: mongoose.Schema.Types.Mixed, default: undefined },
+      // R5: the matching Shopify return ({ returnId, status, at, error, pending }) and, for a return that came from
+      // Shopify while another return of the order was open, that return's number (staff decide).
+      shopify: { type: mongoose.Schema.Types.Mixed, default: undefined },
+      duplicateOf: { type: String, default: "" },
       // "Refund instead" (REPORT_R3 §5): the replacement return converted into a linked refund return
       converted: { type: mongoose.Schema.Types.Mixed, default: undefined }, // { state, to, number, at, by, note }
       convertedFrom: { return: { type: ObjectId, ref: "AppReturn" }, number: String },

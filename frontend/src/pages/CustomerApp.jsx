@@ -106,6 +106,7 @@ const TABS = [
   ["pickup_scheduled", "Pickup scheduled"],
   ["in_transit", "On the way back"],
   ["received", "Received — QC to do"],
+  ["qc_overdue", "QC overdue (24 h+)"],
   ["refund_waiting", "Refund waits"],
   ["refund_pending", "Refund to issue"],
   ["completed", "Completed"],
@@ -552,6 +553,74 @@ function QcResult({ r }) {
           {w}
         </div>
       ))}
+    </div>
+  );
+}
+
+// Admin: correct a completed QC (units moved between good / damaged / missing on one line, with a note).
+function QcCorrect({ r, onDone }) {
+  const [f, setF] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const lines = r.qc?.lines || [];
+  if (!f)
+    return (
+      <button className="btn btn-sm" style={{ margin: "4px 0" }} onClick={() => setF({ lineId: lines[0]?.lineId || "", from: "good", to: "damaged", qty: 1, note: "" })}>
+        Correct the QC…
+      </button>
+    );
+  const line = lines.find((l) => l.lineId === f.lineId) || {};
+  const save = async () => {
+    setBusy(true);
+    try {
+      const { data } = await api.post(`/app-requests/returns/${r._id}/qc-correct`, { ...f, qty: Number(f.qty) });
+      toast(`Corrected${data.done?.creditNote ? ` — credit note ${data.done.creditNote}` : ""}${data.done?.warning ? ` · ${data.done.warning}` : ""}`);
+      setF(null);
+      onDone();
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+    setBusy(false);
+  };
+  const L = { good: "Good", damaged: "Damaged", missing: "Missing" };
+  return (
+    <div className="card" style={{ padding: 10, margin: "6px 0" }}>
+      <div className="label-sm">Correct the QC (admin)</div>
+      <p className="small muted" style={{ marginTop: 0 }}>
+        Good ↔ damaged moves the stock between the shelf and Damaged stock. Missing → found brings it into stock{["return", "refund_only"].includes(r.type) ? " and makes a credit note for it" : ""} and lowers the courier claim. Units already credited can't be made missing here.
+      </p>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(120px, 1fr))", gap: 8 }}>
+        <Field label="Line">
+          <select value={f.lineId} onChange={(e) => setF({ ...f, lineId: e.target.value })}>
+            {lines.map((l) => (
+              <option key={l.lineId} value={l.lineId}>
+                {l.sku} ({l.good} good / {l.damaged} damaged / {l.missing} missing)
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label={`From (${line[f.from] ?? 0})`}>
+          <select value={f.from} onChange={(e) => setF({ ...f, from: e.target.value })}>
+            {Object.entries(L).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+          </select>
+        </Field>
+        <Field label="To">
+          <select value={f.to} onChange={(e) => setF({ ...f, to: e.target.value })}>
+            {Object.entries(L).filter(([k]) => k !== f.from).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+          </select>
+        </Field>
+        <Field label="How many">
+          <input type="number" min="1" value={f.qty} onChange={(e) => setF({ ...f, qty: e.target.value })} />
+        </Field>
+      </div>
+      <Field label="Why (required)">
+        <input value={f.note} maxLength={500} onChange={(e) => setF({ ...f, note: e.target.value })} />
+      </Field>
+      <div style={{ display: "flex", gap: 8 }}>
+        <button className="btn btn-primary btn-sm" disabled={busy || !f.note.trim() || f.from === f.to} onClick={save}>
+          {busy ? "Saving…" : "Save Correction"}
+        </button>
+        <button className="btn btn-sm" onClick={() => setF(null)}>Cancel</button>
+      </div>
     </div>
   );
 }
@@ -1014,6 +1083,11 @@ function Requests() {
           </button>
         ))}
       </div>
+      {counts.qc_overdue > 0 && tab !== "qc_overdue" && (
+        <p className="alert alert-warn" style={{ cursor: "pointer" }} onClick={() => setTab("qc_overdue")}>
+          {counts.qc_overdue} return{counts.qc_overdue === 1 ? " was" : "s were"} received more than {board?.qcAlertHours || 24} hours ago and still {counts.qc_overdue === 1 ? "waits" : "wait"} for the quality check — stock and the credit note only follow the QC. Show them
+        </p>
+      )}
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10, alignItems: "center" }}>
         <form
           onSubmit={(e) => {
@@ -1084,6 +1158,8 @@ function Requests() {
                   <td className="small">{r.items.map((i) => `${i.quantity} × ${i.sku}`).join(", ")}</td>
                   <td>
                     <span className={`pill ${STAGE_CLS[r.stage] || ""}`}>{r.stageLabel}</span>
+                    {r.qcOverdue && <div className="small text-red">QC overdue — received {when(r.receivedAt)}</div>}
+                    {r.duplicateOf && <div className="small text-red">Possible duplicate of {r.duplicateOf}</div>}
                     {r.replacementOrder?.label && <div className="small muted">sent: {r.replacementOrder.label}</div>}
                     {r.decision?.refundMethod && r.decision.refundMethod !== "none" && (
                       <div className="small muted">
@@ -1263,6 +1339,24 @@ function Requests() {
             )}
             {open.inward?.number && <p className="small muted">Checked in on {open.inward.number} ({when(open.inward.at)}, {open.inward.by})</p>}
             {open.qc?.results && <QcResult r={open} />}
+            {open.duplicateOf && <p className="alert alert-warn small">Made in Shopify while {open.duplicateOf} was open for this order — check it isn't the same return before accepting.</p>}
+            {open.shopify?.returnId && (
+              <p className="small muted">
+                Shopify return{open.shopify.name ? ` ${open.shopify.name}` : ""}: {String(open.shopify.status || "").toLowerCase() || "—"}
+                {open.shopify.error && <span className="text-red"> · not updated: {open.shopify.error}</span>}
+              </p>
+            )}
+            {open.qc?.state === "done" && (open.qc.corrections || []).length > 0 && (
+              <div className="small" style={{ margin: "4px 0" }}>
+                <strong>QC corrections:</strong>
+                {open.qc.corrections.map((c) => (
+                  <div key={c.id} className={c.state === "error" ? "text-red" : ""}>
+                    {when(c.at)} · {c.by}: {c.qty} × {c.sku} {c.from} → {c.to} ({c.note}){c.done?.creditNote ? ` · credit note ${c.done.creditNote}` : ""}{c.done?.claim ? ` · claim ${c.done.claim}` : ""}{c.state === "error" ? ` · stopped: ${c.error}` : ""}
+                  </div>
+                ))}
+              </div>
+            )}
+            {open.qc?.state === "done" && admin && <QcCorrect r={open} onDone={() => (show(open._id), load())} />}
             {open.credit?.number && !open.qc?.results?.creditNote && <p className="small">Credit note {open.credit.number}</p>}
             {open.decision?.refundMethod && (
               <p className="small">

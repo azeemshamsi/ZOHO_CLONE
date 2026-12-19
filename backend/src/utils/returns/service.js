@@ -177,6 +177,14 @@ async function move(r, stage, { by, note = "", reopen = false, set = {}, silent 
   r.status = E.statusOfStage(stage);
   r.history.push({ status: r.status, stage, at: new Date(), by, note: reopen ? `reopened: ${note}` : note });
   await r.save();
+  // R5: the matching Shopify return follows (in the background; failures go on the timeline). A change that came
+  // from Shopify itself isn't sent back.
+  if (by !== "Shopify")
+    setImmediate(() =>
+      require("./shopifySync")
+        .onStage(r, from, stage)
+        .catch(() => {}),
+    );
   if (!silent && r.status !== oldStatus && r.source !== "import") {
     const Ev = require("../integration/events");
     const ev = { approved: "return.approved", rejected: "return.rejected", pickup_booked: "return.pickup_booked", picked_up: "return.picked_up", closed: "return.closed", cancelled: "return.cancelled", requested: "return.requested" }[r.status];
