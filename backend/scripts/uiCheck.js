@@ -434,6 +434,10 @@ async function main() {
     await shot("m2-journey-editor");
     await page.locator(".modal").getByRole("button", { name: "Archive" }).click().catch(() => {});
     await page.waitForTimeout(300);
+    // M8: tracking page settings
+    await page.goto(`${APP}/marketing/tracking-page`, { waitUntil: "networkidle" });
+    check("M8 Tracking page: settings page with ratings", (await page.getByText("Google review link").isVisible()) && (await page.getByText("Latest delivery ratings").isVisible()));
+    await shot("m8-tracking-page");
     // Milestone 3: QC overdue tab on the returns board
     await page.goto(`${APP}/customer-app`, { waitUntil: "networkidle" });
     const qo = page.getByRole("button", { name: /QC overdue/ });

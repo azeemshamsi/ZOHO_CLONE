@@ -1087,6 +1087,37 @@ async function main() {
       check("M6 email: sender domain check answers", [200, 400].includes(sc.status), `HTTP ${sc.status} ${JSON.stringify(sc.body).slice(0, 120)}`);
       await me("POST", `/templates/${st.body._id}/archive`);
     }
+    /* ---- M8: the buyer's tracking page ---- */
+    {
+      const mt = async (method, body) => {
+        const r = await fetch(`http://127.0.0.1:${process.env.PORT || 8090}/api/marketing/track-page`, { method, headers: { authorization: `Bearer ${tok}`, "content-type": "application/json", "x-org": String(org._id) }, body: body ? JSON.stringify(body) : undefined });
+        return { status: r.status, body: await r.json().catch(() => ({})) };
+      };
+      const before = await mt("GET");
+      const bad = await mt("PUT", { reviewUrl: "javascript:alert(1)" });
+      check("M8 tracking page: settings load; an unsafe link is refused", before.status === 200 && !!before.body.stats && bad.status === 400, `HTTP ${before.status} / ${bad.status}`);
+      const keep = before.body.settings || {};
+      const put = await mt("PUT", { reviewUrl: "https://g.page/r/selftest/review", banner: { text: `Self-test offer ${runId}`, image: "", url: "" } });
+      check("M8 tracking page: settings saved", put.status === 200 && put.body.settings.reviewUrl === "https://g.page/r/selftest/review", `HTTP ${put.status} ${put.body.message || ""}`);
+      const SO = require("../src/models/ShopifyOrder");
+      const TPg = require("../src/utils/marketing/trackPage");
+      const od = await SO.findOne({ organization: org._id, channel: "shopify", status: "delivered" }, { trackCode: 1, trackRating: 1, trackViews: 1 }).lean();
+      if (od) {
+        const code = await TPg.codeOf(od);
+        const base = `http://127.0.0.1:${process.env.PORT || 8090}/t/${code}`;
+        const pg = await fetch(base);
+        const html = await pg.text();
+        check("M8 tracking page: a delivered order shows the offer, review link, and no scripts", pg.status === 200 && html.includes(`Self-test offer ${runId}`) && html.includes("g.page/r/selftest/review") && !/<script/.test(html) && /script-src 'none'/.test(pg.headers.get("content-security-policy") || ""), `HTTP ${pg.status}`);
+        const hadRating = !!od.trackRating;
+        const r1 = await fetch(`${base}/rate`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "stars=4&comment=self-test", redirect: "manual" });
+        const r2 = await fetch(`${base}/rate`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "stars=1", redirect: "manual" });
+        await new Promise((r) => setTimeout(r, 400));
+        const after = await SO.findById(od._id, { trackRating: 1, trackViews: 1 }).lean();
+        check("M8 tracking page: rating saved once (a second rating doesn't change it)", r1.status === 303 && r2.status === 303 && (hadRating || after.trackRating?.stars === 4), `${r1.status} ${r2.status} ${JSON.stringify(after.trackRating)}`);
+        check("M8 tracking page: views counted", (after.trackViews || 0) > (od.trackViews || 0), `${od.trackViews} → ${after.trackViews}`);
+      } else check("M8 tracking page: a delivered order to try", true, "no delivered order in the test copy — skipped");
+      await mt("PUT", { reviewUrl: keep.reviewUrl || "", banner: { text: keep.banner?.text || "", image: keep.banner?.image || "", url: keep.banner?.url || "" } });
+    }
     /* ---- Connect with Amazon (OAuth): addresses, and a callback with a wrong state is refused ---- */
     {
       const u = await api2("GET", "/amazon-orders/oauth/uris");

@@ -78,6 +78,9 @@ const configSchema = new mongoose.Schema(
     journeys: { type: mongoose.Schema.Types.Mixed, default: () => ({}) },
     // M2: marketing messages from builder journeys per phone (order updates marked "transactional" don't count).
     frequencyCap: { perDay: { type: Number, default: 1 }, perWeek: { type: Number, default: 3 } },
+    // M8: the buyer's tracking page (ordexago.com/t/…): look, offer banner, products to show, a video, the Google
+    // review link (the same for everyone, shown to every buyer after delivery — never only to happy ones), rating.
+    trackPage: { type: mongoose.Schema.Types.Mixed, default: () => ({}) },
     contactsBuiltAt: Date, // MarketingContact list built from all store orders
   },
   { timestamps: true, minimize: false }

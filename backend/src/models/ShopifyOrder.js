@@ -271,6 +271,9 @@ const shopifyOrderSchema = new mongoose.Schema(
     codConfirm: { state: String, at: Date, via: String },
     // Code of the buyer's public tracking page (ordexago.com/t/<code>), made when the first WhatsApp update needs it.
     trackCode: String,
+    // M8: the buyer's delivery rating from the tracking page ({ stars 1–5, comment, at }) and page views
+    trackRating: { type: mongoose.Schema.Types.Mixed, default: undefined },
+    trackViews: { type: Number, default: 0 },
   },
   { timestamps: true },
 );
