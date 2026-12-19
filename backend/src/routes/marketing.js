@@ -590,7 +590,7 @@ const campaignJoi = Joi.object({
   window: Joi.boolean().default(true),
   audience: audienceJoi.default({}),
   whatsapp: Joi.object({ template: Joi.string().allow(""), language: Joi.string().allow(""), params: Joi.array().items(Joi.string().allow("")).max(10), headerParam: Joi.string().allow(""), headerMediaUrl: Joi.string().allow("").uri({ scheme: ["https"] }), headerFormat: Joi.string().allow("").valid("", "TEXT", "IMAGE", "VIDEO", "DOCUMENT") }),
-  email: Joi.object({ subject: Joi.string().allow("").max(200), body: Joi.string().allow("").max(20000) }),
+  email: Joi.object({ subject: Joi.string().allow("").max(200), body: Joi.string().allow("").max(20000), template: Joi.string().hex().length(24).allow("", null) }),
   ratePerMinute: Joi.number().integer().min(1).max(1000),
 });
 
@@ -602,6 +602,7 @@ router.post(
   "/campaigns",
   ah(async (req, res) => {
     const d = validate(campaignJoi, req.body);
+    if (d.email && !d.email.template) delete d.email.template;
     const cfg = await configOf(req.org);
     const c = await Campaign.create({ ...d, organization: req.org, ratePerMinute: d.ratePerMinute || cfg.campaignRatePerMinute || 60, createdBy: req.user._id, createdByName: req.user.name });
     res.status(201).send(c);
@@ -628,6 +629,7 @@ router.put(
     const c = await campaignOf(req);
     if (!["draft", "scheduled"].includes(c.status)) throw new HttpError(400, "Only drafts and scheduled campaigns can be changed");
     const d = validate(campaignJoi, req.body);
+    if (d.email && !d.email.template) d.email.template = undefined;
     Object.assign(c, d);
     await c.save();
     res.send(c);
@@ -646,7 +648,7 @@ router.delete(
 
 function checkReady(c) {
   if (c.channel !== "email" && !c.whatsapp?.template) throw new HttpError(400, "Choose a WhatsApp template");
-  if (c.channel !== "whatsapp" && (!c.email?.subject || !c.email?.body)) throw new HttpError(400, "Write the email subject and message");
+  if (c.channel !== "whatsapp" && !c.email?.template && (!c.email?.subject || !c.email?.body)) throw new HttpError(400, "Pick an email design, or write the email subject and message");
 }
 async function checkTemplate(c) {
   if (c.channel === "email") return;

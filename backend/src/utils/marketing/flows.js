@@ -255,8 +255,17 @@ async function send(j, step, idx, run, now) {
           return "";
         }
       })();
-      const html = `${fill(step.html, v)}${unsub ? `<p style="font-size:12px;color:#888">Don't want these emails? <a href="${unsub}">Unsubscribe</a></p>` : ""}`;
-      await require("../mailer").sendOrgMail(orgDoc, { to: run.email, subject: fill(step.subject, v), html });
+      if (step.emailTemplate) {
+        // M6: a designed email, with the order / tracking blocks filled from this run's order, tracked
+        const t = await require("../../models/EmailTemplate").findById(step.emailTemplate).lean();
+        if (!t) throw new Error("The email design was not found");
+        const built = require("./emailTrack").build(t, { org: orgDoc, vars: v, data: { order: o }, unsubscribe: unsub, track: { kind: "j", id: row._id } });
+        await JourneySend.updateOne({ _id: row._id }, { $set: { links: built.links } });
+        await require("../mailer").sendOrgMail(orgDoc, { to: run.email, subject: built.subject, text: built.text, html: built.html, ...(unsub ? { headers: { "List-Unsubscribe": `<${unsub}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" } } : {}) });
+      } else {
+        const html = `${fill(step.html, v)}${unsub ? `<p style="font-size:12px;color:#888">Don't want these emails? <a href="${unsub}">Unsubscribe</a></p>` : ""}`;
+        await require("../mailer").sendOrgMail(orgDoc, { to: run.email, subject: fill(step.subject, v), html });
+      }
       await done("sent");
     }
     return { sent: true };
@@ -355,7 +364,7 @@ function problems(j) {
     if (s.type === "wait" && !(Number(s.minutes) > 0)) out.push(`${n}: how long to wait`);
     if (s.type === "whatsapp" && !s.template) out.push(`${n}: pick an approved WhatsApp template`);
     if (s.type === "push" && !(s.title && s.body)) out.push(`${n}: the notification needs a title and text`);
-    if (s.type === "email" && !(s.subject && s.html)) out.push(`${n}: the email needs a subject and text`);
+    if (s.type === "email" && !s.emailTemplate && !(s.subject && s.html)) out.push(`${n}: pick an email design, or write a subject and text`);
     if (s.type === "tag" && !s.tag) out.push(`${n}: the tag to add`);
     if (s.type === "branch") {
       if (!TESTS[s.test]) out.push(`${n}: what to check`);

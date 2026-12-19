@@ -18,6 +18,12 @@ const journeySendSchema = new mongoose.Schema(
     status: { type: String, default: "sending" }, // sending · sent · failed · skipped · sandbox
     error: { type: String, default: "" },
     externalId: { type: String, default: "" },
+    // M6 email tracking
+    openedAt: Date,
+    opens: { type: Number, default: 0 },
+    clickedAt: Date,
+    clicks: { type: Number, default: 0 },
+    links: { type: [String], default: undefined },
     at: { type: Date, default: Date.now },
   },
   { timestamps: true },

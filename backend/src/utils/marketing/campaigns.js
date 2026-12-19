@@ -15,9 +15,11 @@ const tierLimit = (t) => TIERS[String(t || "").toUpperCase()] ?? 250;
 const fill = (s, vars) => String(s || "").replace(/\{\{\s*(\w+)\s*\}\}/g, (m, k) => (vars[k] ?? "") + "");
 
 async function bumpTotals(campaignId) {
-  const rs = await CampaignRecipient.find({ campaign: campaignId }, { status: 1 }).lean();
-  const t = { recipients: rs.length, sent: 0, delivered: 0, read: 0, failed: 0, replied: 0, skipped: 0 };
+  const rs = await CampaignRecipient.find({ campaign: campaignId }, { status: 1, openedAt: 1, clickedAt: 1 }).lean();
+  const t = { recipients: rs.length, sent: 0, delivered: 0, read: 0, failed: 0, replied: 0, skipped: 0, opened: 0, clicked: 0 };
   for (const r of rs) {
+    if (r.openedAt) t.opened++;
+    if (r.clickedAt) t.clicked++;
     if (r.status === "failed") t.failed++;
     else if (r.status === "skipped") t.skipped++;
     else if (r.status !== "queued") {
@@ -74,6 +76,17 @@ async function sendOne(c, r, { i, org }) {
   const { unsubscribeUrl } = require("./optout");
   const { sendOrgMail } = require("../mailer");
   const unsub = unsubscribeUrl(c.organization, r.to);
+  // M6: a designed email (Marketing → Email), with open / click tracking for real recipients
+  if (c.email?.template) {
+    const EmailTemplate = require("../../models/EmailTemplate");
+    const t = await EmailTemplate.findById(c.email.template).lean();
+    if (!t) throw new Error("The email design was not found");
+    const vars2 = { ...vars, first_name: vars.name };
+    const built = require("./emailTrack").build(t, { org, vars: vars2, data: {}, unsubscribe: unsub, ...(r._id ? { track: { kind: "c", id: r._id } } : {}) });
+    if (r._id && r.save) r.links = built.links;
+    await sendOrgMail(org, { to: r.to, subject: built.subject, text: built.text, html: built.html, headers: { "List-Unsubscribe": `<${unsub}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" } });
+    return "";
+  }
   const addr = org?.address || {};
   const address = [org?.name, addr.street, addr.city, addr.pincode, addr.country].filter(Boolean).join(", ");
   const body = fill(c.email?.body, vars);

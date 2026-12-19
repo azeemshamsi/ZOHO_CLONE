@@ -13,13 +13,13 @@ const campaignSchema = new mongoose.Schema(
     window: { type: Boolean, default: true }, // M4: sends only 09:00–21:00 India time
     audience: { type: mongoose.Schema.Types.Mixed, default: {} },
     whatsapp: { template: String, language: String, params: [String], headerParam: String, headerMediaUrl: String, headerFormat: String },
-    email: { subject: String, body: String }, // body: plain text with {{name}}; sent as text + simple HTML
+    email: { subject: String, body: String, template: { type: mongoose.Schema.Types.ObjectId, ref: "EmailTemplate" } }, // body: plain text with {{name}}; or M6: a designed email (template)
     status: { type: String, enum: ["draft", "scheduled", "running", "paused", "done", "cancelled", "failed"], default: "draft" },
     scheduledAt: Date,
     startedAt: Date,
     finishedAt: Date,
     ratePerMinute: { type: Number, default: 60 },
-    totals: { recipients: { type: Number, default: 0 }, sent: { type: Number, default: 0 }, delivered: { type: Number, default: 0 }, read: { type: Number, default: 0 }, failed: { type: Number, default: 0 }, replied: { type: Number, default: 0 }, skipped: { type: Number, default: 0 } },
+    totals: { recipients: { type: Number, default: 0 }, sent: { type: Number, default: 0 }, delivered: { type: Number, default: 0 }, read: { type: Number, default: 0 }, failed: { type: Number, default: 0 }, replied: { type: Number, default: 0 }, skipped: { type: Number, default: 0 }, opened: { type: Number, default: 0 }, clicked: { type: Number, default: 0 } },
     error: { type: String, default: "" },
     createdBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
     createdByName: String,
