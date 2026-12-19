@@ -6,6 +6,7 @@ const get = (o, path) => String(path).split(".").reduce((x, k) => (x == null ? x
 const eq = (a, b) => String(a) === String(b);
 function match(doc, q = {}) {
   return Object.entries(q).every(([k, cond]) => {
+    if (k === "$or") return cond.some((x) => match(doc, x));
     const v = get(doc, k);
     if (cond && typeof cond === "object" && !(cond instanceof Date) && !mongoose.isValidObjectId(cond) && Object.keys(cond).some((x) => x.startsWith("$"))) {
       return Object.entries(cond).every(([op, c]) => {
@@ -13,10 +14,14 @@ function match(doc, q = {}) {
         if (op === "$ne") return !eq(v, c);
         if (op === "$gt") return v != null && v > c;
         if (op === "$lt") return v != null && v < c;
+        if (op === "$lte") return v != null && v <= c;
+        if (op === "$gte") return v != null && v >= c;
+        if (op === "$nin") return !c.some((x) => eq(x, v));
         if (op === "$exists") return (v !== undefined) === !!c;
         throw new Error(`fake: ${op}`);
       });
     }
+    if (cond === null) return v == null;
     return Array.isArray(v) ? v.some((x) => eq(x, cond)) : eq(v, cond);
   });
 }
@@ -27,7 +32,7 @@ function setPath(o, path, val) {
   x[ks[ks.length - 1]] = val;
 }
 
-function install(Model) {
+function install(Model, { unique } = {}) {
   const rows = [];
   const wrap = (r) => (r ? { ...r, toObject: () => ({ ...r }), save: async function () { Object.assign(r, strip(this)); return this; } } : null);
   const strip = (d) => Object.fromEntries(Object.entries(d).filter(([k, v]) => typeof v !== "function"));
@@ -60,12 +65,16 @@ function install(Model) {
   Model.exists = async (q) => (rows.some((r) => match(r, q)) ? { _id: 1 } : null);
   Model.countDocuments = async (q) => rows.filter((r) => match(r, q)).length;
   Model.create = async (d) => {
+    if (unique && rows.some((x) => unique.every((k) => eq(get(x, k), get(d, k))))) throw Object.assign(new Error("E11000 duplicate key"), { code: 11000 });
     const r = { _id: new mongoose.Types.ObjectId(), createdAt: new Date(), ...d };
     rows.push(r);
     return wrap(r);
   };
   const upd = (r, u) => {
     for (const [k, v] of Object.entries(u.$set || {})) setPath(r, k, v);
+    for (const [k, v] of Object.entries(u.$inc || {})) setPath(r, k, (get(r, k) || 0) + v);
+    for (const [k, v] of Object.entries(u.$push || {})) setPath(r, k, [...(get(r, k) || []), v]);
+    for (const [k, v] of Object.entries(u.$addToSet || {})) if (!(get(r, k) || []).some((x) => eq(x, v))) setPath(r, k, [...(get(r, k) || []), v]);
   };
   Model.updateOne = async (q, u, opt = {}) => {
     const r = rows.find((x) => match(x, q));

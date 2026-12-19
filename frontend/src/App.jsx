@@ -44,6 +44,7 @@ import { LostShipments } from "./pages/LostShipments";
 import { StaffIncentives } from "./pages/StaffIncentives";
 import Attendance from "./pages/Attendance";
 import CustomerApp from "./pages/CustomerApp";
+import JourneyBuilder from "./pages/JourneyBuilder";
 import { CourierCharges } from "./pages/CourierCharges";
 import { GstCompliance } from "./pages/GstCompliance";
 import { GstReturns } from "./pages/GstReturns";
@@ -256,6 +257,7 @@ export default function App() {
           <Route path="marketing/abandoned-carts" element={<AbandonedCarts />} />
           <Route path="marketing/ai-training" element={<AiTraining />} />
           <Route path="marketing/journeys" element={<Journeys />} />
+          <Route path="marketing/journey-builder" element={<JourneyBuilder />} />
           <Route path="marketing/contacts" element={<Contacts />} />
           <Route path="marketing/templates" element={<Templates />} />
           {SOON.map((p) => (

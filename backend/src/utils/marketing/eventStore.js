@@ -82,6 +82,11 @@ async function record(org, { kind, source = "", uniqueId, phone, email, name, or
     await require("./contacts")
       .upsertContact(org, { phone: doc.phone, email: doc.email, name: doc.name, source: source === "app" ? "app" : source === "cashfree" ? "checkout" : "order", eventAt: at, ...(kind === "signed_up" ? { appSignedUpAt: at } : {}) })
       .catch((e) => console.error(`[events] contact: ${e.message}`));
+  // M2: builder journeys start / end on accepted events (never blocks recording).
+  if (state === "accepted")
+    await require("./flows")
+      .onEvent(ev)
+      .catch((e) => console.error(`[journeys] ${kind}: ${e.message}`));
   return { status: "accepted", event: ev };
 }
 
