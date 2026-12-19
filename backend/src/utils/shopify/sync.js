@@ -82,7 +82,8 @@ function payment(o, total) {
   const gws = o.paymentGatewayNames || [];
   // COD: a COD payment method, a COD tag (checkout apps such as Cashfree tag "CASHFREE - COD" and use the
   // "manual" method), or an order still pending with nothing paid online.
-  const pendingUnpaid = o.displayFinancialStatus === "PENDING" && !(o.transactions || []).some((t) => t.status === "SUCCESS" && ["SALE", "CAPTURE"].includes(t.kind) && !/^manual$/i.test(t.gateway || "") && !COD_RX.test(t.gateway || ""));
+  // A COD order cancelled before delivery shows "Voided" in Shopify (nothing was ever collected): still COD.
+  const pendingUnpaid = ["PENDING", "VOIDED"].includes(o.displayFinancialStatus) && !(o.transactions || []).some((t) => t.status === "SUCCESS" && ["SALE", "CAPTURE"].includes(t.kind) && !/^manual$/i.test(t.gateway || "") && !COD_RX.test(t.gateway || ""));
   const hasCod = gws.some((g) => COD_RX.test(g)) || (o.tags || []).some((t) => COD_RX.test(t)) || pendingUnpaid;
   const ok = (o.transactions || []).filter((t) => t.status === "SUCCESS");
   const online = (t) => !COD_RX.test(t.gateway || "") && !(hasCod && /^manual$/i.test(t.gateway || ""));
@@ -98,7 +99,8 @@ function payment(o, total) {
     // No COD gateway: prepaid. (Shopify's own "partially paid" without COD stays prepaid; the rest is outstanding.)
     return { paymentMode: o.displayFinancialStatus === "PARTIALLY_PAID" && prepaid < total ? "partial" : "prepaid", prepaidAmount: prepaid || (o.displayFinancialStatus === "PAID" ? total : 0), codAmount: o.displayFinancialStatus === "PARTIALLY_PAID" ? r2(Math.max(0, total - prepaid)) : 0 };
   }
-  if (prepaid >= total - 0.5) return { paymentMode: "prepaid", prepaidAmount: total, codAmount: 0 };
+  // (prepaid > 0: a cancelled COD order has a total of 0, and nothing paid isn't "prepaid".)
+  if (prepaid > 0 && prepaid >= total - 0.5) return { paymentMode: "prepaid", prepaidAmount: total, codAmount: 0 };
   if (prepaid > 0) return { paymentMode: "partial", prepaidAmount: prepaid, codAmount: r2(total - prepaid) };
   return { paymentMode: "cod", prepaidAmount: 0, codAmount: total };
 }
