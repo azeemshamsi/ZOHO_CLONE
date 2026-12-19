@@ -48,6 +48,7 @@ function start() {
   setInterval(() => require("./campaigns").tick().catch((e) => console.error("Campaigns failed:", e.message)), 30 * 1000).unref();
   setInterval(() => require("./journeys").tick().catch((e) => console.error("Journeys failed:", e.message)), 60 * 1000).unref();
   setInterval(() => require("./flows").tick().catch((e) => console.error("Builder journeys failed:", e.message)), 60 * 1000).unref();
+  setInterval(() => require("./credits").tick().catch((e) => console.error("Store credit failed:", e.message)), 5 * 60 * 1000).unref();
   setInterval(() => require("./abandoned").tick().catch((e) => console.error("Abandoned carts failed:", e.message)), 60 * 1000).unref();
   const consent = () => require("./audience").syncAllConsent().catch((e) => console.error("Consent sync failed:", e.message));
   setTimeout(consent, 90 * 1000).unref();
