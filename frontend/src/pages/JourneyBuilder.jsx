@@ -273,8 +273,8 @@ function Editor({ id, meta, templates, onClose, onChanged, writable }) {
 }
 
 export default function JourneyBuilder() {
-  const { me } = useAuth();
-  const writable = can(me, "marketing", "full");
+  const { user } = useAuth();
+  const writable = can(user, "marketing", "full");
   const [meta, setMeta] = useState(null);
   const [list, setList] = useState(null);
   const [templates, setTemplates] = useState([]);
