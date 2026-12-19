@@ -870,6 +870,44 @@ async function main() {
       const none = await mk1("POST", "/push/test", { phone: PH(49), title: "x", body: "y" });
       check("M1 push: a phone without app devices → 400", none.status === 400, `HTTP ${none.status}`);
     }
+    /* ---- M2: journeys engine + builder (and M3 app cart reminders) ---- */
+    {
+      const fl = async (method, path, body) => {
+        const r = await fetch(`http://127.0.0.1:${process.env.PORT || 8090}/api/marketing/flows${path}`, { method, headers: { authorization: `Bearer ${tok}`, "content-type": "application/json", "x-org": String(org._id) }, body: body ? JSON.stringify(body) : undefined });
+        return { status: r.status, body: await r.json().catch(() => ({})) };
+      };
+      const meta = await fl("GET", "/meta");
+      check("M2 builder: starters (launch set first) and event kinds", meta.status === 200 && ["order_confirmation", "shipped", "out_for_delivery", "delivered", "cod_confirmation", "post_purchase", "welcome"].every((k) => meta.body.starters?.some((x) => x.key === k && x.launch)) && !!meta.body.kinds?.cart_abandoned, `HTTP ${meta.status}`);
+      const d1 = await fl("POST", "/", { starter: "order_confirmation", name: `Self-test confirmation ${runId}` });
+      const on1 = await fl("POST", `/${d1.body._id}/activate`);
+      check("M2 builder: a starter is a draft; switching on without a template is refused", d1.status === 201 && d1.body.status === "draft" && on1.status === 400 && /template/.test(on1.body.message || ""), `HTTP ${d1.status}/${on1.status} ${on1.body.message || ""}`);
+      const mine = await fl("POST", "/", { name: `Self-test app cart ${runId}` });
+      const ed = await fl("PUT", `/${mine.body._id}`, { trigger: { kind: "cart_abandoned", entry: "every_time" }, exits: ["order_placed"], steps: [{ type: "push", title: "Still thinking, {{first_name}}?", body: "Your cart is waiting", screen: "cart" }], quietHours: false });
+      const on2 = await fl("POST", `/${mine.body._id}/activate`);
+      check("M2 builder: own journey edited and switched on", ed.status === 200 && on2.status === 200 && on2.body.status === "active", `HTTP ${ed.status}/${on2.status} ${on2.body.message || ""}`);
+      const busy = await fl("PUT", `/${mine.body._id}`, { steps: [] });
+      check("M2 builder: steps can't change while it's on (pause first)", busy.status === 409, `HTTP ${busy.status}`);
+      const ph = PH(61);
+      await call("POST", "/push-devices", { body: { phone: ph, token: `ExponentPushToken[m2selftest${runId}]`, platform: "android" } });
+      const evr = await call("POST", "/events", { body: { id: `m2_${runId}`, kind: "cart_abandoned", phone: ph, name: "Journey Test", occurred_at: new Date(Date.now() - 30000).toISOString(), data: { value: 999 } } });
+      let st = null;
+      for (let i = 0; i < 16; i++) {
+        await sleep(5000);
+        st = (await fl("GET", `/${mine.body._id}`)).body;
+        if (st.runs?.[0]?.state === "done") break;
+      }
+      check("M2 engine: an app event starts the journey and the push step runs (test copy: recorded, not sent)", evr.status < 300 && st?.runs?.[0]?.state === "done" && st.perStep?.[0]?.sent === 1, `${evr.status} · ${JSON.stringify(st?.runs?.[0]?.sent || st?.runs?.[0]?.state || null)}`);
+      const again = await call("POST", "/events", { body: { id: `m2_${runId}`, kind: "cart_abandoned", phone: ph, occurred_at: new Date().toISOString() } });
+      await sleep(1500);
+      const st2 = (await fl("GET", `/${mine.body._id}`)).body;
+      check("M2 engine: the same event id again doesn't start it twice", st2.runs?.length === 1, `${again.status} · ${st2.runs?.length}`);
+      const pa = await fl("POST", `/${mine.body._id}/pause`);
+      const ar = await fl("POST", `/${mine.body._id}/archive`);
+      const lst = await fl("GET", "/");
+      const lstAll = await fl("GET", "/?archived=1");
+      check("M2 builder: pause, archive (kept, hidden from the list)", pa.status === 200 && ar.body.status === "archived" && !lst.body.some((j) => j._id === mine.body._id) && lstAll.body.some((j) => j._id === mine.body._id), `HTTP ${pa.status}/${ar.status}`);
+      await fl("POST", `/${d1.body._id}/archive`);
+    }
     /* ---- Connect with Amazon (OAuth): addresses, and a callback with a wrong state is refused ---- */
     {
       const u = await api2("GET", "/amazon-orders/oauth/uris");

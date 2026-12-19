@@ -422,6 +422,18 @@ async function main() {
     check("M1 Templates: rule problems shown while typing", await modal.getByText(/start or end with a variable/).isVisible());
     await shot("m1-template-form");
     await modal.getByRole("button", { name: "Close" }).first().click();
+    await page.goto(`${APP}/marketing/journey-builder`, { waitUntil: "networkidle" });
+    check("M2 Journey builder: page and daily limit", await page.getByText(/Daily limit per person/).isVisible());
+    await page.getByRole("button", { name: "New Journey" }).click();
+    await page.waitForTimeout(500);
+    check("M2 Journey builder: launch starters listed", await page.locator(".modal").getByText("COD confirmation (tag only)").isVisible());
+    await page.locator(".modal").getByText("Post-purchase follow-up").click();
+    await page.waitForTimeout(1500);
+    check("M2 Journey builder: starter opens as a draft with what's missing", await page.locator(".modal").getByText(/Before it can be switched on/).isVisible());
+    check("M2 Journey builder: its steps (wait, check, WhatsApp)", await page.locator(".modal").getByText("Check & branch").first().isVisible());
+    await shot("m2-journey-editor");
+    await page.locator(".modal").getByRole("button", { name: "Archive" }).click().catch(() => {});
+    await page.waitForTimeout(300);
     const m2 = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
     await m2.addInitScript(([t, oid]) => {
       localStorage.setItem("mgi_token", t);
@@ -432,6 +444,9 @@ async function main() {
     await mp2.goto(`${APP}/marketing/contacts`, { waitUntil: "networkidle" });
     const over2 = await mp2.evaluate(() => document.documentElement.scrollWidth - 390);
     check("M1 phone width: Contacts doesn't scroll sideways", over2 <= 2, `${over2}px wider`);
+    await mp2.goto(`${APP}/marketing/journey-builder`, { waitUntil: "networkidle" });
+    const over4 = await mp2.evaluate(() => document.documentElement.scrollWidth - 390);
+    check("M2 phone width: Journey builder doesn't scroll sideways", over4 <= 2, `${over4}px wider`);
     await mp2.goto(`${APP}/marketing/templates`, { waitUntil: "networkidle" });
     const over3 = await mp2.evaluate(() => document.documentElement.scrollWidth - 390);
     check("M1 phone width: Templates doesn't scroll sideways", over3 <= 2, `${over3}px wider`);
