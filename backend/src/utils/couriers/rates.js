@@ -381,6 +381,44 @@ const QUOTES = {
     return { serviceable: true, charge: pick.charge, etd: pick.etd, courierName: pick.name, courierId: pick.courierId, options: options.slice(0, 8) };
   },
 
+  // GatiVia's rate API: every carrier on the route with the total taken from the wallet, cheapest first.
+  async gativia(acc, q) {
+    const c = CARRIERS.gativia;
+    const { status, data } = await c.call(acc, "/carriers/rates", {
+      method: "POST",
+      json: {
+        ...(acc.options?.warehouseId ? { warehouseId: acc.options.warehouseId } : {}),
+        destinationPincode: String(q.to),
+        weightKg: Math.max(0.1, Number(q.cw) || Number(q.weight) || 0.5),
+        paymentMethod: q.cod ? "COD" : "PREPAID",
+        orderAmount: Math.max(1, r2(q.cod ? q.codAmount || q.value : q.value)),
+        shipmentType: q.reverse ? "REV" : "FWD",
+      },
+    });
+    if (status >= 400 || data?.success === false) {
+      const e = data?.error || {};
+      throw new Error(String(e.message || e.code || data?.message || `rate check failed (${status})`).slice(0, 200));
+    }
+    const num = (v) => Number(v) || 0;
+    const options = (Array.isArray(data?.data) ? data.data : [])
+      .filter((x) => x && x.carrierId)
+      .map((x) => ({
+        courierId: String(x.carrierId),
+        name: String(x.carrierName || x.carrierId) + (x.deliveryMethod ? ` (${x.deliveryMethod})` : ""),
+        charge: num(x.totalCharge) > 0 ? r2(x.totalCharge) : null,
+        etd: "",
+        zone: String(x.zone || ""),
+        breakdown: { freight: r2(num(x.baseCharge)), cod_charge: r2(num(x.codCharge)), ...Object.fromEntries((x.extraCharges || []).map((e) => [String(e.code || e.name || "extra").toLowerCase(), r2(num(e.amount))])) },
+      }))
+      .filter((o) => o.charge != null)
+      .sort((a, b) => a.charge - b.charge);
+    if (!options.length) return { serviceable: false, note: `GatiVia has no carrier for ${q.to}` };
+    const want = String(acc.options?.carrierId || "");
+    if (want && !options.some((o) => o.courierId === want)) return { serviceable: false, note: `Your chosen GatiVia carrier (${want}) doesn't serve ${q.to}`, options: options.slice(0, 8) };
+    const pick = options.find((o) => o.courierId === want) || options[0];
+    return { serviceable: true, charge: pick.charge, courierName: pick.name, courierId: pick.courierId, breakdown: pick.breakdown, zone: pick.zone, options: options.slice(0, 8) };
+  },
+
   // Shadowfax's rate calculator (pre-GST rate + GST); no rate = not serviceable for that pair.
   async shadowfax(acc, q) {
     const c = CARRIERS.shadowfax;

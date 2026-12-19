@@ -195,7 +195,7 @@ async function quoteReverse(ctx, order, { pkg = {}, returnTo = "" } = {}) {
       const lane = new Proxy(acc, { get: (t, k) => (k === "pickup" ? { ...back, pincode: cust.pincode, city: cust.city, state: cust.stateName || cust.state } : Reflect.get(t, k, t)) });
       const rs = { ...s, cod: false, codAmount: 0, reverse: true, consignee: { ...cust, pincode: back.pincode || "", city: back.city || "", stateName: back.state || "" } };
       const r = /^\d{6}$/.test(String(back.pincode || "")) ? await quoteAccount(lane, rs) : { account: String(real._id), name: real.name, carrier: real.carrier, test: !!real.test, isDefault: !!real.isDefault, serviceable: false, charge: null, note: `Add the pickup address (with PIN code) to ${real.name} in Store settings → Couriers — returns go back there` };
-      r.api = !!CARRIERS[real.carrier]?.reverse && !["custom", "shiprocket_cargo", "bigship"].includes(real.carrier);
+      r.api = !!CARRIERS[real.carrier]?.reverse && !["custom", "shiprocket_cargo", "bigship", "gativia"].includes(real.carrier);
       r.returnRate = real.carrier === "shiprocket";
       return r;
     }),
@@ -211,7 +211,7 @@ async function reverseLabel(ctx, order) {
   const acc = rv.account ? await CourierAccount.findById(rv.account) : null;
   if (rv.labelUrl) return { url: rv.labelUrl };
   const c = acc && CARRIERS[acc.carrier];
-  if (c?.label && !["velocity", "custom", "bigship", "shiprocket_cargo"].includes(acc.carrier)) {
+  if (c?.label && !["velocity", "custom", "bigship", "shiprocket_cargo", "gativia"].includes(acc.carrier)) {
     try {
       const l = await c.label(acc, { ...rv, reverse: true });
       if (l?.url || l?.pdf) return l;
