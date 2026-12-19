@@ -43,6 +43,7 @@ import { CodPending } from "./pages/CodPending";
 import { LostShipments } from "./pages/LostShipments";
 import { StaffIncentives } from "./pages/StaffIncentives";
 import Attendance from "./pages/Attendance";
+import CustomerApp from "./pages/CustomerApp";
 import { CourierCharges } from "./pages/CourierCharges";
 import { GstCompliance } from "./pages/GstCompliance";
 import { GstReturns } from "./pages/GstReturns";
@@ -72,6 +73,7 @@ import Security from "./pages/Security";
 import Account from "./pages/Account";
 import Inbox from "./pages/Inbox";
 import { Integrations, Automations, Campaigns, AutoReplies, AbandonedCarts, Journeys, AiTraining } from "./pages/Marketing";
+import { Contacts, Templates } from "./pages/MarketingContacts";
 
 function Private({ children }) {
   const { loading, user } = useAuth();
@@ -141,6 +143,7 @@ export default function App() {
           <Route path="lost-shipments" element={<LostShipments />} />
           <Route path="staff-incentives" element={<StaffIncentives />} />
           <Route path="attendance" element={<Attendance />} />
+          <Route path="customer-app" element={<CustomerApp />} />
           <Route path="courier-charges" element={<CourierCharges />} />
           <Route path="no-access" element={<div className="card center no-access"><h3>No pages to show</h3><p className="muted">Your role doesn't include any part of the app yet. Ask an admin.</p></div>} />
           <Route path="gst" element={<GstReturns />} />
@@ -253,6 +256,8 @@ export default function App() {
           <Route path="marketing/abandoned-carts" element={<AbandonedCarts />} />
           <Route path="marketing/ai-training" element={<AiTraining />} />
           <Route path="marketing/journeys" element={<Journeys />} />
+          <Route path="marketing/contacts" element={<Contacts />} />
+          <Route path="marketing/templates" element={<Templates />} />
           {SOON.map((p) => (
             <Route key={p} path={p.slice(1)} element={<ComingSoon />} />
           ))}

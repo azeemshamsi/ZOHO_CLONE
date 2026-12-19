@@ -15,10 +15,19 @@ const marketingContactSchema = new mongoose.Schema(
     lastOrderAt: Date,
     lastOrder: { type: mongoose.Schema.Types.ObjectId, ref: "ShopifyOrder" },
     orders: { type: Number, default: 0 },
+    // M1: one contact per shopper, from every source (orders, Shopify customers, checkouts, the app, staff).
+    sources: { type: [String], default: undefined }, // order, shopify_customer, checkout, app, staff, import
+    shopifyCustomerId: { type: String, default: "" },
+    appSignedUpAt: Date,
+    lastEventAt: Date,
+    // Latest consent per channel (history in ConsentLog): { whatsapp: { state, source, at }, email, sms, push }
+    consent: { type: mongoose.Schema.Types.Mixed, default: {} },
+    pushDevices: { type: Number, default: 0 }, // active app devices
   },
   { timestamps: true }
 );
 marketingContactSchema.index({ organization: 1, phone: 1 }, { unique: true });
 marketingContactSchema.index({ organization: 1, lastOrderAt: -1 });
+marketingContactSchema.index({ organization: 1, email: 1 });
 
 module.exports = mongoose.model("MarketingContact", marketingContactSchema);

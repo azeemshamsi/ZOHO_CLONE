@@ -1447,6 +1447,10 @@ const AmazonBadge = ({ o }) =>
     <span className="status status-sent" title="Flipkart order">
       {o.flipkart?.selfShip ? "Flipkart · Self-ship" : "Flipkart"}
     </span>
+  ) : o.replacement ? (
+    <span className={`status ${o.replacement.hold ? "status-overdue" : "status-sent"}`} title={o.replacement.hold ? `On hold: ${o.replacement.hold.reason}` : `Free replacement for ${o.replacement.ofName}`}>
+      {o.replacement.hold ? `Replacement ${o.replacement.label} · ON HOLD` : `Replacement ${o.replacement.label}`}
+    </span>
   ) : o.channel === "other" ? (
     <span className="status status-sent" title={`${o.marketplace || "Other channel"} order — in OrdexaGo only, not in Shopify`}>
       {o.marketplace || "Other channel"}
@@ -2926,8 +2930,25 @@ function OrderModal({ id, couriers, onClose, onChanged, onShip, readOnly: roIn, 
           </div>
           <div className="muted small">
             {new Date(o.orderDate).toLocaleString("en-IN")}
+            {!fk &&
+              !o.amazon &&
+              can(me, "app_requests", "full") &&
+              ["delivered", "returned", "rto", "shipped", "return_created"].includes(o.status) && (
+                <>
+                  {" · "}
+                  <Link to={`/customer-app?newReturn=${encodeURIComponent(o.name)}`}>Create return</Link>
+                </>
+              )}
           </div>
         </div>
+        {o.replacement && (
+          <div className="alert alert-info">
+            Free replacement {o.replacement.label} for {o.replacement.ofName} (return {o.replacement.returnNumber}) — nothing to collect, not invoiced.
+            {o.replacement.hold && <strong> On hold: {o.replacement.hold.reason}. Don't pack or ship — cancel it in Shopify.</strong>}
+            {o.replacement.stockOut?.state === "done" && " Stock taken out when it shipped."}
+            {o.replacement.stockOut?.state === "error" && ` Stock not taken out: ${o.replacement.stockOut.message}.`}
+          </div>
+        )}
         {o.reverse?.awb && (
           <ReverseBox
             o={o}

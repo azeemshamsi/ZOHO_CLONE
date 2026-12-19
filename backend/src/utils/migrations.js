@@ -996,6 +996,17 @@ const MIGRATIONS = [
     },
   },
   {
+    // Returns R1: every return record gets its detailed stage from its status (records made before stages existed).
+    // Only adds the field; nothing else on the record changes.
+    id: "2026-12-04-return-stages",
+    run: async () => {
+      const { AppReturn } = require("../models/Integration_App");
+      const { STAGE_OF_STATUS } = require("./returns/engine");
+      const col = AppReturn.collection;
+      for (const [status, stage] of Object.entries(STAGE_OF_STATUS)) await col.updateMany({ status, stage: { $exists: false } }, { $set: { stage, source: "app" } });
+    },
+  },
+  {
     // COD orders cancelled before delivery (Shopify: "Voided", total 0) were shown as Prepaid ₹0. Only the payment
     // label changes; the old values are kept in shopify_payment_backup first.
     id: "2026-12-shopify-voided-cod",

@@ -16,6 +16,7 @@ const MODULES = [
   ["store_shipping", "Store: Shipping", "Book couriers, labels, tracking"],
   ["store_returns", "Store: Returns", "Mark returns and scan returned parcels"],
   ["store_cod", "Store: COD Pending", "COD and part-paid orders: amount pending with couriers, remittances received, Excel report"],
+  ["app_requests", "Store: Customer App", "Return / replacement requests, app cancellations and reviews from the customer app (admins: API keys, webhooks, policy)"],
   ["store_settings", "Store: Settings", "Shopify connection, couriers, GST rules"],
   ["store_sellers", "Store: Sellers", "Marketplace sellers, their logins and pickups, deductions, monthly purchase orders"],
   ["tickets", "Store: Seller Tickets", "Sellers' support tickets: answer, assign, resolve"],

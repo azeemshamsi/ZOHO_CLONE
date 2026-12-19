@@ -24,8 +24,9 @@ const FIELDS = {
   GspAccount: ["token", "clientSecret", "password", "authToken", "sek"],
   Organization: ["smtp.pass", "smtp.apiKey", "ai.geminiKey", "ai.groqKey"],
   User: ["totp.secret", "totp.pendingSecret"], // two-step login secrets
-  BankFeed: ["imapPass", "filePasswords"], // bank statement email import
-  Integration: ["meta.appSecret", "meta.token", "meta.pageToken", "meta.verifyToken", "google.clientSecret", "google.refreshToken", "google.accessToken", "mail.pass", "cashfree.secret", "cashfree.pgSecret"], // Inbox & marketing connections
+  BankFeed: ["imapPass", "filePasswords"],
+  PushDevice: ["token"], // customer-app push tokens // bank statement email import
+  Integration: ["meta.appSecret", "meta.token", "meta.pageToken", "meta.verifyToken", "google.clientSecret", "google.refreshToken", "google.accessToken", "mail.pass", "cashfree.secret", "cashfree.pgSecret", "expo.accessToken"], // Inbox & marketing connections
 };
 
 function parseKey(v) {

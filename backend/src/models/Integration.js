@@ -84,6 +84,16 @@ const integrationSchema = new mongoose.Schema(
       pgEnv: { type: String, enum: ["production", "sandbox"], default: "production" },
       pgConnectedAt: Date,
     },
+    // Customer-app push (Expo Push API). The access token is optional (only if "enhanced push security" is on in Expo).
+    expo: {
+      accessToken: { type: String, default: "" },
+      connectedAt: Date,
+    },
+    // Brevo email events (hard bounce, spam complaint, unsubscribe) → email consent. The URL carries `key`.
+    brevo: {
+      key: { type: String, default: "" },
+      lastAt: Date,
+    },
   },
   {
     timestamps: true,
@@ -105,6 +115,10 @@ const integrationSchema = new mongoose.Schema(
         delete ret.mail.pass;
         const c = ret.cashfree || {};
         ret.cashfree = { lastAt: c.lastAt, lastError: c.lastError, hasSecret: !!c.secret, hasKey: !!c.key, pg: !!(c.pgAppId && c.pgSecret), pgAppId: c.pgAppId ? `${String(c.pgAppId).slice(0, 6)}…` : "", pgEnv: c.pgEnv || "production", pgConnectedAt: c.pgConnectedAt };
+        const x = ret.expo || {};
+        ret.expo = { hasToken: !!x.accessToken, connectedAt: x.connectedAt };
+        const bv = ret.brevo || {};
+        ret.brevo = { hasKey: !!bv.key, lastAt: bv.lastAt };
         return ret;
       },
     },

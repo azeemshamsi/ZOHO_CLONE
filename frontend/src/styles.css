@@ -182,6 +182,7 @@ input[type="radio"], input[type="checkbox"] { width: auto; height: auto; accent-
 .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); padding: 20px; }
 .card.flush { padding: 0; overflow-x: auto; }
 .card:has(> .table) { overflow-x: auto; }
+.table-wrap { overflow-x: auto; max-width: 100%; } /* wide tables scroll inside, the page never does (Stock Room, Attendance, Security, Customer App) */
 .card-title { padding: 16px 16px 4px; }
 .card-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
 .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
@@ -750,9 +751,9 @@ address { font-style: normal; line-height: 1.6; }
   .bulk-bar { position: sticky; top: 0; z-index: 5; }
   .page-header { flex-wrap: wrap; gap: 10px; }
   .page-header > div:last-child { flex-wrap: wrap; }
-  .modal-backdrop { padding: 0; place-items: stretch; }
-  .modal, .modal-wide { max-width: none; border-radius: 0; min-height: 100vh; display: flex; flex-direction: column; }
-  .modal-body { max-height: none; flex: 1; }
+  .modal-backdrop { padding: 0; place-items: stretch; grid-template-columns: minmax(0, 1fr); }
+  .modal, .modal-wide { max-width: none; min-width: 0; border-radius: 0; min-height: 100vh; display: flex; flex-direction: column; }
+  .modal-body { max-height: none; flex: 1; min-width: 0; overflow-x: auto; } /* a wide table scrolls inside the dialog, the dialog stays on screen */
   /* phones: keep the title and the close button on screen while scrolling */
   .modal-head { position: sticky; top: 0; z-index: 2; background: #fff; margin: -22px -22px 10px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
   .modal-head .icon-btn { width: 40px; height: 40px; }

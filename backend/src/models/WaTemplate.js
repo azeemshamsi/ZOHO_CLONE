@@ -15,6 +15,15 @@ const waTemplateSchema = new mongoose.Schema(
     headerFormat: String, // TEXT, IMAGE, VIDEO, DOCUMENT
     buttons: { type: mongoose.Schema.Types.Mixed, default: [] }, // [{ type: QUICK_REPLY|URL|PHONE_NUMBER, text, url }]
     syncedAt: Date,
+    // Made in OrdexaGo (Marketing → Templates) and sent to Meta for approval. Never deleted: archived hides it.
+    origin: { type: String, default: "meta" }, // meta (synced) | ordexago
+    draft: { type: mongoose.Schema.Types.Mixed }, // the form as entered: { header, body, footer, buttons, samples }
+    rejectedReason: { type: String, default: "" },
+    submittedAt: Date,
+    submittedBy: { type: String, default: "" },
+    submitError: { type: String, default: "" },
+    archived: { type: Boolean, default: false },
+    archivedAt: Date,
   },
   { timestamps: true }
 );

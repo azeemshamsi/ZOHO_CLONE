@@ -62,7 +62,9 @@ async function process_(groups) {
   const { ingest } = require("../utils/marketing/inbox");
   for (const g of groups) {
     await Integration.updateOne({ _id: g.integration._id }, { $set: { "meta.lastWebhookAt": new Date() } }).catch(() => {});
-    for (const ev of g.events) await ingest(g.org, ev, { integration: g.integration }).catch((e) => console.error(`[meta webhook] ${ev.channel} ${ev.type}: ${e.message}`));
+    for (const ev of g.events)
+      if (ev.type === "template_status") await require("../utils/marketing/templates").onStatus(g.org, ev).catch((e) => console.error(`[meta webhook] template status: ${e.message}`));
+      else await ingest(g.org, ev, { integration: g.integration }).catch((e) => console.error(`[meta webhook] ${ev.channel} ${ev.type}: ${e.message}`));
   }
 }
 

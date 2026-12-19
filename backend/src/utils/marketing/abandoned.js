@@ -122,6 +122,7 @@ async function ingest(org, payload) {
   }
   cart.markModified("items");
   await cart.save();
+  await require("./eventStore").fromCart(org, cart).catch((e) => console.error(`[events] cart: ${e.message}`));
   // A newer cart from the same buyer replaces the older ones' reminders.
   if (cart.phone) {
     const older = await AbandonedCart.find({ organization: org, phone: cart.phone, state: "waiting", _id: { $ne: cart._id } });

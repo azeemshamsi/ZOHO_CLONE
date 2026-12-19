@@ -476,6 +476,7 @@ const LIST_FIELDS = {
   invoiceOrg: 1,
   tags: 1,
   cancelledAt: 1,
+  replacement: 1,
   returnCreditNote: 1,
   cancelCreditNote: 1,
 };
@@ -1659,6 +1660,10 @@ router.post(
         });
         continue;
       }
+      if (o.replacement?.hold && !["new", "cancelled"].includes(d.status)) {
+        results.push({ id: o._id, name: o.name, error: `On hold: ${o.replacement.hold.reason} — cancel this replacement order in Shopify` });
+        continue;
+      }
       if (d.status === "ready_to_ship" && !o.shipment?.awb) {
         results.push({
           id: o._id,
@@ -2105,6 +2110,7 @@ router.post(
       await AwbScan.create({ organization: req.storeOrg, code, at: now, by: req.user._id, byName: req.user.name || "", channel: d.channel, matched: false });
       return res.send({ scanned: true, unmatched: true, scannedAt: now, order: { awb: code, courier: d.channel }, message: `${code} recorded · ${d.channel[0].toUpperCase()}${d.channel.slice(1)} (not an order in OrdexaGo)` });
     }
+    if (o.replacement?.hold) throw new HttpError(409, `${o.name} is on hold: ${o.replacement.hold.reason} — don't hand it over; cancel it in Shopify`);
     // Several boxes: the box whose AWB was scanned.
     const boxesAll = require("../utils/shopify/ship").allShipments(o);
     const wanted = new Set(codes.map((c) => String(c).trim().toUpperCase()));
@@ -2305,6 +2311,22 @@ router.post(
     const codes = d.codes?.length ? d.codes : [d.code];
     if (["amazon", "flipkart", "pepperfry", "other"].includes(d.channel.toLowerCase())) d.channel = d.channel.toLowerCase();
     const ReturnScan = require("../models/ReturnScan");
+    // R3: the AWB of a pickup booked on a return record → that return is received (QC follows); the order stays.
+    {
+      const { AppReturn } = require("../models/Integration_App");
+      const awbs = codes.map((c) => String(c || "").trim()).filter(Boolean);
+      const ret = awbs.length ? await AppReturn.findOne({ organization: req.storeOrg, "pickup.awb": { $in: [...awbs, ...awbs.map((a) => a.toUpperCase())] } }) : null;
+      if (ret) {
+        const EN = require("../utils/returns/engine");
+        const st = EN.stageOf(ret);
+        const items = (ret.items || []).map((i) => `${i.quantity} × ${i.title || i.sku}`);
+        const summary = { _id: ret.order, name: `${ret.number} (${ret.orderName})`, awb: ret.pickup.awb, courier: ret.pickup.courier, items, total: ret.money?.itemsValue || 0, customer: "" };
+        if (!["pickup_scheduled", "picked_up", "in_transit"].includes(st)) return res.send({ order: summary, already: true, message: `${ret.number} is ${EN.STAGES[st]?.label.toLowerCase()} already` });
+        await require("../utils/returns/pickup").advance(ret, "delivered", { by: `${req.user.name || "staff"} (scan)` });
+        await ReturnScan.create({ organization: req.storeOrg, code: String(ret.pickup.awb).toUpperCase(), at: new Date(), by: req.user._id, byName: req.user.name || "", order: ret.order, orderName: ret.orderName, channel: "return", courier: ret.pickup.courier || "", note: ret.number, matched: true }).catch(() => {});
+        return res.send({ order: summary, received: true, message: `${ret.number} received — ${items.join(", ")} (check it in Returns)` });
+      }
+    }
     const o = await R.findByCode(req.storeOrg, codes);
     if (!o) {
       // Not an order here (Pepperfry / Amazon / Flipkart / Urban Ladder… sold outside OrdexaGo): recorded once,
