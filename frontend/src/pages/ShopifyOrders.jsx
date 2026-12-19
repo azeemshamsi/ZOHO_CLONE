@@ -2826,7 +2826,7 @@ function OrderModal({ id, couriers, onClose, onChanged, onShip, readOnly: roIn, 
                   </button>
                 )}
               {["shipped", "delivered", "return_created"].includes(o.status) &&
-                (!o.channel || o.channel === "shopify") &&
+                (!o.channel || o.channel === "shopify" || (o.channel === "amazon" && !o.amazon?.easyShip)) &&
                 !(o.reverse?.awb && !o.reverse.deliveredAt && o.reverse.trackStatus !== "cancelled") && (
                   <button
                     className="btn"
