@@ -34,7 +34,7 @@ AI.runNow = async (ctx, planId, daily) => {
   imp.runs.push(daily);
   const made = [];
   for (const l of lines) {
-    if (l.state === "pending" && l.invoiceNumber && !imp.made.has(l.invoiceNumber)) made.push({ kind: "invoice", number: l.invoiceNumber });
+    if ((l.state === "pending" || (["back", "awaiting_scan"].includes(l.state) && !l.out?.number)) && l.invoiceNumber && !imp.made.has(l.invoiceNumber)) made.push({ kind: "invoice", number: l.invoiceNumber });
     if (["back", "awaiting_scan"].includes(l.state) && l.refund?.creditNote && !imp.made.has(l.refund.creditNote)) made.push({ kind: "creditNote", number: l.refund.creditNote });
   }
   for (const m of made) imp.made.add(m.number);
@@ -257,4 +257,32 @@ test("marketplace return OrdexaGo knows nothing about: staff enter the product, 
   assert.equal(adjustments.length, n + 1);
   assert.ok(!imp.runs.at(-1).cnCarry.size, "its credit note carries no product");
   assert.ok((await MS.handledLines(org, ["171-0000000-0000009"])).has(MS.lineKey("171-0000000-0000009", "SOME-AMAZON-SKU")), "month-end import: money-only");
+});
+
+test("Flipkart Sales Report (daily): invoices made, Non-FBF sale out on its invoice, cancellation back at once on its credit note", async () => {
+  const XLSX = require("xlsx");
+  const base = { "Seller GSTIN": G, "Product Title/Description": '"""Stool"""', SKU: '"""SKU:AFR9591"""', "Item Quantity": "1.0", "Fulfilment Type": "NON_FBF" };
+  const rows = [
+    { ...base, "Order ID": "OD200000000000000001", "Order Item ID": "OI:501", "Event Type": "Sale", "Event Sub Type": "Sale", "Taxable Value (Final Invoice Amount -Taxes)": "100.0", "Buyer Invoice ID": "FAB001", "Buyer Invoice Date": "2026-12-18 00:00:00.0" },
+    { ...base, "Order ID": "OD200000000000000002", "Order Item ID": "502", "Event Type": "Sale", "Event Sub Type": "Sale", "Taxable Value (Final Invoice Amount -Taxes)": "100.0", "Buyer Invoice ID": "FAB002", "Buyer Invoice Date": "2026-12-15 00:00:00.0" },
+    { ...base, "Order ID": "OD200000000000000002", "Order Item ID": "502", "Event Type": "Cancellation", "Event Sub Type": "Cancellation", "Taxable Value (Final Invoice Amount -Taxes)": "-100.0", "Buyer Invoice ID": "FCN002", "Buyer Invoice Date": "2026-12-18 00:00:00.0" },
+    { ...base, "Order ID": "OD200000000000000003", "Order Item ID": "503", "Fulfilment Type": "FBF", "Event Type": "Sale", "Event Sub Type": "Sale", "Taxable Value (Final Invoice Amount -Taxes)": "100.0", "Buyer Invoice ID": "FAB003", "Buyer Invoice Date": "2026-12-18 00:00:00.0" },
+  ];
+  const H = Object.keys(Object.assign({}, ...rows));
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([H, ...rows.map((r) => H.map((h) => r[h] ?? ""))]), "Sales Report");
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([["Order ID"]]), "Cash Back Report");
+  const files = [{ name: "Sales Report.xlsx", data: XLSX.write(wb, { type: "buffer", bookType: "xlsx" }) }];
+  const p = await MS.preview(org, files, { source: "flipkart" });
+  assert.ok(p.invoices, "invoices made from the Sales Report");
+  assert.deepEqual(p.stockOut, { lines: 2, quantity: 2 });
+  assert.equal(p.skipped.marketWarehouse["Flipkart (FBF)"], 1);
+  assert.equal(p.backNow.lines, 1, "cancellation (3 days later) still back at once");
+  const n = adjustments.length;
+  const r = await MS.apply(ctx, p.planId, "flipkart");
+  assert.equal(r.outByInvoice, 2);
+  assert.equal(r.backByCreditNote, 1);
+  assert.equal(adjustments.length, n, "no adjustments");
+  assert.equal(lines.find((l) => l.key === "FK:501").out.number, "FAB001");
+  assert.equal(lines.find((l) => l.key === "FK:502").state, "back");
 });

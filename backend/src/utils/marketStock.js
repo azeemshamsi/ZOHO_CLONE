@@ -161,6 +161,35 @@ function flipkartSheet(files) {
 }
 const fkDate = (v) => (v instanceof Date ? (isNaN(v) ? null : v) : typeof v === "number" ? new Date(Math.round((v - 25569) * 86400000) - 5.5 * 3600000) : dateOf(v));
 
+// Flipkart's Sales Report (Reports → Tax reports, for the day): the invoices are made from it like Amazon's, and its
+// rows give the stock: Sale → out (Non-FBF), Return → back by the 24-hour rule, Cancellation → back at once (the item
+// was invoiced but never left).
+function flipkartSalesEvents(u, gstin) {
+  const c = (v) => String(v ?? "").replace(/^"+|"+$/g, "").trim();
+  const n = (v) => Number(String(v ?? "").replace(/,/g, "")) || 0;
+  const ev = [];
+  for (const r of u.sales) {
+    const orderId = c(r["Order ID"]);
+    const item = c(r["Order Item ID"]).replace(/^OI:/i, "");
+    const taxable = n(r["Taxable Value (Final Invoice Amount -Taxes)"]);
+    const type = c(r["Event Type"]);
+    if (!orderId || !item || !taxable) continue;
+    const g = c(r["Seller GSTIN"]).toUpperCase();
+    const fulfil = c(r["Fulfilment Type"]).toUpperCase();
+    const base = { orderId, key: `FK:${item}`, sid: `FK:${item}`, sku: c(r.SKU).replace(/^SKU:/i, "").trim(), quantity: Math.abs(n(r["Item Quantity"])) || 1, name: c(r["Product Title/Description"]).replace(/\s+/g, " ").slice(0, 200), channel: fulfil, warehouse: "", invoiceNumber: c(r["Buyer Invoice ID"]) };
+    const when = dateOf(r["Buyer Invoice Date"]) || dateOf(r["Order Date"]) || new Date();
+    if (g && gstin && g !== gstin) {
+      ev.push({ ...base, type: "Shipment", skip: ["otherGstin", g] });
+      continue;
+    }
+    if (taxable > 0 && /^sale$/i.test(type)) {
+      if (fulfil === "FBF") ev.push({ ...base, type: "Shipment", skip: ["marketWarehouse", "Flipkart (FBF)"] });
+      else ev.push({ ...base, type: "Shipment", shippedAt: when, action: "Flipkart order" });
+    } else if (taxable < 0) ev.push({ ...base, type: "Refund", at: when, creditNote: base.invoiceNumber, quick: /cancel/i.test(type) });
+  }
+  return ev;
+}
+
 function flipkartEvents(files) {
   const { rows, names, unknown } = flipkartSheet(files);
   if (!names.length) throw new Error(`No Flipkart Orders report found${unknown.length ? ` — not recognised: ${unknown.join(", ")}` : ""}. Download it from Flipkart Seller Hub → Reports → Orders.`);
@@ -201,7 +230,17 @@ async function preview(org, files, { ownWarehouses, source = "amazon" } = {}) {
     gstin = o.gstin.toUpperCase();
   }
   const own = ownList(ownWarehouses);
-  const u = source === "amazon" ? amazonEvents(files, { gstin, own }) : flipkartEvents(files);
+  // Flipkart: the Sales Report (invoices made too) or the Orders report (stock only).
+  let fkSales = null;
+  if (source === "flipkart") {
+    const fu = require("./import/flipkart").unpack(files);
+    if (fu.sales.length) {
+      if (!o?.gstin) throw new Error("Add this company's GSTIN in Settings first: Flipkart rows are matched by seller GSTIN");
+      gstin = o.gstin.toUpperCase();
+      fkSales = { names: fu.names, unknown: fu.unknown, events: flipkartSalesEvents(fu, gstin) };
+    }
+  }
+  const u = source === "amazon" ? amazonEvents(files, { gstin, own }) : fkSales || flipkartEvents(files);
   const match = matcher(await Item.find({ organization: org }, { sku: 1, amazonSkus: 1, flipkartSkus: 1, name: 1, trackInventory: 1, seller: 1 }).lean());
   const events = u.events;
   const orderIds = [...new Set(events.map((e) => e.orderId).filter(Boolean))];
@@ -294,7 +333,7 @@ async function preview(org, files, { ownWarehouses, source = "amazon" } = {}) {
           skipped.refundAlready++;
           continue;
         }
-        const quick = type === "Cancel" || (l.shippedAt && at - new Date(l.shippedAt) <= QUICK_HOURS * 3600000);
+        const quick = type === "Cancel" || e.quick || (l.shippedAt && at - new Date(l.shippedAt) <= QUICK_HOURS * 3600000);
         const op = { key: l.key, id: l.id, orderId, sku: l.sku, name: l.name, item: l.item ? String(l.item) : "", quantity: l.quantity, at, creditNote: e.creditNote || "", how: type === "Cancel" ? "cancel" : "quick", counted: l.state === "out" };
         if (quick) backs.push(op);
         else awaits.push(op);
@@ -307,8 +346,8 @@ async function preview(org, files, { ownWarehouses, source = "amazon" } = {}) {
   }
   // Amazon: the day's sales invoices and credit notes too (the stock goes out on the invoice, not an adjustment).
   let imp = null;
-  if (source === "amazon") {
-    const ip = await require("./import/amazonImport").preview(org, files, "amazon");
+  if (source === "amazon" || fkSales) {
+    const ip = await require("./import/amazonImport").preview(org, files, source);
     imp = { planId: ip.planId, toCreate: ip.toCreate, already: ip.alreadyImported, fromOrders: ip.fromOrders, conflicts: ip.conflicts, invoices: ip.b2cInvoices.count + ip.b2bInvoices.count, creditNotes: ip.creditNotes.count, newBuyers: ip.newBuyers, month: ip.month };
   }
   const id = crypto.randomUUID();
@@ -372,7 +411,7 @@ async function apply(ctx, planId, source = "") {
   const upload = planId;
   const L = LABEL[p.source];
   // Amazon: sales invoices / credit notes are made from the same file; the invoice takes the stock out.
-  const invoiceMode = p.source === "amazon" && !!p.importPlan;
+  const invoiceMode = !!p.importPlan;
   const res = { out: 0, back: 0, waiting: 0, noProduct: 0, adjustments: [], errors: [], invoices: 0, creditNotes: 0, outByInvoice: 0, backByCreditNote: 0 };
   // 1. new lines (claimed by the unique key, so a second upload of the same file counts nothing)
   const fresh = [];

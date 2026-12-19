@@ -190,6 +190,11 @@ async function preview(org, files, source = "amazon") {
   if (S.ownSeries) {
     const pre = `${S.key}:${gstin}:${month}:`;
     for (const x of await Invoice.find({ organization: org, importRef: { $in: p.invoices.map((d) => pre + d.number) } }, { invoiceNumber: 1, importRef: 1 }).lean()) have.set(`i|${x.importRef.slice(pre.length)}`, x);
+    // Imported earlier under another month (a daily upload names each document's own month): its number is kept in
+    // the invoice's Order Number.
+    const all = `${S.key}:${gstin}:`;
+    for (const x of await Invoice.find({ organization: org, orderNumber: { $in: p.invoices.map((d) => d.number) } }, { invoiceNumber: 1, importRef: 1, orderNumber: 1 }).lean())
+      if (String(x.importRef || "").startsWith(all) && !have.has(`i|${x.orderNumber}`)) have.set(`i|${x.orderNumber}`, x);
   }
   // Orders OrdexaGo already invoiced from the Amazon connection (and their return credit notes): not imported again.
   const ShopifyOrder = require("../../models/ShopifyOrder");
@@ -362,7 +367,7 @@ async function run(ctx, pl, docs, opts, job) {
       if (d.state === "ordexago") {
         // Already invoiced from the order: tag OrdexaGo's document with Amazon's number so the GSTR-1 check counts it.
         const Model = d.kind === "invoice" ? Invoice : CreditNote;
-        const ref = `${S.key}:${pl.gstin}:${pl.month}:${d.number}`;
+        const ref = `${S.key}:${pl.gstin}:${opts.daily && d.date ? keyOf(d.date) : pl.month}:${d.number}`; // daily: the document's own month, as the month-end import has it
         let n = 0;
         for (const id of d.link || []) {
           await Model.updateOne({ _id: id, organization: ctx.org }, { $set: { importRef: n ? `${ref}#${n + 1}` : ref } });
@@ -430,7 +435,7 @@ async function run(ctx, pl, docs, opts, job) {
             ? `Flipkart${d.shopsy ? " (Shopsy)" : ""} order${d.orders.length > 1 ? "s" : ""} ${d.orders.join(", ")}${d.events?.length ? ` · ${d.events.join(", ")}` : ""}${d.payment ? ` · ${d.payment}` : ""}${d.tcs ? ` · TCS by Flipkart ₹${Math.abs(d.tcs)}` : ""}${d.tds ? ` · TDS ₹${Math.abs(d.tds)}` : ""}${d.b2b && d.buyerName ? ` · Buyer: ${d.buyerName} (${d.buyerGstin})` : ""}`
             : `Amazon ${d.channel === "AFN" ? "FBA" : d.channel === "MFN" ? "self-ship" : ""} order${d.orders.length > 1 ? "s" : ""} ${d.orders.join(", ")}${d.payment ? ` · ${d.payment}` : ""}${d.tcs ? ` · TCS by Amazon ₹${Math.abs(d.tcs)}` : ""}`,
       };
-      const ref = `${S.key}:${pl.gstin}:${pl.month}:${d.number}`;
+      const ref = `${S.key}:${pl.gstin}:${opts.daily && d.date ? keyOf(d.date) : pl.month}:${d.number}`; // daily: the document's own month, as the month-end import has it
       if (d.kind === "invoice") {
         const mine = own && ownNumbered(S, d);
         const number = mine ? nextOwn() : d.number;

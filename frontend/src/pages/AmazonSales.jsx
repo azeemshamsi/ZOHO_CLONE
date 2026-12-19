@@ -327,7 +327,7 @@ function DailyStock({ S }) {
         planId: pv.planId,
       });
       toast(
-        `${isAmazon ? `Invoices made: ${r.invoices} · credit notes: ${r.creditNotes} · ` : ""}Stock out: ${r.out} lines${r.outByInvoice ? ` (${r.outByInvoice} on invoices)` : ""} · back: ${r.back} · waiting for parcel: ${r.waiting}${r.adjustments.length ? ` · adjustments ${r.adjustments.join(", ")}` : ""}${r.errors.length ? ` · ${r.errors.join("; ")}` : ""}`,
+        `${isAmazon || r.invoices || r.creditNotes ? `Invoices made: ${r.invoices} · credit notes: ${r.creditNotes} · ` : ""}Stock out: ${r.out} lines${r.outByInvoice ? ` (${r.outByInvoice} on invoices)` : ""} · back: ${r.back} · waiting for parcel: ${r.waiting}${r.adjustments.length ? ` · adjustments ${r.adjustments.join(", ")}` : ""}${r.errors.length ? ` · ${r.errors.join("; ")}` : ""}`,
         r.errors.length ? "error" : undefined,
       );
       setPv(null);
@@ -373,19 +373,22 @@ function DailyStock({ S }) {
         </p>
       ) : (
         <p className="small muted">
-          Upload Flipkart's Orders report (Seller Hub → Reports → Orders, last
-          few days) every day — the same orders appearing again are counted
-          only once. Orders dispatched from your premises (Non FBF and Self
-          Ship) take stock out once per order item; FBF (Flipkart's warehouses)
-          is skipped. Cancelled or returned within 24 hours of dispatch: stock
-          back at once; later returns wait for the parcel: scan or type the
-          Flipkart order ID (OD…) at Close Returns, or press Received below.
-          Stock never goes back twice, and the month-end import doesn't move
-          stock again for these orders. Shopify stock updates automatically.
+          Every day, upload Flipkart's <b>Sales Report</b> for that day (Seller
+          Hub → Reports → Tax reports → Sales Report, date range = the day).
+          Each Flipkart sale becomes an invoice in your own series (INV…,
+          continuing your numbers, Flipkart's number kept as Order Number) and
+          each return or cancellation a credit note — the same documents the
+          month-end import makes, so it adds nothing twice. Orders dispatched
+          from your premises (Non-FBF) take the stock out on their invoice; FBF
+          doesn't touch your stock. A cancellation, or a return within 24
+          hours, puts the stock back on its credit note; a later return waits
+          for the parcel: scan or type the Flipkart order ID (OD…) at Scan
+          Returns, or press Received below. (The Orders report still works for
+          stock only, without invoices.) Shopify stock updates automatically.
         </p>
       )}
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "flex-end" }}>
-        <Field label={isAmazon ? "Daily MTR report(s)" : "Orders report"}>
+        <Field label={isAmazon ? "Daily MTR report(s)" : "Sales Report (or Orders report)"}>
           <input ref={inputRef} type="file" multiple accept={isAmazon ? ".zip,.csv" : ".xlsx,.xls,.csv,.zip"} onChange={choose} />
         </Field>
         {isAmazon && (
