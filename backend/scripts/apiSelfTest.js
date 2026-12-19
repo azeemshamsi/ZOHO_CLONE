@@ -1021,6 +1021,7 @@ async function main() {
       check("M5 store credit: can't change a rule while it's on", edit.status === 409, `HTTP ${edit.status}`);
       const CR = require("../src/utils/marketing/credits");
       const CreditAward = require("../src/models/CreditAward");
+      const ShopifyOrder = require("../src/models/ShopifyOrder");
       const oc = await ShopifyOrder.create({ organization: org._id, shopifyId: `gid://shopify/Order/m5${Date.now()}`, name: `#M5${runId.slice(0, 5)}`, status: "new", channel: "shopify", paymentMode: "prepaid", total: 2500, orderDate: new Date(), customer: { name: "Credit Test", phone: `+91${PH(71)}` }, lines: [] });
       const evx = { _id: new (require("mongoose").Types.ObjectId)(), organization: org._id, kind: "order_placed", state: "accepted", order: oc._id, phone: PH(71), name: "Credit Test", at: new Date(), props: {} };
       const e1 = await CR.onEvent(evx);
