@@ -89,10 +89,26 @@ async function post(url, body, token) {
 }
 
 /**
+ * What a tap opens (owner, 19 Dec 2026). Every push carries data.screen and the id that screen needs:
+ *   order (order_id) · return (return_id) · cart · product (sku) · collection (url) · home
+ * A screen without its id, or an unknown screen, opens home, so a push never points at nothing.
+ */
+const SCREENS = { order: "order_id", return: "return_id", cart: "", product: "sku", collection: "url", home: "" };
+function tapData(data = {}) {
+  const d = { ...(data || {}) };
+  let screen = String(d.screen || "").toLowerCase();
+  if (!(screen in SCREENS)) screen = "home";
+  const need = SCREENS[screen];
+  if (need && !String(d[need] ?? "").trim()) screen = "home";
+  return { ...d, screen };
+}
+
+/**
  * Send one notification to every active device of a phone. Returns { devices, sent, failed, sandbox, messages }.
  * data: small JSON the app reads when the notification is tapped (e.g. { screen: "order", order_id }).
  */
 async function sendToPhone(org, phone, { title, body, data = {}, source = "" }) {
+  data = tapData(data);
   const p = last10(phone);
   const devices = p ? await PushDevice.find({ organization: org, phone: p, active: true }) : [];
   const out = { devices: devices.length, sent: 0, failed: 0, sandbox: sandbox.on, messages: [] };
@@ -164,4 +180,4 @@ async function checkReceipts(now = Date.now()) {
   return n;
 }
 
-module.exports = { isExpoToken, hashOf, register, sendToPhone, checkReceipts, switchOff, refreshCount };
+module.exports = { SCREENS, tapData, isExpoToken, hashOf, register, sendToPhone, checkReceipts, switchOff, refreshCount };

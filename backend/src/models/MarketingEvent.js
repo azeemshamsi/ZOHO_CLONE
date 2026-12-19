@@ -32,3 +32,6 @@ marketingEventSchema.index({ organization: 1, kind: 1, at: -1 });
 marketingEventSchema.index({ organization: 1, at: -1 });
 
 module.exports = mongoose.model("MarketingEvent", marketingEventSchema);
+// Events older than 3 years (owner, 19 Dec 2026): moved here once a day. They no longer start messages or show on the
+// timeline, but can still be looked up (Marketing → events, "archived"). Consent history is never moved.
+module.exports.Archive = mongoose.model("MarketingEventArchive", marketingEventSchema.clone(), "marketingevents_archive");

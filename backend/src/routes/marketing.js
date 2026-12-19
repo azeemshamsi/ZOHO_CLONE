@@ -462,8 +462,10 @@ router.get(
     const MarketingEvent = require("../models/MarketingEvent");
     const EVS = require("../utils/marketing/eventStore");
     const q = { organization: org, ...(req.query.kind ? { kind: String(req.query.kind) } : {}) };
-    const items = await MarketingEvent.find(q).sort({ at: -1 }).limit(Math.min(500, Number(req.query.limit) || 200)).lean();
-    res.send({ kinds: EVS.ALL_KINDS, items });
+    const M = req.query.archived === "1" ? MarketingEvent.Archive : MarketingEvent;
+    if (req.query.phone) q.phone = String(req.query.phone).replace(/\D/g, "").slice(-10);
+    const items = await M.find(q).sort({ at: -1 }).limit(Math.min(500, Number(req.query.limit) || 200)).lean();
+    res.send({ kinds: EVS.ALL_KINDS, items, archived: req.query.archived === "1", keepYears: EVS.KEEP_YEARS });
   })
 );
 // Customer-app push: settings and a test send to one phone's devices.
@@ -473,7 +475,7 @@ router.post(
     const d = validate(Joi.object({ phone: Joi.string().trim().required(), title: Joi.string().trim().min(1).max(120).required(), body: Joi.string().trim().min(1).max(500).required() }), req.body);
     const { storeOrgFor } = require("../utils/marketing/match");
     const org = await storeOrgFor(req.org);
-    const r = await require("../utils/marketing/push").sendToPhone(org, d.phone, { title: d.title, body: d.body, data: { kind: "test" }, source: "test" });
+    const r = await require("../utils/marketing/push").sendToPhone(org, d.phone, { title: d.title, body: d.body, data: { kind: "test", screen: "home" }, source: "test" });
     if (!r.devices) throw new HttpError(400, "This phone has no app devices that can receive notifications");
     await audit.log(req, "push_test", { target: "marketing/push", meta: { devices: r.devices, sent: r.sent } });
     res.send(r);

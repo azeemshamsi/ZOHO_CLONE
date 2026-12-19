@@ -6,6 +6,8 @@ For the app side. **No keys in this file.** Everything below was run against the
 
 **Version 7 (8 Dec 2026)** — returns phase **R4** on test (inwarding, quality check, damaged stock, missing claims, credit note after QC) and **"Refund instead"**. API additions only (§10). No error code changed. Report: `REPORT_R4.md`.
 
+**Version 8.1 (19 Dec 2026)** — push taps: `data.screen` values agreed with the owner (§ Marketing events and push devices). Events older than 3 years move to an archive (no API change).
+
 **Version 6 (6 Dec 2026)** — returns phase **R3** on test (courier pickup on the return record, pickup slip, screens for reason settings and product rules) and the fixes from your reply of 5 Dec. API additions only (§10). **Error codes are now listed in §13**, with every change marked. Report: `REPORT_R3.md`.
 
 **Version 5 (4 Dec 2026, night)** — returns phase **R2** on test: staff screens, staff-made returns and free replacement orders. Two API additions only: `replacement_order` on a return and `replacement_for` on an order (§10). Report: `REPORT_R2.md`.
@@ -1863,7 +1865,18 @@ Response:
 - **Expo says the token is gone** (`DeviceNotRegistered`, e.g. the app was removed): OrdexaGo switches it off by itself (`off_reason: "DeviceNotRegistered"`). The next registration switches it on again.
 - Only Expo tokens (`ExponentPushToken[…]` / `ExpoPushToken[…]`) → otherwise `400 invalid_push_token`.
 
-**What OrdexaGo sends:** `{ to, title, body, data, sound: "default" }` through `https://exp.host/--/api/v2/push/send`. `data` carries what the app needs when the notification is tapped, e.g. `{ "kind": "order", "order_id": "…" }` (the exact keys come with the journeys in Milestone 2; tell us the screens you'd like to open). If your Expo project has "enhanced push security" on, the owner pastes an Expo access token in OrdexaGo → Marketing → Integrations.
+**What OrdexaGo sends:** `{ to, title, body, data, sound: "default" }` through `https://exp.host/--/api/v2/push/send`. `data` tells the app which screen to open when the notification is tapped. **Agreed with the owner on 19 Dec 2026 (v8.1):** every push carries `data.screen` and the id that screen needs:
+
+| `data.screen` | Extra key | Open |
+|---|---|---|
+| `order` | `order_id` | that order's tracking screen (confirmed, shipped, out for delivery, delivered, delivery failed) |
+| `return` | `return_id` | that return (approved, pickup booked, refund issued) |
+| `cart` | — | the cart (cart reminders) |
+| `product` | `sku` | that product (back in stock, price drop) |
+| `collection` | `url` | a collection or offer page (offers, sales) |
+| `home` | — | app home (anything else) |
+
+OrdexaGo checks this before sending: an unknown screen, or a screen without its id, is sent as `home`. Other keys (e.g. `kind`) may be present; ignore what you don't use. If your app doesn't have a screen yet, open home. If your Expo project has "enhanced push security" on, the owner pastes an Expo access token in OrdexaGo → Marketing → Integrations.
 
 ### Webhooks
 

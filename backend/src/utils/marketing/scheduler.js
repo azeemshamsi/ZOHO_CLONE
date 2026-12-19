@@ -1,7 +1,8 @@
 /**
  * Background work for the Inbox and marketing (started with the app's other timers in utils/recurring.js):
  *   WhatsApp order updates listener · Gmail poll every 2 min · campaigns every 30 s ·
- *   Shopify marketing consent hourly · retention clean-up daily (messages 2 years, media 180 days by default).
+ *   Shopify marketing consent hourly · retention clean-up daily (messages 2 years, media 180 days by default) · marketing events older than 3 years
+ *   moved to the archive daily.
  */
 const DAY = 86400000;
 
@@ -54,6 +55,9 @@ function start() {
   setTimeout(learn, 10 * 60 * 1000).unref();
   setInterval(learn, 3 * 60 * 60 * 1000).unref();
   const purge = () => purgeRetention().catch((e) => console.error("Inbox retention failed:", e.message));
+  const archive = () => require("./eventStore").archiveOld().then((n) => n && console.log(`Marketing events archived: ${n}`)).catch((e) => console.error("Event archive failed:", e.message));
+  setTimeout(archive, 7 * 60 * 1000).unref();
+  setInterval(archive, DAY).unref();
   setTimeout(purge, 5 * 60 * 1000).unref();
   setInterval(purge, DAY).unref();
 }

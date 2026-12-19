@@ -197,4 +197,23 @@ function listen() {
 }
 
 const ALL_KINDS = { ...ORDER_KINDS, ...APP_KINDS, ...OTHER_KINDS };
-module.exports = { APP_KINDS, ORDER_KINDS, ALL_KINDS, APP_MAX_AGE, APP_ONE_PER, flat, record, fromApp, orderKinds, onOrder, fromCart, fromReturn, listen };
+// Events older than KEEP_YEARS move to the archive (copied first, then taken off the live list), a batch at a time.
+const KEEP_YEARS = 3;
+async function archiveOld(now = Date.now(), { batch = 500, max = 20000 } = {}) {
+  const { Archive } = require("../../models/MarketingEvent");
+  const cut = new Date(now - KEEP_YEARS * 365.25 * 86400000);
+  let moved = 0;
+  while (moved < max) {
+    const list = await MarketingEvent.find({ at: { $lt: cut } }).limit(batch).lean();
+    if (!list.length) break;
+    for (const e of list) await Archive.updateOne({ _id: e._id }, { $set: { ...e, archivedAt: new Date(now) } }, { upsert: true, strict: false });
+    // Only rows now safely in the archive leave the live list.
+    const safe = (await Archive.find({ _id: { $in: list.map((e) => e._id) } }, { _id: 1 }).lean()).map((e) => e._id);
+    await MarketingEvent.deleteMany({ _id: { $in: safe } });
+    moved += safe.length;
+    if (safe.length < list.length) break;
+  }
+  return moved;
+}
+
+module.exports = { KEEP_YEARS, archiveOld, APP_KINDS, ORDER_KINDS, ALL_KINDS, APP_MAX_AGE, APP_ONE_PER, flat, record, fromApp, orderKinds, onOrder, fromCart, fromReturn, listen };
