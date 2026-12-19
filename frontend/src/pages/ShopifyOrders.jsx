@@ -249,7 +249,7 @@ const ChargeCell = ({ r }) =>
     <span className="muted small">No rate{r.edl ? " · EDL" : ""}</span>
   );
 
-// Flatten courier rows: an aggregator (Shiprocket, Velocity, BigShip, Cargo) lists each of its couriers as its own
+// Flatten courier rows: an aggregator (Shiprocket, Velocity, BigShip, GatiVia, Cargo) lists each of its couriers as its own
 // choice. All of them together: serviceable first, then cheapest first, couriers without a rate after those.
 const rankServ = (r) =>
   r.serviceable === false ? 2 : r.serviceable === true ? 0 : 1;
@@ -2223,7 +2223,7 @@ function ReverseModal({ order, couriers, onClose, onDone }) {
   }, [qKey]);
   const acc = active.find((c) => c._id === f.accountId);
   const manualOnly =
-    acc && ["custom", "shiprocket_cargo", "bigship"].includes(acc.carrier);
+    acc && ["custom", "shiprocket_cargo", "bigship", "gativia"].includes(acc.carrier);
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const a = order.shippingAddress || {};
   const submit = async () => {
