@@ -82,6 +82,11 @@ function install(Model) {
     const i = rows.findIndex((x) => match(x, q));
     if (i >= 0) rows.splice(i, 1);
   };
+  Model.deleteMany = async (q) => {
+    let n = 0;
+    for (let i = rows.length - 1; i >= 0; i--) if (match(rows[i], q)) (rows.splice(i, 1), n++);
+    return { deletedCount: n };
+  };
   Model.findOneAndUpdate = async (q, u) => {
     const r = rows.find((x) => match(x, q));
     if (r) upd(r, u);

@@ -120,6 +120,7 @@ export default function PrivateProfit() {
           </div>
           <div className="small muted" style={{ marginBottom: 10 }}>
             {t.orders} order(s) · {t.sold} unit(s) sold · {t.returnedOrders} RTO / returned
+            {t.replacements ? ` · ${t.replacements} free replacement(s) not counted` : ""}
             {t.unbilled > 0 && (
               <span style={{ color: "#b45309" }}>
                 {" "}

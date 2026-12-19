@@ -119,7 +119,7 @@ async function build(org, channel, a = {}, { now = Date.now() } = {}) {
 /* ---------- Shopify marketing consent sync (hourly; best effort, never touches the order sync) ---------- */
 async function syncConsent(store) {
   const { gql } = require("../shopify/client");
-  const Q = `query($first:Int!,$after:String,$query:String){ customers(first:$first, after:$after, query:$query, sortKey: UPDATED_AT){ pageInfo{hasNextPage endCursor} nodes{ id email phone updatedAt emailMarketingConsent{ marketingState } smsMarketingConsent{ marketingState } } } }`;
+  const Q = `query($first:Int!,$after:String,$query:String){ customers(first:$first, after:$after, query:$query, sortKey: UPDATED_AT){ pageInfo{hasNextPage endCursor} nodes{ id email phone firstName lastName updatedAt emailMarketingConsent{ marketingState } smsMarketingConsent{ marketingState } } } }`;
   const since = store.consentSyncedAt ? new Date(new Date(store.consentSyncedAt).getTime() - 3600000) : null;
   let after = null;
   let n = 0;
@@ -129,6 +129,10 @@ async function syncConsent(store) {
     for (const c of d.customers?.nodes || []) {
       const doc = { email: cleanEmail(c.email), phone10: last10(c.phone), emailState: c.emailMarketingConsent?.marketingState || "", smsState: c.smsMarketingConsent?.marketingState || "", updatedAt: new Date(c.updatedAt) };
       await MarketingConsent.updateOne({ organization: store.organization, shopifyCustomerId: c.id }, { $set: doc }, { upsert: true });
+      // M1: the shopper as a marketing contact, with Shopify's email / SMS consent in the consent history.
+      await require("./contacts")
+        .fromShopifyCustomer(store.organization, { shopifyCustomerId: c.id, ...doc, name: [c.firstName, c.lastName].filter(Boolean).join(" ") })
+        .catch((e) => console.error(`[contacts] Shopify customer: ${e.message}`));
       n++;
     }
     if (!d.customers?.pageInfo?.hasNextPage) break;

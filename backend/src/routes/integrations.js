@@ -26,6 +26,7 @@ async function view(req) {
   out.mail.presets = require("../utils/marketing/mailbox").PRESETS;
   out.google.envClient = !!(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
   out.graphVersion = require("../utils/marketing/graph").VERSION();
+  if (i.brevo?.key) out.brevo.webhookUrl = `${env.APP_URL}/api/webhooks/brevo/${i.brevo.key}`;
   return out;
 }
 
@@ -345,6 +346,39 @@ router.delete(
     i.markModified("cashfree");
     await i.save();
     await audit.log(req, "cashfree_links_disconnected", { target: "integrations" });
+    res.send(await view(req));
+  })
+);
+
+/* ---------- customer-app push (Expo) and Brevo email events (M1) ---------- */
+router.put(
+  "/expo",
+  ah(async (req, res) => {
+    const d = validate(Joi.object({ accessToken: Joi.string().trim().max(200).allow("") }), req.body);
+    const i = await integrationOf(req.org, { create: true });
+    i.expo = { accessToken: d.accessToken || "", connectedAt: new Date() };
+    i.markModified("expo");
+    await i.save();
+    await audit.log(req, "expo_push_saved", { target: "integrations", meta: { token: !!d.accessToken } });
+    res.send(await view(req));
+  })
+);
+router.delete(
+  "/expo",
+  ah(async (req, res) => {
+    const i = await integrationOf(req.org, { create: true });
+    i.expo = { accessToken: "", connectedAt: null };
+    i.markModified("expo");
+    await i.save();
+    await audit.log(req, "expo_push_cleared", { target: "integrations" });
+    res.send(await view(req));
+  })
+);
+router.post(
+  "/brevo-webhook",
+  ah(async (req, res) => {
+    await require("../utils/marketing/brevo").keyOf(req.org);
+    await audit.log(req, "brevo_webhook_made", { target: "integrations" });
     res.send(await view(req));
   })
 );

@@ -51,6 +51,7 @@ async function stockView(org, { itemIds } = {}) {
   ]);
   const primary = warehouses.find((w) => w.primary);
   const whKey = (w) => (w ? String(w) : primary ? String(primary._id) : "primary");
+  const damagedKeys = warehouses.filter((w) => w.damaged).map((w) => String(w._id));
   const whName = (k) => warehouses.find((w) => String(w._id) === k)?.name || "Primary";
   const rackById = new Map(racks.map((r) => [String(r._id), r]));
   const net = {}; // "item|rack" → qty
@@ -71,7 +72,9 @@ async function stockView(org, { itemIds } = {}) {
   for (const it of items) {
     const id = String(it._id);
     const s = stock.items[id];
-    const onHand = it.trackInventory ? r2(s?.qty || 0) : 0;
+    // R4: stock in a damaged-stock warehouse is in the books but never offered for sale
+    const damaged = it.trackInventory ? r2(damagedKeys.reduce((a, k) => a + ((s?.byWarehouse || {})[k] || 0), 0)) : 0;
+    const onHand = it.trackInventory ? r2((s?.qty || 0) - damaged) : 0;
     const b = blocked[id] || 0;
     // Racks per warehouse
     const byWh = Object.entries(s?.byWarehouse || {}).filter(([, q]) => q);
@@ -110,6 +113,7 @@ async function stockView(org, { itemIds } = {}) {
       trackInventory: !!it.trackInventory,
       shopifySync: it.shopifySync === true,
       onHand,
+      damaged,
       value: r2(s?.value || 0),
       blocked: b,
       buffer: it.bufferStock || 0,

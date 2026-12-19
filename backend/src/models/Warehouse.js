@@ -10,6 +10,8 @@ const warehouseSchema = new mongoose.Schema(
     address: { type: addressSchema, default: () => ({}) },
     primary: { type: Boolean, default: false },
     active: { type: Boolean, default: true },
+    // R4: damaged stock from returns' quality check — counted in the books, never offered for sale
+    damaged: { type: Boolean, default: false },
   },
   { timestamps: true }
 );

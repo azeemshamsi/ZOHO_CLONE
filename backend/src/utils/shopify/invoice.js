@@ -90,6 +90,10 @@ async function customerFor(orgId, order, org) {
   });
 }
 
+// A replacement made by OrdexaGo: marked on the order, or carrying both tags OrdexaGo sets ("replacement" and
+// "replacement-of-…"), so an order synced before it was marked is caught too.
+const isReplacement = (o) => !!o?.replacement || ((o?.tags || []).some((t) => /^replacement$/i.test(t)) && (o?.tags || []).some((t) => /^replacement-of-/i.test(t)));
+
 // GST rate of the shipping line: the store's setting (18 % by default, whatever the items' rate); -1 = the highest
 // item rate.
 function shippingRate(store, lineItems) {
@@ -116,6 +120,8 @@ function includeShipping(lineItems, ship) {
 async function invoiceOrder(ctx, order, store, { po } = {}) {
   if (order.invoice) return { skipped: true, invoiceNumber: order.invoiceNumber };
   if (order.status === "cancelled") throw new Error("Order is cancelled");
+  // R2: a free replacement isn't a sale — it goes out on a zero-value delivery challan, never an invoice.
+  if (isReplacement(order)) throw new Error("This is a free replacement order — it goes out on a delivery challan, not an invoice");
   const org = await Organization.findById(ctx.org);
   const lines = order.lines.filter((l) => l.quantity > 0);
   if (!lines.length) throw new Error("No items left on the order");
@@ -219,5 +225,5 @@ async function ensureItems(orgId, order, store, cache) {
   return n;
 }
 
-module.exports = { includeShipping, shippingRate, invoiceOrder, customerFor, ensureItems, gstinOk };
+module.exports = { includeShipping, shippingRate, isReplacement, invoiceOrder, customerFor, ensureItems, gstinOk };
 void Invoice;

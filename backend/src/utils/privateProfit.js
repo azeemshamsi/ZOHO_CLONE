@@ -17,6 +17,7 @@ const { round2 } = require("./http");
 
 const DAY = 86400000;
 const RETURNED = new Set(["rto", "return_created", "returned"]);
+const { isReplacement } = require("./shopify/invoice");
 const ymd = (d) => new Date(new Date(d).getTime() + 19800000).toISOString().slice(0, 10);
 const month = (d) => ymd(d).slice(0, 7);
 
@@ -55,7 +56,7 @@ async function report(org, q = {}) {
   const { storeOrg, itemOrgs } = await storeOrgs(org);
   const orders = await ShopifyOrder.find(
     { organization: storeOrg, orderDate: { $gte: from, $lte: to } },
-    { name: 1, orderDate: 1, status: 1, channel: 1, shippingTotal: 1, lines: 1, shipment: 1, extraShipments: 1 },
+    { name: 1, orderDate: 1, status: 1, channel: 1, shippingTotal: 1, lines: 1, shipment: 1, extraShipments: 1, replacement: 1, tags: 1 },
   ).lean();
   const ids = [...new Set(orders.flatMap((o) => (o.lines || []).map((l) => l.item && String(l.item)).filter(Boolean)))];
   const items = ids.length ? await Item.find({ _id: { $in: ids }, organization: { $in: itemOrgs } }, { name: 1, sku: 1, taxRate: 1 }).select("+zakatCost").lean() : [];
@@ -63,10 +64,15 @@ async function report(org, q = {}) {
 
   const per = new Map(); // item key → row
   const months = new Map();
-  const tot = { orders: 0, sold: 0, returnedOrders: 0, revenue: 0, zakat: 0, courier: 0, shippingCollected: 0, unbilled: 0, unbilledEst: 0, noZakatUnits: 0 };
+  const tot = { replacements: 0, orders: 0, sold: 0, returnedOrders: 0, revenue: 0, zakat: 0, courier: 0, shippingCollected: 0, unbilled: 0, unbilledEst: 0, noZakatUnits: 0 };
   for (const o of orders) {
     if (o.channel && o.channel !== "shopify") continue;
     if (o.status === "cancelled") continue;
+    // A free replacement isn't a sale: counted on its own, not in orders, units sold or revenue.
+    if (isReplacement(o)) {
+      tot.replacements = (tot.replacements || 0) + 1;
+      continue;
+    }
     const returned = RETURNED.has(o.status);
     if (deliveredOnly && o.status !== "delivered" && !returned) continue;
     const c = courierOf(o, estimate);

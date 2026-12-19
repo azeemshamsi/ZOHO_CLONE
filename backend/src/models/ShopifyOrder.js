@@ -120,6 +120,9 @@ const shopifyOrderSchema = new mongoose.Schema(
       ],
       default: "new",
     },
+    // R2: this order is a free replacement for a return ({ of, ofName, returnId, returnNumber, label }): never
+    // invoiced, never COD, no money; left out of sales, store credit and marketing.
+    replacement: { type: mongoose.Schema.Types.Mixed },
     returnStatus: String, // Shopify's
     shopifyReturnId: String,
     returnedAt: Date,
@@ -138,6 +141,10 @@ const shopifyOrderSchema = new mongoose.Schema(
     statusChangedAt: Date,
     // Picked from the racks (pick list): { at, by, lines: [{ item, rack (code, "" = not on a rack), qty }] }.
     picked: { type: mongoose.Schema.Types.Mixed, default: undefined },
+    // Customer-app API: the order's phone in one form (+91XXXXXXXXXX) for exact lookups, and every status
+    // change with its time (courier "out for delivery" too).
+    phoneNorm: { type: String, default: "" },
+    statusHistory: { type: [{ _id: false, status: String, at: Date, source: String }], default: undefined },
     // Cancelled before dispatch: the credit note that cancels its invoice ({ id, number, at, linked }).
     cancelCreditNote: { type: mongoose.Schema.Types.Mixed, default: undefined },
     shipment: {
@@ -278,6 +285,7 @@ shopifyOrderSchema.index({ organization: 1, name: 1 });
 shopifyOrderSchema.index({ organization: 1, orderNumber: 1 });
 shopifyOrderSchema.index({ organization: 1, updatedAt: -1 });
 shopifyOrderSchema.index({ organization: 1, sellers: 1, orderDate: -1 });
+shopifyOrderSchema.index({ organization: 1, phoneNorm: 1, orderDate: -1 });
 
 // Keep `sellers` in step with the lines' Shopify Vendor, and note when an order is delivered.
 shopifyOrderSchema.pre("save", async function () {
@@ -323,6 +331,14 @@ shopifyOrderSchema.post("init", function () {
 });
 shopifyOrderSchema.pre("save", function () {
   const o = this.$locals.orig || {};
+  const pn = require("../utils/integration/phone").orderPhone(this);
+  if (pn !== (this.phoneNorm || "")) this.phoneNorm = pn;
+  const track = this.shipment?.trackStatus || "";
+  const hist = this.statusHistory || [];
+  const now = new Date();
+  if (this.isNew || o.status !== this.status) hist.push({ status: this.status, at: this.isNew ? this.statusChangedAt || this.orderDate || now : now, source: "status" });
+  if (!this.isNew && track && track !== (o.track || "") && ["out_for_delivery", "in_transit"].includes(track)) hist.push({ status: track, at: now, source: "tracking" });
+  if (hist.length !== (this.statusHistory || []).length) this.statusHistory = hist.slice(-60);
   this.$locals.change = {
     isNew: this.isNew,
     prevStatus: this.isNew ? "" : o.status || "",
@@ -335,6 +351,20 @@ shopifyOrderSchema.pre("save", function () {
   };
 });
 shopifyOrderSchema.post("save", function (doc) {
+  // "Refund instead" (R4): a free replacement cancelled → refunds waiting for that make their credit note and become payable.
+  if (doc.replacement && doc.status === "cancelled")
+    setImmediate(() =>
+      require("../utils/returns/refundInstead")
+        .onReplacementCancelled(doc._id)
+        .catch((e) => console.error(`[refund instead] ${doc.name}: ${e.message}`)),
+    );
+  // A free replacement that has just shipped: its items leave OrdexaGo's stock once (utils/returns/replacementStock).
+  if (doc.replacement && !doc.replacement.stockOut && doc.status !== "cancelled")
+    setImmediate(() =>
+      require("../utils/returns/replacementStock")
+        .stockOut(doc)
+        .catch((e) => console.error(`[replacement stock] ${doc.name}: ${e.message}`)),
+    );
   const ch = doc.$locals.change;
   doc.$locals.orig = {
     status: doc.status,
