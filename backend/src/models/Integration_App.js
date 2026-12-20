@@ -168,6 +168,17 @@ const AppPolicy = mongoose.model(
       },
       reviews: { enabled: { type: Boolean, default: true }, maxPhotos: { type: Number, default: 5 } },
       delivery: { minDays: { type: Number, default: 5 }, maxDays: { type: Number, default: 10 } },
+      // R6: the website return portal (ordexago.com/r/<slug>): customers sign in with the order number + the order's
+      // phone or email and a one-time code (WhatsApp authentication template, else email). Off until the owner turns it on;
+      // it also needs the "New returns process" switch.
+      portal: {
+        enabled: { type: Boolean, default: false },
+        slug: { type: String, default: "" },
+        waTemplate: { type: String, default: "" }, // approved WhatsApp authentication template (body {{1}} = code)
+        waLanguage: { type: String, default: "en" },
+        emailCodes: { type: Boolean, default: true },
+        title: { type: String, default: "" },
+      },
       // The owner's switches (utils/integration/switches.js). Not set = off on live, on on the test copy.
       switches: {
         api: Boolean,
@@ -185,6 +196,26 @@ const AppPolicy = mongoose.model(
 
 const historyItem = { _id: false, status: String, stage: String, at: Date, by: String, note: String };
 const media = { _id: false, id: String, kind: String, type: { type: String }, size: Number, name: String }; // "type" spelled out: a bare `type` key would mean the whole object is a String
+
+// R6: a sign-in to the website return portal. The code and the browser's token are stored only as hashes.
+const ReturnPortalSession = mongoose.model(
+  "ReturnPortalSession",
+  new mongoose.Schema(
+    {
+      organization: { type: ObjectId, ref: "Organization", required: true, index: true },
+      order: { type: ObjectId, ref: "ShopifyOrder" }, // empty when the details didn't match (same answer either way)
+      via: { type: String, default: "" }, // whatsapp | email | "" (nothing sent)
+      codeHash: { type: String, default: "" },
+      attempts: { type: Number, default: 0 },
+      expiresAt: { type: Date, required: true }, // the code
+      tokenHash: { type: String, index: true },
+      verifiedAt: Date,
+      until: Date, // the signed-in browser
+      ip: String,
+    },
+    { timestamps: true }
+  )
+);
 
 const AppReturn = mongoose.model(
   "AppReturn",
@@ -396,4 +427,5 @@ const AppChallan = mongoose.model(
   )
 );
 
-module.exports = { AppKey, AppIdem, AppWebhook, AppWebhookDelivery, AppPolicy, AppReturn, AppReview, AppCancel, AppMedia, AppChallan, AppInward, AppClaim };
+module.exports = {
+  ReturnPortalSession, AppKey, AppIdem, AppWebhook, AppWebhookDelivery, AppPolicy, AppReturn, AppReview, AppCancel, AppMedia, AppChallan, AppInward, AppClaim };
