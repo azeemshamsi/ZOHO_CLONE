@@ -2353,6 +2353,124 @@ function ProductRules({ admin, policy, onSaved }) {
   );
 }
 
+// R7: returns analytics — read-only figures for a period (by the date the request was made).
+const TYPE_LABEL = { return: "Refund", replacement: "Replacement", exchange: "Exchange", refund_only: "Refund only" };
+const METHOD_LABEL = { store_credit: "Store credit", bank: "Bank / original payment", none: "No refund", "—": "Not set" };
+function Bars({ rows, total, label = (r) => r.label || r.key, value = (r) => r.count, fmt = (v) => v }) {
+  const max = Math.max(1, ...rows.map(value));
+  return (
+    <div className="ra-bars">
+      {rows.map((r) => (
+        <div key={r.key} className="ra-bar">
+          <span className="ra-bar-l">{label(r)}</span>
+          <span className="ra-bar-t"><span style={{ width: `${(value(r) / max) * 100}%` }} /></span>
+          <span className="ra-bar-v">{fmt(value(r))}{total ? <span className="muted"> · {Math.round((value(r) / total) * 100)}%</span> : null}</span>
+        </div>
+      ))}
+      {!rows.length && <p className="muted small">Nothing in this period.</p>}
+    </div>
+  );
+}
+function ReturnsAnalytics() {
+  const ymd = (d) => d.toISOString().slice(0, 10);
+  const [range, setRange] = useState(() => {
+    const t = new Date();
+    return { from: ymd(new Date(t.getFullYear(), t.getMonth() - 5, 1)), to: ymd(t) };
+  });
+  const [d, setD] = useState(null);
+  const [err, setErr] = useState("");
+  useEffect(() => {
+    setD(null);
+    setErr("");
+    api
+      .get("/app-requests/analytics", { params: { from: `${range.from}T00:00:00+05:30`, to: `${range.to}T23:59:59+05:30` } })
+      .then((r) => setD(r.data))
+      .catch((e) => setErr(errMsg(e)));
+  }, [range.from, range.to]);
+  const preset = (months) => {
+    const t = new Date();
+    setRange({ from: ymd(new Date(t.getFullYear(), t.getMonth() - months + 1, 1)), to: ymd(t) });
+  };
+  const days = (n) => (n == null ? "—" : `${n} day${n === 1 ? "" : "s"}`);
+  return (
+    <div>
+      <div className="card" style={{ display: "flex", gap: 10, alignItems: "end", flexWrap: "wrap", marginBottom: 12 }}>
+        <Field label="From"><input type="date" value={range.from} onChange={(e) => setRange({ ...range, from: e.target.value })} /></Field>
+        <Field label="To"><input type="date" value={range.to} onChange={(e) => setRange({ ...range, to: e.target.value })} /></Field>
+        {[[1, "This month"], [3, "3 months"], [6, "6 months"], [12, "12 months"]].map(([m, l]) => (
+          <button key={m} className="btn btn-sm" onClick={() => preset(m)}>{l}</button>
+        ))}
+      </div>
+      {err && <p className="alert alert-warn">{err}</p>}
+      {!d && !err && <Spinner />}
+      {d && (
+        <>
+          <div className="ra-kpis">
+            <div className="card"><div className="muted small">Customer returns</div><b>{d.total}</b></div>
+            <div className="card"><div className="muted small">Orders delivered</div><b>{d.delivered}</b></div>
+            <div className="card"><div className="muted small">Return rate</div><b>{d.returnRate == null ? "—" : `${d.returnRate}%`}</b></div>
+            <div className="card"><div className="muted small">RTO (not counted above)</div><b>{d.rto}</b></div>
+            <div className="card"><div className="muted small">Refunds issued</div><b>{money(d.refunds.issued)}</b><div className="muted small">{d.refunds.issuedCount} returns</div></div>
+            <div className="card"><div className="muted small">Refunds to issue</div><b>{money(d.refunds.toIssue)}</b><div className="muted small">{d.refunds.toIssueCount} returns</div></div>
+          </div>
+
+          <div className="card" style={{ marginBottom: 12 }}>
+            <h4 className="section-title" style={{ marginTop: 0 }}>By month</h4>
+            <table className="table">
+              <thead><tr><th>Month</th><th className="num">Customer returns</th><th className="num">Units</th><th className="num">Delivered orders</th><th className="num">Return rate</th><th className="num">RTO</th></tr></thead>
+              <tbody>
+                {d.months.map((m) => (
+                  <tr key={m.month}>
+                    <td>{new Date(`${m.month}-01T00:00:00`).toLocaleDateString("en-IN", { month: "short", year: "numeric" })}</td>
+                    <td className="num">{m.returns}</td>
+                    <td className="num">{m.units}</td>
+                    <td className="num">{m.delivered}</td>
+                    <td className="num">{m.rate == null ? "—" : `${m.rate}%`}</td>
+                    <td className="num">{m.rto}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <p className="muted small">Return rate = requests made that month ÷ Shopify orders delivered that month (a rough guide: a return can be for an order delivered the month before). Converted returns count once.</p>
+          </div>
+
+          <div className="ra-grid">
+            <div className="card"><h4 className="section-title" style={{ marginTop: 0 }}>Reasons</h4><Bars rows={d.byReason} total={d.total} /></div>
+            <div className="card"><h4 className="section-title" style={{ marginTop: 0 }}>Where they are now</h4><Bars rows={d.byStage} total={d.total} /></div>
+            <div className="card"><h4 className="section-title" style={{ marginTop: 0 }}>What customers asked for</h4><Bars rows={d.byType} total={d.total} label={(r) => TYPE_LABEL[r.key] || r.key} /></div>
+            <div className="card"><h4 className="section-title" style={{ marginTop: 0 }}>Where requests came from</h4><Bars rows={d.bySource} total={d.total} label={(r) => SOURCE[r.key] || r.key} /></div>
+            <div className="card">
+              <h4 className="section-title" style={{ marginTop: 0 }}>Refunds issued by method</h4>
+              <Bars rows={d.refunds.byMethod} value={(r) => r.amount} label={(r) => METHOD_LABEL[r.key] || r.key} fmt={money} />
+              <p className="muted small">Store-credit bonus given: {money(d.refunds.bonus)} · Bank deductions kept: {money(d.refunds.bankDeduction)}</p>
+            </div>
+            <div className="card">
+              <h4 className="section-title" style={{ marginTop: 0 }}>Quality check and speed</h4>
+              <p className="small">{d.qc.checked} returns checked: <b>{d.qc.good}</b> good · <b>{d.qc.damaged}</b> damaged · <b>{d.qc.missing}</b> missing units</p>
+              <p className="small">Average from request to: decision <b>{days(d.avgDays.decided)}</b> · received <b>{days(d.avgDays.received)}</b> · refund issued <b>{days(d.avgDays.refunded)}</b></p>
+            </div>
+          </div>
+
+          <div className="card" style={{ marginTop: 12 }}>
+            <h4 className="section-title" style={{ marginTop: 0 }}>Top 10 products returned</h4>
+            <table className="table">
+              <thead><tr><th>Product</th><th>SKU</th><th className="num">Units returned</th><th className="num">Requests</th><th className="num">Value</th><th className="num">Units delivered</th><th className="num">Return rate</th></tr></thead>
+              <tbody>
+                {d.topSkus.map((x) => (
+                  <tr key={`${x.sku}-${x.title}`}>
+                    <td>{x.title || "—"}</td><td>{x.sku || "—"}</td><td className="num">{x.units}</td><td className="num">{x.returns}</td><td className="num">{money(x.value)}</td><td className="num">{x.delivered}</td><td className="num">{x.rate == null ? "—" : `${x.rate}%`}</td>
+                  </tr>
+                ))}
+                {!d.topSkus.length && <tr><td colSpan={7} className="muted">No returns in this period.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 // R6: the website return portal — customers request returns from the store's website with a one-time code.
 function WebsitePortal({ admin }) {
   const [f, setF] = useState(null);
@@ -2640,6 +2758,7 @@ export default function CustomerApp() {
     ["claims", "Missing claims"],
     ["cancels", "Cancellations"],
     ["reviews", "Reviews"],
+    ["analytics", "Analytics"],
     ["policy", "Rules"],
     ...(admin
       ? [
@@ -2675,6 +2794,7 @@ export default function CustomerApp() {
       {tab === "claims" && <Claims />}
       {tab === "cancels" && <Cancels />}
       {tab === "reviews" && <Reviews />}
+      {tab === "analytics" && <ReturnsAnalytics />}
       {tab === "policy" && (
         <>
           <WebsitePortal admin={admin} />

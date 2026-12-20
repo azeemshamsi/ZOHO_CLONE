@@ -570,7 +570,7 @@ app.use("/api/attendance", auth, permit("attendance"), require("./routes/attenda
 app.use(
   "/api/app-requests",
   auth,
-  permit("app_requests"),
+  permit((req) => require("./routes/appRequests").moduleOf(req)),
   async (req, res, next) => {
     // A company that shares another company's Shopify store sees that store's app requests.
     const ShopifyStore = require("./models/ShopifyStore");

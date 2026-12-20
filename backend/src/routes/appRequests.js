@@ -561,6 +561,15 @@ router.post(
 );
 
 /* ---------- admin: API keys, webhooks, policy ---------- */
+// R7: returns analytics
+router.get(
+  "/analytics",
+  ah(async (req, res) => {
+    const d = validate(Joi.object({ from: Joi.date(), to: Joi.date() }), req.query);
+    res.send(await require("../utils/returns/analytics").analytics(storeOrg(req), d));
+  })
+);
+
 const adminOnly = (req, res, next) => (req.user?.superadmin || req.role === "admin" || req.membership?.role === "admin" ? next() : next(new HttpError(403, "Only admins manage API keys, webhooks and the policy")));
 const keyOut = (k) => ({ _id: k._id, name: k.name, env: k.env, prefix: k.prefix, scopes: k.scopes, active: k.active, createdAt: k.createdAt, createdByName: k.createdByName, revokedAt: k.revokedAt, revokedByName: k.revokedByName, lastUsedAt: k.lastUsedAt });
 
@@ -743,5 +752,19 @@ router.put(
     res.send(p);
   })
 );
+
+// R7: which permission a path needs. Each part follows "Store: Customer App" unless a custom role sets it apart,
+// so existing roles keep exactly the access they had.
+router.moduleOf = function (req) {
+  const p = req.path;
+  if (/^\/pickup-couriers$|^\/returns\/[^/]+\/pickup(\/|$)/.test(p)) return "app_requests.pickup";
+  if (/^\/inward-sheets(\/|$)|^\/returns\/[^/]+\/qc$/.test(p)) return "app_requests.inward";
+  if (/^\/returns\/[^/]+\/(refund-issued|refund-instead)$|^\/cancels\/[^/]+\/refunded$/.test(p)) return "app_requests.refunds";
+  if (/^\/damaged-stock(\/|$)/.test(p)) return "app_requests.damaged";
+  if (/^\/claims(\/|$)/.test(p)) return "app_requests.claims";
+  if (/^\/reviews(\/|$)/.test(p)) return "app_requests.reviews";
+  if (p === "/analytics") return "app_requests.analytics";
+  return "app_requests";
+};
 
 module.exports = router;
