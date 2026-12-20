@@ -107,9 +107,12 @@ async function finish(rec, tmp, head, size, lim) {
 
 /* ---------- one request: the body streams to disk ---------- */
 async function saveStream(org, keyId, req, policy) {
+  return saveFrom(org, keyId, req, policy, { declared: Number(req.headers["content-length"] || 0), contentType: req.headers["content-type"] });
+}
+// Any readable stream (a request body, or one file of a website form — R6) → a stored upload.
+async function saveFrom(org, keyId, src, policy, { declared = 0, contentType = "" } = {}) {
   const lim = limits(policy);
-  if (lim.videoOff && /^video\//.test(String(req.headers["content-type"] || ""))) throw VIDEO_OFF();
-  const declared = Number(req.headers["content-length"] || 0);
+  if (lim.videoOff && /^video\//.test(String(contentType || ""))) throw VIDEO_OFF();
   if (declared > lim.any) throw tooLarge(null, lim.any);
   await roomFor(declared || lim.any);
   const rec = new AppMedia({ organization: org, key: keyId || undefined, state: "uploading", expiresAt: new Date(Date.now() + 3600000) });
@@ -117,7 +120,7 @@ async function saveStream(org, keyId, req, policy) {
   await fsp.mkdir(path.dirname(tmp), { recursive: true });
   const m = meter(lim.any, () => tooLarge(null, lim.any));
   try {
-    await pipeline(req, m, fs.createWriteStream(tmp, { flags: "wx", mode: 0o600 }));
+    await pipeline(src, m, fs.createWriteStream(tmp, { flags: "wx", mode: 0o600 }));
     if (!m.count()) throw err(400, "empty_upload", "Send the file's bytes as the request body (Content-Type: image/jpeg, video/mp4 …)");
     return await finish(rec, tmp, m.head(), m.count(), lim);
   } catch (e) {
@@ -280,4 +283,4 @@ async function expireSessions() {
   }
 }
 
-module.exports = { sniff, saveStream, startSession, putChunk, session, sessionOut, info, markAttached, stream, expireSessions, freeBytes, DIR, CHUNK, HARD_MAX };
+module.exports = { sniff, saveStream, saveFrom, limits, startSession, putChunk, session, sessionOut, info, markAttached, stream, expireSessions, freeBytes, DIR, CHUNK, HARD_MAX };

@@ -719,6 +719,7 @@ router.put(
         uploads: Joi.object({ imageMaxMb: Joi.number().min(1).max(20), videoMaxMb: Joi.number().min(1).max(300), maxFilesPerRequest: Joi.number().integer().min(1).max(20) }),
         reviews: Joi.object({ enabled: Joi.boolean(), maxPhotos: Joi.number().integer().min(0).max(10) }),
         delivery: Joi.object({ minDays: Joi.number().integer().min(0).max(60), maxDays: Joi.number().integer().min(0).max(90) }),
+        portal: Joi.object({ enabled: Joi.boolean(), waTemplate: Joi.string().trim().allow("").max(200), waLanguage: Joi.string().trim().pattern(/^[a-z]{2}(_[A-Z]{2})?$/), emailCodes: Joi.boolean(), title: Joi.string().trim().allow("").max(80) }),
       }),
       req.body
     );
@@ -735,6 +736,8 @@ router.put(
     for (const x of rr.rules || []) for (const c of x.reasons) if (!codes.has(c)) throw new HttpError(400, `Rule "${x.name}": unknown reason "${c}"`);
     const set = {};
     for (const [sec, v] of Object.entries(d)) for (const [k, x] of Object.entries(v || {})) set[`${sec}.${k}`] = x;
+    // R6: the portal's link is made the first time it's turned on
+    if (d.portal?.enabled && !cur.portal?.slug) set["portal.slug"] = require("../utils/returns/portal").newSlug();
     const p = await AppPolicy.findOneAndUpdate({ organization: storeOrg(req) }, { $set: set }, { returnDocument: "after" });
     audit.log(req, "app_policy_changed", { organization: storeOrg(req), meta: { fields: Object.keys(set) } });
     res.send(p);

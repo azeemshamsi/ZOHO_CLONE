@@ -164,6 +164,83 @@ app.use(
   express.urlencoded({ extended: false, limit: "10kb" }),
 );
 app.use("/api", require("./routes/publicMarketing"));
+// R6: the website return portal (ordexago.com/r/<slug>) — plain HTML forms, no scripts
+{
+  const RP = () => require("./utils/returns/portal");
+  const pcsp = CSP.replace("script-src 'self'", "script-src 'none'");
+  const send = (res, status, html) => res.status(status).set({ "Cache-Control": "no-store", "X-Robots-Tag": "noindex", "Content-Security-Policy": pcsp, "Referrer-Policy": "no-referrer" }).type("html").send(html);
+  const portal = async (req, res) => {
+    const p = await RP().portalOf(req.params.slug);
+    if (!p) send(res, 404, RP().page("Not found", `<div class="c"><h1>Page not found</h1><p>Check the link.</p></div>`));
+    return p;
+  };
+  const form = [limits.publicForm, express.urlencoded({ extended: false, limit: "8kb" })];
+  const w = (fn) => async (req, res, next) => {
+    try {
+      await fn(req, res);
+    } catch (e) {
+      next(e);
+    }
+  };
+  app.get("/r/:slug", limits.links, w(async (req, res) => {
+    const p = await portal(req, res);
+    if (!p) return;
+    if (p.open && (await RP().sessionOf(p, req))) return res.redirect(303, `/r/${p.slug}/order`);
+    send(res, 200, RP().startPage(p));
+  }));
+  app.post("/r/:slug/start", ...form, w(async (req, res) => {
+    const p = await portal(req, res);
+    if (!p) return;
+    if (!p.open) return send(res, 200, RP().startPage(p));
+    if (!String(req.body?.order || "").trim() || !String(req.body?.contact || "").trim()) return send(res, 400, RP().startPage(p, { error: "Enter the order number and your phone or email", ...req.body }));
+    const sid = await RP().start(p, req.body, req.ip);
+    send(res, 200, RP().codePage(p, sid));
+  }));
+  app.post("/r/:slug/verify", ...form, w(async (req, res) => {
+    const p = await portal(req, res);
+    if (!p) return;
+    const r = await RP().verify(p, req.body || {});
+    if (r.error) return r.restart ? send(res, 400, RP().startPage(p, { error: r.error })) : send(res, 400, RP().codePage(p, String(req.body?.sid || ""), { error: r.error }));
+    RP().setCookie(res, p, r.token, 30 * 60);
+    res.redirect(303, `/r/${p.slug}/order`);
+  }));
+  const signedIn = async (req, res) => {
+    const p = await portal(req, res);
+    if (!p) return {};
+    const s = p.open ? await RP().sessionOf(p, req) : null;
+    if (!s) {
+      res.redirect(303, `/r/${p.slug}`);
+      return {};
+    }
+    return { p, s };
+  };
+  app.get("/r/:slug/order", limits.links, w(async (req, res) => {
+    const { p, s } = await signedIn(req, res);
+    if (p) send(res, 200, await RP().orderPage(p, s, { done: req.query.done ? String(req.query.done).slice(0, 120) : "" }));
+  }));
+  app.post("/r/:slug/request", limits.publicForm, w(async (req, res) => {
+    const { p, s } = await signedIn(req, res);
+    if (!p) return req.resume();
+    if (!req.is("multipart/form-data")) return send(res, 400, await RP().orderPage(p, s, { error: "Send the form again" }));
+    const r = await RP().submit(p, s, req);
+    if (r.error) return send(res, 400, await RP().orderPage(p, s, { error: r.error }));
+    res.redirect(303, `/r/${p.slug}/order?done=${encodeURIComponent(r.done)}`);
+  }));
+  app.post("/r/:slug/cancel/:id", ...form, w(async (req, res) => {
+    const { p, s } = await signedIn(req, res);
+    if (!p) return;
+    const r = await RP().cancel(p, s, req.params.id);
+    if (r.error) return send(res, 400, await RP().orderPage(p, s, { error: r.error }));
+    res.redirect(303, `/r/${p.slug}/order?done=${encodeURIComponent(r.done)}`);
+  }));
+  app.get("/r/:slug/signout", limits.links, w(async (req, res) => {
+    const p = await portal(req, res);
+    if (!p) return;
+    RP().setCookie(res, p, "x".repeat(24), 0);
+    res.redirect(303, `/r/${p.slug}`);
+  }));
+}
+
 // M9: Meta App Review callbacks (Deauthorize / Data Deletion) and the deletion status page
 const metaForm = [limits.publicForm, express.urlencoded({ extended: false, limit: "8kb" })];
 for (const [path, kind] of [["deauthorize", "deauthorize"], ["data-deletion", "deletion"]])
