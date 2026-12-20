@@ -2353,6 +2353,59 @@ function ProductRules({ admin, policy, onSaved }) {
   );
 }
 
+// R6: the website return portal — customers request returns from the store's website with a one-time code.
+function WebsitePortal({ admin }) {
+  const [f, setF] = useState(null);
+  const load = () => api.get("/app-requests/policy").then((r) => setF({ enabled: false, waTemplate: "", waLanguage: "en", emailCodes: true, title: "", slug: "", ...(r.data.portal || {}) }));
+  useEffect(() => {
+    load();
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!f) return null;
+  const save = async () => {
+    try {
+      await api.put("/app-requests/policy", { portal: { enabled: !!f.enabled, waTemplate: f.waTemplate || "", waLanguage: f.waLanguage || "en", emailCodes: !!f.emailCodes, title: f.title || "" } });
+      toast("Saved");
+      load();
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+  };
+  const link = f.slug ? `${window.location.origin}/r/${f.slug}` : "";
+  return (
+    <div className="card" style={{ marginBottom: 16 }}>
+      <h4 className="section-title" style={{ marginTop: 0 }}>Website return portal</h4>
+      <p className="muted small" style={{ marginTop: 0 }}>
+        Customers open the link from your website, enter the order number and the phone or email on the order, get a one-time code, and request a return,
+        replacement or exchange with photos. The same rules as the app apply, and requests land in Return requests (source: website). It only takes requests
+        while the "New returns process" switch is on.
+      </p>
+      <label className="small" style={{ display: "block", marginBottom: 8 }}>
+        <input type="checkbox" disabled={!admin} checked={!!f.enabled} onChange={(e) => setF({ ...f, enabled: e.target.checked })} /> Portal on
+      </label>
+      {link && (
+        <p className="small">
+          Link for your website menu / footer: <a href={link} target="_blank" rel="noreferrer"><code>{link}</code></a>
+        </p>
+      )}
+      <div className="row-2">
+        <Field label="Heading (optional)" hint="Shown at the top; your company name if empty">
+          <input disabled={!admin} value={f.title} maxLength={80} onChange={(e) => setF({ ...f, title: e.target.value })} placeholder="WoodenTwist" />
+        </Field>
+        <Field label="WhatsApp code template" hint="An approved Authentication template whose body is the code ({{1}}). Empty = codes go by email.">
+          <input disabled={!admin} value={f.waTemplate} maxLength={200} onChange={(e) => setF({ ...f, waTemplate: e.target.value })} placeholder="login_code" />
+        </Field>
+        <Field label="Template language">
+          <input disabled={!admin} value={f.waLanguage} maxLength={5} onChange={(e) => setF({ ...f, waLanguage: e.target.value })} placeholder="en" />
+        </Field>
+      </div>
+      <label className="small" style={{ display: "block", marginBottom: 10 }}>
+        <input type="checkbox" disabled={!admin} checked={!!f.emailCodes} onChange={(e) => setF({ ...f, emailCodes: e.target.checked })} /> Send codes by email (when WhatsApp isn't set, or the customer typed their email)
+      </label>
+      {admin && <button className="btn btn-primary" onClick={save}>Save Portal</button>}
+    </div>
+  );
+}
+
 function Policy({ admin }) {
   const [p, setP] = useState(null);
   const [ver, setVer] = useState(0);
@@ -2622,7 +2675,12 @@ export default function CustomerApp() {
       {tab === "claims" && <Claims />}
       {tab === "cancels" && <Cancels />}
       {tab === "reviews" && <Reviews />}
-      {tab === "policy" && <Policy admin={admin} />}
+      {tab === "policy" && (
+        <>
+          <WebsitePortal admin={admin} />
+          <Policy admin={admin} />
+        </>
+      )}
       {tab === "switches" && admin && <Switches />}
       {tab === "keys" && admin && <Keys />}
       {tab === "webhooks" && admin && <Webhooks />}

@@ -1156,6 +1156,80 @@ async function main() {
       check("M9 Meta: data-deletion with a bad signature → 400; unknown status code → 404", del.status === 400 && sp.status === 404, `${del.status} ${sp.status}`);
       await ib("PUT", "/team", { autoAssign: !!keep.autoAssign, members: keep.members || [], hours: keep.hours || {} });
     }
+    /* ---- R6: website return portal ---- */
+    {
+      const P = `http://127.0.0.1:${process.env.PORT || 8090}`;
+      const H = { authorization: `Bearer ${tok}`, "content-type": "application/json", "x-org": String(org._id) };
+      const pol = async (body) => {
+        const r = await fetch(`${P}/api/app-requests/policy`, { method: body ? "PUT" : "GET", headers: H, body: body ? JSON.stringify(body) : undefined });
+        return { status: r.status, body: await r.json().catch(() => ({})) };
+      };
+      const keep = (await pol()).body.portal || {};
+      const on = await pol({ portal: { enabled: true, waTemplate: "", emailCodes: true, title: "Self-test returns" } });
+      const slug = on.body.portal?.slug;
+      check("R6 portal: turned on, link made", on.status === 200 && /^[a-z0-9]{6,32}$/.test(slug || ""), `HTTP ${on.status} ${slug}`);
+      const { AppReturn: AR, ReturnPortalSession: RPS } = require("../src/models/Integration_App");
+      const SO = require("../src/models/ShopifyOrder");
+      const RP = require("../src/utils/returns/portal");
+      const home = await fetch(`${P}/r/${slug}`);
+      const homeHtml = await home.text();
+      const nf = await fetch(`${P}/r/zzzzzzzzzzzz`);
+      check("R6 portal: page opens with no scripts; unknown link 404", home.status === 200 && homeHtml.includes("Send Code") && !/<script/.test(homeHtml) && /script-src 'none'/.test(home.headers.get("content-security-policy") || "") && nf.status === 404, `${home.status} ${nf.status}`);
+      const o = await SO.findOne({ organization: org._id, channel: "shopify", status: "delivered", phoneNorm: { $exists: true, $ne: "" }, "lines.0": { $exists: true } }).lean();
+      if (!o) check("R6 portal: a delivered order to try", true, "none in the test copy — skipped");
+      else {
+        const oldDelivered = o.deliveredAt;
+        await SO.updateOne({ _id: o._id }, { $set: { deliveredAt: new Date() } });
+        const startWith = async (contact) => {
+          const r = await fetch(`${P}/r/${slug}/start`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ order: o.name, contact }) });
+          const html = await r.text();
+          return { status: r.status, html, sid: (/name="sid" value="([a-f0-9]{24})"/.exec(html) || [])[1] };
+        };
+        const wrong = await startWith("9000000001");
+        const right = await startWith(o.phoneNorm);
+        const strip = (h) => h.replace(/[a-f0-9]{24}/g, "");
+        check("R6 portal: same answer whether or not the phone matches", wrong.status === 200 && right.status === 200 && strip(wrong.html) === strip(right.html) && !!right.sid, `${wrong.status} ${right.status}`);
+        const ws = await RPS.findById(wrong.sid).lean();
+        check("R6 portal: a wrong phone gets no code and no order", !ws.order && !ws.codeHash, JSON.stringify({ order: ws.order, via: ws.via }));
+        await RPS.updateOne({ _id: right.sid }, { $set: { codeHash: RP.sha(`${o._id}:123456`) } });
+        const ver = (sid, code) => fetch(`${P}/r/${slug}/verify`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ sid, code }), redirect: "manual" });
+        const bad = await ver(right.sid, "654321");
+        const good = await ver(right.sid, "123456");
+        const cookie = (good.headers.get("set-cookie") || "").split(";")[0];
+        const again = await ver(right.sid, "123456");
+        const dummy = await ver(wrong.sid, "123456");
+        check("R6 portal: wrong code refused; right code signs in once; a no-match sign-in never works", bad.status === 400 && good.status === 303 && /^ox_rp=/.test(cookie) && again.status === 400 && dummy.status === 400, `${bad.status} ${good.status} ${again.status} ${dummy.status}`);
+        const pg = await fetch(`${P}/r/${slug}/order`, { headers: { cookie } });
+        const pgHtml = await pg.text();
+        const noCookie = await fetch(`${P}/r/${slug}/order`, { redirect: "manual" });
+        check("R6 portal: order page only when signed in", pg.status === 200 && pgHtml.includes(o.name) && noCookie.status === 303, `${pg.status} ${noCookie.status}`);
+        const R = require("../src/utils/integration/rules");
+        const el = await R.eligibility(await SO.findById(o._id).lean(), await R.policyOf(org._id));
+        const line = el.lines.find((l) => l.available_quantity > 0 && l.reasons.some((x) => x.open && x.types.length));
+        if (!line) check("R6 portal: an item that can be returned", true, `skipped — ${el.reason}`);
+        else {
+          const rr = line.reasons.find((x) => x.open && x.types.length);
+          const fd = new FormData();
+          fd.append(`qty_${line.line_id}`, "1");
+          fd.append("type", rr.types[0]);
+          fd.append("reason", rr.code);
+          fd.append("note", `self-test ${runId}`);
+          if (rr.types[0] === "exchange") fd.append("exchange_for", "size L");
+          const jpg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(200, 1), Buffer.from([0xff, 0xd9])]);
+          fd.append("media", new Blob([jpg], { type: "image/jpeg" }), "photo.jpg");
+          const sub = await fetch(`${P}/r/${slug}/request`, { method: "POST", headers: { cookie }, body: fd, redirect: "manual" });
+          const made = await AR.findOne({ organization: org._id, order: o._id, source: "portal", note: `self-test ${runId}` }).lean();
+          check("R6 portal: request with a photo lands as a website return", sub.status === 303 && !!made && made.media?.length === 1 && made.stage === "requested", `HTTP ${sub.status} ${made?.number || (await sub.text().catch(() => "")).match(/class="err"[^>]*>([^<]*)/)?.[1] || ""}`);
+          if (made) {
+            const cn = await fetch(`${P}/r/${slug}/cancel/${made._id}`, { method: "POST", headers: { cookie, "content-type": "application/x-www-form-urlencoded" }, body: "", redirect: "manual" });
+            const after = await AR.findById(made._id).lean();
+            check("R6 portal: the customer can cancel a waiting request", cn.status === 303 && after.stage === "cancelled", `${cn.status} ${after.stage}`);
+          }
+        }
+        await SO.updateOne({ _id: o._id }, oldDelivered ? { $set: { deliveredAt: oldDelivered } } : { $unset: { deliveredAt: 1 } });
+      }
+      await pol({ portal: { enabled: !!keep.enabled, waTemplate: keep.waTemplate || "", emailCodes: keep.emailCodes !== false, title: keep.title || "" } });
+    }
     /* ---- Connect with Amazon (OAuth): addresses, and a callback with a wrong state is refused ---- */
     {
       const u = await api2("GET", "/amazon-orders/oauth/uris");
