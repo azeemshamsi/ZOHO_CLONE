@@ -1080,3 +1080,16 @@ tr.clickable:hover td { background: var(--brand-50); }
 .sr-thumb { width: 72px; height: 72px; object-fit: cover; border-radius: 8px; }
 @media (max-width: 600px) { .sr-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; } }
 .text-green { color: #15803d; }
+
+/* R7 returns analytics */
+.ra-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 12px; }
+.ra-kpis .card { padding: 12px; margin: 0; }
+.ra-kpis b { font-size: 20px; }
+.ra-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; }
+.ra-grid .card { margin: 0; }
+.ra-bars { display: flex; flex-direction: column; gap: 6px; }
+.ra-bar { display: grid; grid-template-columns: minmax(90px, 38%) 1fr auto; gap: 8px; align-items: center; font-size: 13px; }
+.ra-bar-l { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ra-bar-t { height: 10px; background: var(--line, #eaeef2); border-radius: 99px; overflow: hidden; }
+.ra-bar-t span { display: block; height: 100%; background: var(--primary, #1f6feb); border-radius: 99px; }
+.ra-bar-v { white-space: nowrap; }

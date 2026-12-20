@@ -449,6 +449,11 @@ async function main() {
     await qo.click();
     await page.waitForTimeout(1500);
     await shot("m3-qc-overdue");
+    // R7: returns analytics tab
+    await page.getByRole("button", { name: "Analytics", exact: true }).first().click();
+    await page.waitForTimeout(2500);
+    check("R7 returns analytics: figures, months and top products", (await page.getByText("Top 10 products returned").isVisible()) && (await page.getByText("By month").isVisible()));
+    await shot("r7-returns-analytics");
     const m2 = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
     await m2.addInitScript(([t, oid]) => {
       localStorage.setItem("mgi_token", t);
