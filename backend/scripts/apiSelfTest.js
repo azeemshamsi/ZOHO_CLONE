@@ -1230,6 +1230,15 @@ async function main() {
       }
       await pol({ portal: { enabled: !!keep.enabled, waTemplate: keep.waTemplate || "", emailCodes: keep.emailCodes !== false, title: keep.title || "" } });
     }
+    /* ---- R7: returns analytics ---- */
+    {
+      const r = await fetch(`http://127.0.0.1:${process.env.PORT || 8090}/api/app-requests/analytics`, { headers: { authorization: `Bearer ${tok}`, "x-org": String(org._id) } });
+      const b = await r.json().catch(() => ({}));
+      const sum = (b.months || []).reduce((a, m) => a + m.returns, 0);
+      check("R7 returns analytics: answers; months add up to the total", r.status === 200 && typeof b.total === "number" && sum === b.total && Array.isArray(b.topSkus) && b.topSkus.length <= 10, `HTTP ${r.status} total ${b.total} months ${sum} delivered ${b.delivered} rate ${b.returnRate}`);
+      const bad = await fetch(`http://127.0.0.1:${process.env.PORT || 8090}/api/app-requests/analytics?from=notadate`, { headers: { authorization: `Bearer ${tok}`, "x-org": String(org._id) } });
+      check("R7 returns analytics: a wrong date is refused", bad.status === 400, `HTTP ${bad.status}`);
+    }
     /* ---- Connect with Amazon (OAuth): addresses, and a callback with a wrong state is refused ---- */
     {
       const u = await api2("GET", "/amazon-orders/oauth/uris");

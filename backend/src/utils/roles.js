@@ -33,6 +33,8 @@ const FEATURES = {
   items: [["items", "Items"], ["adjustments", "Inventory Adjustments"], ["transfer_orders", "Transfer Orders"]],
   store_shipping: [["awb_scan", "Scan AWB (record parcels handed to the courier)"], ["manifest", "Manifests (create, see and download courier handover manifests)"]],
   store_orders: [["new_order", "Create new orders (in Shopify)"], ["abandoned", "Abandoned Checkouts"], ["invoice", "Create invoices from orders"], ["incentive", "Staff Incentives (claim orders I convert, see my incentive)"]],
+  // R7: parts of the Customer App a custom role can set on their own (each follows "Store: Customer App" unless set)
+  app_requests: [["pickup", "Book / cancel return pickups"], ["inward", "Inwarding sheets and quality check"], ["refunds", "Mark refunds issued, refund instead, app cancellation refunds"], ["damaged", "Damaged stock"], ["claims", "Missing-item courier claims"], ["reviews", "Approve / reject product reviews"], ["analytics", "Returns analytics"]],
   accountant: [["journals", "Manual Journals"], ["accounts", "Chart of Accounts"], ["fixed_assets", "Fixed Assets"], ["budgets", "Budgets"]],
 };
 const KEYS = MODULES.map((m) => m[0]);
