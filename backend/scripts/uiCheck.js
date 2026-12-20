@@ -449,6 +449,11 @@ async function main() {
     await qo.click();
     await page.waitForTimeout(1500);
     await shot("m3-qc-overdue");
+    // M7: web push page
+    await page.goto(`${APP}/marketing/web-push`, { waitUntil: "networkidle" });
+    check("M7 Web push: set-up steps and the prompt", (await page.getByText("Set-up (once)").isVisible()) && (await page.getByText("Sign-up prompt").isVisible()));
+    await shot("m7-web-push");
+    await page.goto(`${APP}/customer-app`, { waitUntil: "networkidle" });
     // R7: returns analytics tab
     await page.getByRole("button", { name: "Analytics", exact: true }).first().click();
     await page.waitForTimeout(2500);

@@ -89,6 +89,9 @@ function StepEditor({ s, i, n, meta, templates, onChange, onMove, onRemove, read
               </select>
             </Field>
             {s.screen === "collection" && <Field label="Page link"><input value={s.url || ""} onChange={(e) => set("url", e.target.value)} /></Field>}
+            <Field label="Website push opens (optional)" hint="Also sent to browsers signed up on your website with this phone. https link; {{tracking_link}} works too.">
+              <input value={s.webUrl || ""} onChange={(e) => set("webUrl", e.target.value)} placeholder="https://woodentwist.com/cart" />
+            </Field>
           </>
         )}
         {s.type === "email" && (

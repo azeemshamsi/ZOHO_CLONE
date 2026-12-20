@@ -91,6 +91,7 @@ test("start-up pass encrypts plain values and moves derived-key values to CREDEN
   require("../src/models/FlipkartAccount");
   require("../src/models/BankFeed");
   require("../src/models/PushDevice");
+  require("../src/models/WebPush");
   S.resetKeys();
   const derivedValue = S.encrypt("old-derived");
   const rows = {
@@ -104,6 +105,8 @@ test("start-up pass encrypts plain values and moves derived-key values to CREDEN
     FlipkartAccount: [],
     BankFeed: [],
     PushDevice: [],
+    WebPushSetting: [],
+    WebPushSub: [],
   };
   const updates = [];
   for (const name of Object.keys(rows)) {

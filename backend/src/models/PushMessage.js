@@ -9,6 +9,7 @@ const pushMessageSchema = new mongoose.Schema(
   {
     organization: { type: mongoose.Schema.Types.ObjectId, ref: "Organization", required: true },
     device: { type: mongoose.Schema.Types.ObjectId, ref: "PushDevice" },
+    web: { type: mongoose.Schema.Types.ObjectId, ref: "WebPushSub" }, // M7: a website (browser) push instead of the app
     phone: { type: String, default: "" },
     title: { type: String, default: "" },
     body: { type: String, default: "" },
@@ -19,6 +20,7 @@ const pushMessageSchema = new mongoose.Schema(
     error: { type: String, default: "" },
     sentAt: Date,
     receiptAt: Date,
+    clickedAt: Date, // M7: website push tapped
   },
   { timestamps: true }
 );

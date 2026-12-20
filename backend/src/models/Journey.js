@@ -23,6 +23,7 @@ const stepSchema = new mongoose.Schema(
     title: String,
     body: String,
     screen: String, // order | return | cart | product | collection | home
+    webUrl: String, // M7: the link a website (browser) push opens
     url: String,
     // email
     subject: String,
