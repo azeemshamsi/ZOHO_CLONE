@@ -37,6 +37,7 @@ const stepSchema = Joi.object({
   title: Joi.string().allow("").max(120),
   body: Joi.string().allow("").max(1000),
   screen: Joi.string().allow("").valid("", "order", "return", "cart", "product", "collection", "home"),
+  webUrl: Joi.string().trim().max(500).allow("").pattern(/^(https:\/\/\S+|\{\{[a-z_]+\}\}\S*)$/), // M7: where a website push opens
   url: Joi.string().allow("").max(1000),
   subject: Joi.string().allow("").max(200),
   html: Joi.string().allow("").max(50000),

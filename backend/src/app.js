@@ -164,6 +164,31 @@ app.use(
   express.urlencoded({ extended: false, limit: "10kb" }),
 );
 app.use("/api", require("./routes/publicMarketing"));
+// M7: the Shopify app proxy (woodentwist.com/apps/ordexago/* → here, signed by Shopify): website push files and sign-ups
+app.all("/api/public/shopify-proxy/:file", express.json({ limit: "8kb" }), async (req, res, next) => {
+  try {
+    const WP = require("./utils/marketing/webPush");
+    const raw = String(req.originalUrl || "").split("?").slice(1).join("?");
+    const v = await WP.storeForProxy(raw);
+    if (!v) return res.status(401).type("text").send("Unsigned");
+    const { store, q } = v;
+    const f = req.params.file;
+    const js = (body) => res.set({ "Cache-Control": "public, max-age=3600" }).type("application/javascript").send(body);
+    if (req.method === "GET" && f === "sw.js") return js(WP.SW_JS);
+    if (req.method === "GET" && f === "push.js") return js(WP.PUSH_JS);
+    if (req.method === "GET" && f === "config") return res.set("Cache-Control", "no-store").json(await WP.publicConfig(store.organization));
+    if (req.method === "POST" && f === "subscribe") {
+      const r = await WP.subscribe(store, q, req.body, req.get("user-agent"));
+      return res.status(r.status).json(r.error ? { error: r.error } : { ok: true });
+    }
+    if (req.method === "POST" && f === "unsubscribe") return res.status((await WP.unsubscribe(store, req.body)).status).json({ ok: true });
+    if (req.method === "POST" && f === "clicked") return res.status((await WP.clicked(store, req.body)).status).json({ ok: true });
+    res.status(404).type("text").send("Not found");
+  } catch (e) {
+    next(e);
+  }
+});
+
 // R6: the website return portal (ordexago.com/r/<slug>) — plain HTML forms, no scripts
 {
   const RP = () => require("./utils/returns/portal");
@@ -294,6 +319,7 @@ app.use("/api/marketing/flows", auth, permit("marketing"), require("./routes/jou
 app.use("/api/marketing/credits", auth, permit("marketing"), require("./routes/creditRules"));
 app.use("/api/marketing/email", auth, permit("marketing"), require("./routes/emailDesign"));
 app.use("/api/marketing/track-page", auth, permit("marketing"), require("./routes/trackPageSettings"));
+app.use("/api/marketing/web-push", auth, permit("marketing"), require("./routes/webPushAdmin"));
 app.use(
   "/api/marketing",
   auth,
