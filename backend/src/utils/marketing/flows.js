@@ -32,7 +32,7 @@ const TESTS = {
   ordered_again: "Ordered again since the journey started",
   delivered: "Order delivered",
   returned: "Order returned / RTO",
-  has_app: "Has the app (push device)",
+  has_app: "Has the app or website push",
 };
 
 const istHour = (t) => new Date(t + 330 * MIN).getUTCHours();
@@ -161,7 +161,9 @@ async function branch(step, run) {
     }
     case "has_app": {
       const PushDevice = require("../../models/PushDevice");
-      return !!(await PushDevice.exists({ organization: run.organization, phone: run.phone, active: true }));
+      if (await PushDevice.exists({ organization: run.organization, phone: run.phone, active: true })) return true;
+      const { WebPushSub } = require("../../models/WebPush");
+      return !!(await WebPushSub.exists({ organization: run.organization, phone: run.phone, active: true }));
     }
     default:
       return false;
@@ -242,8 +244,13 @@ async function send(j, step, idx, run, now) {
     } else if (channel === "push") {
       const data = { screen: step.screen || (run.order ? "order" : "home"), ...(run.order ? { order_id: String(run.order) } : {}), ...(step.url ? { url: step.url } : {}), kind: "journey" };
       const r = await require("./push").sendToPhone(org, run.phone, { title: fill(step.title, v), body: fill(step.body, v), data, source: `journey:${j._id}` });
-      if (!r.devices) return (await done("skipped", { error: "no app on this phone" }), { skipped: "no app" });
-      await done(r.sent ? "sent" : "failed", r.sent ? {} : { error: "push not accepted" });
+      // M7: also the browsers that signed up on the website with this phone (only when website push is on)
+      const w = await require("./webPush")
+        .sendToPhone(org, run.phone, { title: fill(step.title, v), body: fill(step.body, v), url: step.webUrl ? fill(step.webUrl, v) : "", source: `journey:${j._id}` })
+        .catch(() => ({ subs: 0, sent: 0 }));
+      if (!r.devices && !w.subs) return (await done("skipped", { error: "no app or website push on this phone" }), { skipped: "no app" });
+      const ok = r.sent || w.sent;
+      await done(ok ? "sent" : "failed", ok ? {} : { error: "push not accepted" });
     } else if (channel === "email") {
       const Organization = require("../../models/Organization");
       const orgDoc = await Organization.findById(org).lean();

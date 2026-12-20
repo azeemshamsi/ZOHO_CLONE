@@ -25,7 +25,9 @@ const FIELDS = {
   Organization: ["smtp.pass", "smtp.apiKey", "ai.geminiKey", "ai.groqKey"],
   User: ["totp.secret", "totp.pendingSecret"], // two-step login secrets
   BankFeed: ["imapPass", "filePasswords"],
-  PushDevice: ["token"], // customer-app push tokens // bank statement email import
+  PushDevice: ["token"],
+  WebPushSetting: ["privateKey"], // M7 website push (VAPID)
+  WebPushSub: ["sub"], // customer-app push tokens // bank statement email import
   Integration: ["meta.appSecret", "meta.token", "meta.pageToken", "meta.verifyToken", "google.clientSecret", "google.refreshToken", "google.accessToken", "mail.pass", "cashfree.secret", "cashfree.pgSecret", "expo.accessToken"], // Inbox & marketing connections
 };
 
@@ -124,7 +126,9 @@ async function reencryptAll() {
   const fresh = (v) => (isEncrypted(v) ? (open(v).keyIndex > 0 ? encrypt(open(v).value) : v) : encrypt(v));
   const report = {};
   for (const [name, paths] of Object.entries(FIELDS)) {
-    const M = mongoose.models[name] || require(`../models/${name}`);
+    const FILE = { WebPushSetting: "WebPush", WebPushSub: "WebPush" }; // models that share a file
+    if (!mongoose.models[name]) require(`../models/${FILE[name] || name}`);
+    const M = mongoose.models[name];
     const proj = Object.fromEntries(paths.map((p) => [p, 1]));
     const docs = await M.collection.find({}, { projection: proj }).toArray();
     let n = 0;

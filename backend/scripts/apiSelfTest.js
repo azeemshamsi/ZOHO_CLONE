@@ -1239,6 +1239,41 @@ async function main() {
       const bad = await fetch(`http://127.0.0.1:${process.env.PORT || 8090}/api/app-requests/analytics?from=notadate`, { headers: { authorization: `Bearer ${tok}`, "x-org": String(org._id) } });
       check("R7 returns analytics: a wrong date is refused", bad.status === 400, `HTTP ${bad.status}`);
     }
+    /* ---- M7: website push ---- */
+    {
+      const P = `http://127.0.0.1:${process.env.PORT || 8090}`;
+      const H = { authorization: `Bearer ${tok}`, "content-type": "application/json", "x-org": String(org._id) };
+      const wp = async (method, path, body) => {
+        const r = await fetch(`${P}/api/marketing/web-push${path}`, { method, headers: H, body: body ? JSON.stringify(body) : undefined });
+        return { status: r.status, body: await r.json().catch(() => ({})) };
+      };
+      const un = await fetch(`${P}/api/public/shopify-proxy/push.js?shop=x.myshopify.com&timestamp=1&signature=00`);
+      const g0 = await wp("GET", "");
+      check("M7 web push: unsigned proxy call refused; settings with a public key", un.status === 401 && g0.status === 200 && /^[A-Za-z0-9_-]{80,}$/.test(g0.body.settings?.publicKey || ""), `${un.status} ${g0.status}`);
+      const keep = g0.body.settings;
+      const bad = await wp("PUT", "", { icon: "http://insecure/logo.png" });
+      const on = await wp("PUT", "", { enabled: true, prompt: { title: "Self-test", text: "", allow: "Allow", later: "Later", delaySec: 5, color: "#123456" } });
+      check("M7 web push: http icon refused; turned on", bad.status === 400 && on.status === 200, `${bad.status} ${on.status}`);
+      const WP = require("../src/utils/marketing/webPush");
+      const { WebPushSub } = require("../src/models/WebPush");
+      const fakeStore = { organization: org._id };
+      const endpoint = `https://fcm.googleapis.com/fcm/send/selftest-${runId}`;
+      const keys = { p256dh: "B" + "x".repeat(86), auth: "y".repeat(22) };
+      const evil = await WP.subscribe(fakeStore, {}, { subscription: { endpoint: "https://evil.example.com/x", keys } });
+      const ok = await WP.subscribe(fakeStore, {}, { subscription: { endpoint, keys }, cart_token: "abc123" });
+      const sub = await WebPushSub.findOne({ organization: org._id, endpointHash: WP.hashOf(endpoint) });
+      check("M7 web push: only real push services accepted; sign-up stored encrypted", evil.status === 400 && ok.status === 200 && !!sub && sub.active && JSON.parse(sub.sub).endpoint === endpoint && !String((await WebPushSub.collection.findOne({ _id: sub._id })).sub).includes("fcm.googleapis"), `${evil.status} ${ok.status}`);
+      const t = await wp("POST", `/test/${sub._id}`, { title: "Self-test push", body: "hi", url: "https://example.com/x" });
+      const PM = require("../src/models/PushMessage");
+      const m = await PM.findOne({ organization: org._id, web: sub._id }).sort({ createdAt: -1 }).lean();
+      check("M7 web push: a test is recorded, not sent, on the test copy", t.status === 200 && t.body.sandbox === true && m?.status === "sandbox", `${t.status} ${m?.status}`);
+      const bc = await wp("POST", "/broadcast", { title: "x", confirm: 999999 });
+      check("M7 web push: a broadcast with the wrong count is refused", bc.status === 409, `${bc.status}`);
+      const g1 = await wp("GET", "");
+      check("M7 web push: history and sign-ups listed", g1.body.history.some((h) => h.title === "Self-test push") && g1.body.subscribers.some((x) => x.id === String(sub._id)), "");
+      await WebPushSub.updateOne({ _id: sub._id }, { $set: { active: false, offReason: "self-test", offAt: new Date() } });
+      await wp("PUT", "", { enabled: !!keep.enabled, prompt: keep.prompt && keep.prompt.title ? { title: keep.prompt.title, text: keep.prompt.text || "", allow: keep.prompt.allow, later: keep.prompt.later, delaySec: keep.prompt.delaySec, color: keep.prompt.color } : undefined });
+    }
     /* ---- Connect with Amazon (OAuth): addresses, and a callback with a wrong state is refused ---- */
     {
       const u = await api2("GET", "/amazon-orders/oauth/uris");
