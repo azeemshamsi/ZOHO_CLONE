@@ -181,6 +181,9 @@ const AppPolicy = mongoose.model(
         waLanguage: { type: String, default: "en" },
         emailCodes: { type: Boolean, default: true },
         title: { type: String, default: "" },
+        logoUrl: { type: String, default: "" }, // https link to the store logo (top of the portal)
+        color: { type: String, default: "" }, // buttons and headings; empty = deep brown #3a2c2f
+        siteUrl: { type: String, default: "" }, // "Back to shop" link
       },
       // The owner's switches (utils/integration/switches.js). Not set = off on live, on on the test copy.
       switches: {
@@ -208,6 +211,8 @@ const ReturnPortalSession = mongoose.model(
       organization: { type: ObjectId, ref: "Organization", required: true, index: true },
       order: { type: ObjectId, ref: "ShopifyOrder" }, // empty when the details didn't match (same answer either way)
       via: { type: String, default: "" }, // whatsapp | email | "" (nothing sent)
+      note: { type: String, default: "" }, // for staff: why a way wasn't used / why nothing was sent
+      orderRef: { type: String, default: "" }, // what was typed, when no order matched
       codeHash: { type: String, default: "" },
       attempts: { type: Number, default: 0 },
       expiresAt: { type: Date, required: true }, // the code

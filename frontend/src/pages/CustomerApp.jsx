@@ -2503,14 +2503,18 @@ function ScanCloses({ admin }) {
 // R6: the website return portal — customers request returns from the store's website with a one-time code.
 function WebsitePortal({ admin }) {
   const [f, setF] = useState(null);
-  const load = () => api.get("/app-requests/policy").then((r) => setF({ enabled: false, waTemplate: "", waLanguage: "en", emailCodes: true, title: "", slug: "", ...(r.data.portal || {}) }));
+  const [tries, setTries] = useState([]);
+  const load = () => {
+    api.get("/app-requests/policy").then((r) => setF({ enabled: false, waTemplate: "", waLanguage: "en", emailCodes: true, title: "", slug: "", logoUrl: "", color: "", siteUrl: "", ...(r.data.portal || {}) }));
+    api.get("/app-requests/portal/attempts").then((r) => setTries(r.data)).catch(() => {});
+  };
   useEffect(() => {
     load();
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   if (!f) return null;
   const save = async () => {
     try {
-      await api.put("/app-requests/policy", { portal: { enabled: !!f.enabled, waTemplate: f.waTemplate || "", waLanguage: f.waLanguage || "en", emailCodes: !!f.emailCodes, title: f.title || "" } });
+      await api.put("/app-requests/policy", { portal: { enabled: !!f.enabled, waTemplate: f.waTemplate || "", waLanguage: f.waLanguage || "en", emailCodes: !!f.emailCodes, title: f.title || "", logoUrl: f.logoUrl || "", color: f.color || "", siteUrl: f.siteUrl || "" } });
       toast("Saved");
       load();
     } catch (e) {
@@ -2537,6 +2541,15 @@ function WebsitePortal({ admin }) {
       <div className="row-2">
         <Field label="Heading (optional)" hint="Shown at the top; your company name if empty">
           <input disabled={!admin} value={f.title} maxLength={80} onChange={(e) => setF({ ...f, title: e.target.value })} placeholder="WoodenTwist" />
+        </Field>
+        <Field label="Logo (https link)" hint="Shown at the top of the portal">
+          <input disabled={!admin} value={f.logoUrl} onChange={(e) => setF({ ...f, logoUrl: e.target.value })} placeholder="https://woodentwist.com/cdn/shop/files/…logo.png" />
+        </Field>
+        <Field label="Colour" hint="Buttons and headings; empty = deep brown like the website">
+          <input disabled={!admin} value={f.color} maxLength={7} onChange={(e) => setF({ ...f, color: e.target.value })} placeholder="#3a2c2f" />
+        </Field>
+        <Field label="Website link" hint="For the logo and “Back to shop”">
+          <input disabled={!admin} value={f.siteUrl} onChange={(e) => setF({ ...f, siteUrl: e.target.value })} placeholder="https://woodentwist.com" />
         </Field>
         <Field label="WhatsApp code template" hint="An approved Authentication template whose body is the code ({{1}}). Empty = codes go by email.">
           <input disabled={!admin} value={f.waTemplate} maxLength={200} onChange={(e) => setF({ ...f, waTemplate: e.target.value })} placeholder="login_code" />
@@ -2568,6 +2581,25 @@ function WebsitePortal({ admin }) {
         )}
       </div>
       <p className="muted small">Makes an Authentication template on your WhatsApp ("123456 is your verification code…" with a Copy code button, valid 10 minutes) and sets it here. WhatsApp usually approves these within minutes; until then codes go by email.</p>
+      <h5 style={{ margin: "16px 0 6px" }}>Latest code requests</h5>
+      {!tries.length ? (
+        <p className="muted small">None yet.</p>
+      ) : (
+        <table className="table">
+          <thead><tr><th>When</th><th>Order</th><th>Code sent by</th><th>Signed in</th><th>Why / notes</th></tr></thead>
+          <tbody>
+            {tries.map((t, i) => (
+              <tr key={i}>
+                <td>{new Date(t.at).toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}</td>
+                <td>{t.matched ? t.order : <span className="muted">no match{t.typed ? ` (${t.typed})` : ""}</span>}</td>
+                <td>{t.via === "whatsapp" ? "WhatsApp" : t.via === "email" ? "Email" : t.matched ? <b style={{ color: "#b42318" }}>Not sent</b> : "—"}</td>
+                <td>{t.signedIn ? "Yes" : "No"}</td>
+                <td className="small">{t.note || ""}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
     </div>
   );
 }
