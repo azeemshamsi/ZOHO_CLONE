@@ -294,7 +294,11 @@ async function submit(p, s, req) {
   const M = require("../integration/media");
   const policy = await R.policyOf(p.org);
   const { fields, media, failed } = await readForm(req, p, policy);
-  if (failed) return { error: failed.message || "A file couldn't be saved" };
+  if (failed) {
+    console.error(`[return portal] upload: ${failed.message}`);
+    // the customer sees a plain message; the server's own errors (disk, folders) are never shown
+    return { error: failed.status && failed.status < 500 && !/^E[A-Z]+:/.test(failed.message) ? failed.message : "Your photos couldn't be saved just now — please try again in a few minutes." };
+  }
   const o = await ShopifyOrder.findById(s.order).lean();
   const items = Object.entries(fields)
     .filter(([k, v]) => k.startsWith("qty_") && Number(v) > 0)
