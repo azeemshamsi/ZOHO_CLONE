@@ -183,6 +183,19 @@ app.all("/api/public/shopify-proxy/:file", express.json({ limit: "8kb" }), async
     }
     if (req.method === "POST" && f === "unsubscribe") return res.status((await WP.unsubscribe(store, req.body)).status).json({ ok: true });
     if (req.method === "POST" && f === "clicked") return res.status((await WP.clicked(store, req.body)).status).json({ ok: true });
+    // R6: a fixed address for the store's "Returns & exchanges" link (woodentwist.com/apps/ordexago/returns) that opens
+    // the return portal — a plain page that moves on to it (Shopify follows 30x redirects itself, so no redirect).
+    if (req.method === "GET" && f === "returns") {
+      const { AppPolicy } = require("./models/Integration_App");
+      const p = await AppPolicy.findOne({ organization: store.organization }, { portal: 1 }).lean();
+      const open = p?.portal?.enabled && /^[a-z0-9]{6,32}$/.test(p.portal.slug || "") && (await require("./utils/integration/switches").isOn(store.organization, "newReturns"));
+      const base = (process.env.PUBLIC_URL || "https://ordexago.com").replace(/\/+$/, "");
+      const to = open ? `${base}/r/${p.portal.slug}` : "";
+      const html = to
+        ? `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><meta http-equiv="refresh" content="0;url=${to}"><title>Returns &amp; exchanges</title></head><body style="font-family:system-ui,sans-serif;text-align:center;padding:40px"><p>Opening returns &amp; exchanges…</p><p><a href="${to}">Continue</a></p></body></html>`
+        : `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>Returns &amp; exchanges</title></head><body style="font-family:system-ui,sans-serif;text-align:center;padding:40px"><h1 style="font-size:20px">Returns &amp; exchanges</h1><p>Online return requests aren't open yet. Please message us on WhatsApp or email and we'll help.</p></body></html>`;
+      return res.set("Cache-Control", "no-store").type("html").send(html);
+    }
     res.status(404).type("text").send("Not found");
   } catch (e) {
     next(e);
