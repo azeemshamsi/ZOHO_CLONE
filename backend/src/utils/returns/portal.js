@@ -14,7 +14,7 @@ const crypto = require("crypto");
 const Busboy = require("busboy");
 const { AppPolicy, AppReturn, ReturnPortalSession } = require("../../models/Integration_App");
 const ShopifyOrder = require("../../models/ShopifyOrder");
-const { normPhone } = require("../integration/phone");
+const { normPhone, orderPhone } = require("../integration/phone");
 
 const CODE_MIN = 10;
 const SIGNED_MIN = 30;
@@ -33,40 +33,61 @@ async function portalOf(slug) {
   const open = await SW.isOn(p.organization, "newReturns");
   const Organization = require("../../models/Organization");
   const org = await Organization.findById(p.organization, { name: 1, logo: 1 }).lean();
-  return { org: p.organization, slug, portal: p.portal, open, name: p.portal.title || org?.name || "Returns" };
+  const store = await require("../../models/ShopifyStore").findOne({ organization: p.organization }, { name: 1 }).lean();
+  return { org: p.organization, slug, portal: p.portal, open, name: p.portal.title || store?.name || org?.name || "Returns" };
 }
 
 /* ---------- pages ---------- */
-function page(title, body, { brand = "" } = {}) {
+// The portal's look follows the store's website (WoodenTwist: warm off-white, deep brown, Playfair Display headings,
+// Barlow text). Logo, colour and the website link are set in Customer App → Rules → Website return portal.
+function page(title, body, p = {}) {
+  const color = /^#[0-9a-f]{6}$/i.test(p.portal?.color || "") ? p.portal.color : "#3a2c2f";
+  const logo = /^https:\/\/[^\s"'<>]+$/i.test(p.portal?.logoUrl || "") ? p.portal.logoUrl : "";
+  const site = /^https:\/\/[^\s"'<>]+$/i.test(p.portal?.siteUrl || "") ? p.portal.siteUrl : "";
+  const brand = p.name || "";
+  const mark = logo ? `<img src="${esc(logo)}" alt="${esc(brand)}" class="logo">` : `<span class="wordmark">${esc(brand)}</span>`;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex"><title>${esc(title)}</title>
-<style>*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:#f6f8fa;color:#1f2328;font-size:15px}main{max-width:560px;margin:0 auto;padding:20px 16px 48px}
-.brand{text-align:center;font-weight:700;font-size:18px;margin:6px 0 16px}.c{background:#fff;border:1px solid #d0d7de;border-radius:14px;padding:16px;margin-bottom:12px}h1{font-size:20px;margin:0 0 6px}h2{font-size:16px;margin:0 0 10px}
-label{display:block;font-weight:600;margin:12px 0 4px}input[type=text],input[type=tel],input[type=email],select,textarea{width:100%;padding:10px;border:1px solid #d0d7de;border-radius:8px;font:inherit;background:#fff}
-.btn{display:block;width:100%;text-align:center;background:#1f6feb;color:#fff;border:0;padding:12px;border-radius:10px;font:inherit;font-weight:600;margin-top:14px;cursor:pointer;text-decoration:none}.btn.sec{background:#fff;color:#1f2328;border:1px solid #d0d7de}
-.muted{color:#656d76;font-size:13px}.err{background:#ffebe9;border:1px solid #ff8182;border-radius:10px;padding:10px;margin-bottom:12px}.ok{background:#dafbe1;border:1px solid #4ac26b;border-radius:10px;padding:10px;margin-bottom:12px}
-.line{display:flex;gap:10px;align-items:center;padding:10px 0;border-top:1px solid #eaeef2}.line:first-child{border-top:0}.line .t{flex:1}.line select{width:80px}.radios label{display:flex;gap:8px;align-items:center;font-weight:400;margin:6px 0}
-.code{letter-spacing:6px;font-size:22px;text-align:center}.req{padding:10px 0;border-top:1px solid #eaeef2}.req:first-child{border-top:0}.pill{display:inline-block;font-size:12px;padding:2px 8px;border-radius:99px;background:#eaeef2}</style></head>
-<body><main><p class="brand">${esc(brand)}</p>${body}<p class="muted" style="text-align:center;margin-top:20px">Powered by OrdexaGo</p></main></body></html>`;
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Playfair+Display:wght@400;500;600&display=swap">
+<style>:root{--brand:${color};--bg:#faf8f6;--bg2:#f5f2ef;--line:#e6e0da;--text:#1a1a1a;--muted:#6f6466}
+*{box-sizing:border-box}body{margin:0;font-family:Barlow,system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--text);font-size:16px;line-height:1.5}
+header{background:#fff;border-bottom:1px solid var(--line)}header .in{max-width:620px;margin:0 auto;padding:14px 18px;display:flex;align-items:center;justify-content:space-between;gap:12px}
+.logo{max-height:46px;max-width:180px;display:block}.wordmark{font-family:"Playfair Display",Georgia,serif;font-size:24px;color:var(--brand);letter-spacing:.5px}header a{color:var(--brand);text-decoration:none;font-size:14px;font-weight:500}
+.hero{text-align:center;padding:28px 18px 8px}.hero h1{font-family:"Playfair Display",Georgia,serif;font-weight:400;font-size:30px;color:var(--brand);margin:0 0 6px}.hero p{margin:0;color:var(--muted)}
+main{max-width:620px;margin:0 auto;padding:14px 18px 56px}
+.c{background:#fff;border:1px solid var(--line);border-radius:4px;padding:22px;margin-bottom:16px}h1,h2{font-family:"Playfair Display",Georgia,serif;font-weight:400;color:var(--brand)}h1{font-size:24px;margin:0 0 8px}h2{font-size:20px;margin:0 0 12px}
+label{display:block;font-weight:600;font-size:14px;letter-spacing:.3px;margin:16px 0 6px}input[type=text],input[type=tel],input[type=email],input[type=file],select,textarea{width:100%;padding:12px 14px;border:1px solid #cdcdcd;border-radius:2px;font:inherit;background:#fff;color:var(--text)}
+input:focus,select:focus,textarea:focus{outline:2px solid var(--brand);outline-offset:1px;border-color:var(--brand)}
+.btn{display:block;width:100%;text-align:center;background:var(--brand);color:#fff;border:1px solid var(--brand);padding:14px;border-radius:2px;font:inherit;font-weight:600;text-transform:uppercase;letter-spacing:1.5px;font-size:14px;margin-top:20px;cursor:pointer;text-decoration:none}.btn:hover{filter:brightness(.85)}
+.btn.sec{background:transparent;color:var(--brand)}.btn.sec:hover{background:var(--brand);color:#fff;filter:none}
+.muted{color:var(--muted);font-size:14px}.err{background:#fbeeeb;border-left:3px solid #8c3a2b;padding:12px 14px;margin-bottom:16px;color:#5c2219}.ok{background:#eef5ee;border-left:3px solid #3b7a4a;padding:12px 14px;margin-bottom:16px;color:#1f4a2a}
+.line{display:flex;gap:12px;align-items:center;padding:14px 0;border-top:1px solid var(--line)}.line:first-child{border-top:0}.line .t{flex:1}.line select{width:84px}.radios label{display:flex;gap:10px;align-items:center;font-weight:400;letter-spacing:0;margin:8px 0;font-size:15px}
+.code{letter-spacing:10px;font-size:26px;text-align:center}.req{padding:14px 0;border-top:1px solid var(--line)}.req:first-child{border-top:0}.pill{display:inline-block;font-size:12px;padding:2px 10px;border-radius:99px;background:var(--bg2);border:1px solid var(--line);color:var(--brand)}
+.steps{display:flex;justify-content:center;gap:22px;margin:16px 0 4px;padding:0;list-style:none;color:var(--muted);font-size:13px}.steps li::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--line);margin-right:6px;vertical-align:middle}.steps li.on{color:var(--brand);font-weight:600}.steps li.on::before{background:var(--brand)}
+footer{text-align:center;color:var(--muted);font-size:12px;padding:8px 0 28px}a{color:var(--brand)}</style></head>
+<body><header><div class="in">${site ? `<a href="${esc(site)}" aria-label="${esc(brand)} home">${mark}</a>` : mark}${site ? `<a href="${esc(site)}">← Back to shop</a>` : ""}</div></header>
+<div class="hero"><h1>Returns &amp; Exchanges</h1><p>Request a return, replacement or exchange in a few steps.</p></div>
+<main>${body}</main><footer>Secure returns powered by OrdexaGo</footer></body></html>`;
 }
+const steps = (n) => `<ol class="steps">${["Find your order", "Verify", "Choose items"].map((t, i) => `<li class="${i + 1 === n ? "on" : ""}">${t}</li>`).join("")}</ol>`;
 const errBox = (m) => (m ? `<div class="err" role="alert">${esc(m)}</div>` : "");
 const okBox = (m) => (m ? `<div class="ok" role="status">${esc(m)}</div>` : "");
 
 function startPage(p, { error = "", order = "", contact = "" } = {}) {
   const body = !p.open
     ? `<div class="c"><h1>Returns</h1><p>Online return requests aren't open yet. Please message us on WhatsApp or email and we'll help.</p></div>`
-    : `${errBox(error)}<form class="c" method="post" action="/r/${esc(p.slug)}/start"><h1>Return or replace an item</h1><p class="muted">Enter your order number and the phone number or email you used for the order. We'll send you a one-time code.</p>
+    : `${errBox(error)}<form class="c" method="post" action="/r/${esc(p.slug)}/start"><h1>Find your order</h1><p class="muted">Enter your order number and the phone number or email you used for the order. We'll send you a one-time code.</p>
 <label for="o">Order number</label><input id="o" type="text" name="order" required maxlength="20" placeholder="#200128" value="${esc(order)}" autocomplete="off">
 <label for="ct">Phone number or email</label><input id="ct" type="text" name="contact" required maxlength="120" placeholder="98765 43210 or you@example.com" value="${esc(contact)}" autocomplete="email">
 <button class="btn" type="submit">Send Code</button></form>`;
-  return page(`Returns — ${p.name}`, body, { brand: p.name });
+  return page(`Returns — ${p.name}`, steps(1) + body, p);
 }
 function codePage(p, sid, { error = "" } = {}) {
   return page(
     `Enter code — ${p.name}`,
-    `${errBox(error)}<form class="c" method="post" action="/r/${esc(p.slug)}/verify"><h1>Enter your code</h1><p class="muted">If the order number and your phone or email match, we've sent a 6-digit code to the WhatsApp number or email on the order. It works for ${CODE_MIN} minutes.</p>
+    `${steps(2)}${errBox(error)}<form class="c" method="post" action="/r/${esc(p.slug)}/verify"><h1>Enter your code</h1><p class="muted">If the order number and your phone or email match, we've sent a 6-digit code to the WhatsApp number or email on the order. It works for ${CODE_MIN} minutes.</p>
 <input type="hidden" name="sid" value="${esc(sid)}"><label for="cd">Code</label><input id="cd" class="code" type="text" name="code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required autocomplete="one-time-code">
 <button class="btn" type="submit">Continue</button></form><a class="btn sec" href="/r/${esc(p.slug)}">Start again</a>`,
-    { brand: p.name }
+    p
   );
 }
 
@@ -80,7 +101,7 @@ async function orderPage(p, s, { error = "", done = "" } = {}) {
   const el = await R.eligibility(o, policy);
   const reqs = await AppReturn.find({ organization: p.org, order: o._id }).sort({ createdAt: -1 }).lean();
   const reasonLabel = (c) => policy.returns.reasons.find((x) => x.code === c)?.label || c;
-  let body = `${errBox(error)}${okBox(done)}<div class="c"><h1>Order ${esc(o.name)}</h1><p class="muted">Signed in for ${SIGNED_MIN} minutes. <a href="/r/${esc(p.slug)}/signout">Sign out</a></p></div>`;
+  let body = `${steps(3)}${errBox(error)}${okBox(done)}<div class="c"><h1>Order ${esc(o.name)}</h1><p class="muted">Signed in for ${SIGNED_MIN} minutes. <a href="/r/${esc(p.slug)}/signout">Sign out</a></p></div>`;
   if (reqs.length)
     body += `<div class="c"><h2>Your requests</h2>${reqs
       .map((r) => {
@@ -93,7 +114,7 @@ async function orderPage(p, s, { error = "", done = "" } = {}) {
       .join("")}</div>`;
   if (!el.eligible) {
     body += `<div class="c"><p>${esc(el.reason || "Nothing on this order can be requested now.")}</p></div>`;
-    return page(`Order ${o.name} — ${p.name}`, body, { brand: p.name });
+    return page(`Order ${o.name} — ${p.name}`, body, p);
   }
   const lines = el.lines.filter((l) => l.available_quantity > 0 && l.allowed_reasons.length);
   const types = [...new Set(lines.flatMap((l) => l.allowed_types))];
@@ -114,7 +135,7 @@ async function orderPage(p, s, { error = "", done = "" } = {}) {
 ${mr.photos_allowed || mr.video_allowed ? `<label for="ph">${mr.min_photos ? `Photos (at least ${mr.min_photos})` : "Photos (optional)"}${mr.video_allowed ? " or a video" : ""}</label><input id="ph" type="file" name="media" multiple accept="${mr.photos_allowed ? "image/jpeg,image/png,image/webp,image/heic" : ""}${mr.video_allowed ? ",video/mp4,video/quicktime" : ""}"><p class="muted">Up to ${policy.uploads.maxFilesPerRequest} files, photos up to ${policy.uploads.imageMaxMb} MB each.</p>` : ""}
 ${policy.returns.policyText ? `<details><summary class="muted">Return policy</summary><p class="muted" style="white-space:pre-wrap">${esc(policy.returns.policyText)}</p></details>` : ""}
 <button class="btn" type="submit">Send Request</button></form>`;
-  return page(`Order ${o.name} — ${p.name}`, body, { brand: p.name });
+  return page(`Order ${o.name} — ${p.name}`, body, p);
 }
 
 /* ---------- sign-in ---------- */
@@ -124,28 +145,40 @@ function findOrderQuery(ref) {
 }
 const emailOf = (o) => String(o.email || o.customer?.email || "").trim().toLowerCase();
 
+// Sends the code by WhatsApp (approved template), else email. Returns { via, notes } — notes say why a way wasn't
+// used, for the staff list in Customer App → Rules (never shown to the customer).
 async function sendCode(p, o, code, viaPref) {
+  const notes = [];
   const integ = require("../marketing/integration");
-  if (viaPref !== "email" && p.portal.waTemplate && o.phoneNorm) {
-    const i = await integ.integrationOf(p.org).catch(() => null);
-    if (i && integ.canWhatsApp(i)) {
-      const wa = require("../marketing/whatsapp");
-      try {
-        await wa.sendTemplate(i, `91${String(o.phoneNorm).slice(-10)}`, { name: p.portal.waTemplate, language: p.portal.waLanguage || "en", body: [code], urlButton: code });
-        return "whatsapp";
-      } catch (e) {
-        console.error(`[return portal] WhatsApp code: ${e.message} — trying email`); // e.g. template not approved yet
-      }
+  const phone = o.phoneNorm || orderPhone(o);
+  if (viaPref !== "email") {
+    if (!p.portal.waTemplate) notes.push("WhatsApp: no code template set");
+    else if (!phone) notes.push("WhatsApp: no phone on the order");
+    else {
+      const i = await integ.integrationOf(p.org).catch(() => null);
+      if (!i || !integ.canWhatsApp(i)) notes.push("WhatsApp: not connected");
+      else
+        try {
+          await require("../marketing/whatsapp").sendTemplate(i, `91${String(phone).slice(-10)}`, { name: p.portal.waTemplate, language: p.portal.waLanguage || "en", body: [code], urlButton: code });
+          return { via: "whatsapp", notes };
+        } catch (e) {
+          notes.push(`WhatsApp: ${String(e.message).slice(0, 200)}`); // e.g. template not approved yet
+        }
     }
   }
   const to = emailOf(o);
-  if (p.portal.emailCodes !== false && to) {
-    const Organization = require("../../models/Organization");
-    const org = await Organization.findById(p.org);
-    await require("../mailer").sendOrgMail(org, { to, subject: `${code} is your code for order ${o.name}`, text: `Your code to request a return or replacement for order ${o.name} is ${code}.\nIt works for ${CODE_MIN} minutes. If you didn't ask for it, ignore this email.` });
-    return "email";
-  }
-  return "";
+  if (p.portal.emailCodes === false) notes.push("Email: codes by email are off");
+  else if (!to) notes.push("Email: the order has no email");
+  else
+    try {
+      const Organization = require("../../models/Organization");
+      const org = await Organization.findById(p.org);
+      await require("../mailer").sendOrgMail(org, { to, subject: `${code} is your code for order ${o.name}`, text: `Your code to request a return or replacement for order ${o.name} is ${code}.\nIt works for ${CODE_MIN} minutes. If you didn't ask for it, ignore this email.` });
+      return { via: "email", notes };
+    } catch (e) {
+      notes.push(`Email: ${String(e.message).slice(0, 200)}`);
+    }
+  return { via: "", notes };
 }
 
 // Always answers with a session id, whether or not the details matched.
@@ -164,7 +197,8 @@ async function start(p, { order, contact }, ip, now = new Date()) {
         }
       } else {
         const n = normPhone(c);
-        if (n && cand.phoneNorm && n === cand.phoneNorm) o = cand;
+        const op = cand.phoneNorm || orderPhone(cand);
+        if (n && op && n === op) o = cand;
       }
     }
   }
@@ -172,8 +206,17 @@ async function start(p, { order, contact }, ip, now = new Date()) {
   const s = new ReturnPortalSession({ organization: p.org, order: o?._id, codeHash: o ? sha(`${o._id}:${code}`) : "", expiresAt: new Date(now.getTime() + CODE_MIN * 60000), ip });
   if (o) {
     const recent = await ReturnPortalSession.countDocuments({ organization: p.org, order: o._id, createdAt: { $gte: new Date(now.getTime() - 3600000) } });
-    if (recent >= MAX_CODES_HOUR) s.codeHash = ""; // too many codes: nothing sent, same answer
-    else s.via = await sendCode(p, o, code, viaPref).catch((e) => (console.error(`[return portal] code: ${e.message}`), ""));
+    if (recent >= MAX_CODES_HOUR) {
+      s.codeHash = ""; // too many codes: nothing sent, same answer
+      s.note = "Too many codes for this order in the last hour";
+    } else {
+      const r = await sendCode(p, o, code, viaPref).catch((e) => ({ via: "", notes: [e.message] }));
+      s.via = r.via;
+      s.note = r.notes.join(" · ").slice(0, 500);
+    }
+  } else {
+    s.note = !q ? "Order number not recognised" : "No order with that number and phone / email";
+    s.orderRef = String(order || "").slice(0, 30);
   }
   await s.save();
   return String(s._id);

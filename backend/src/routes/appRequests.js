@@ -603,6 +603,19 @@ router.post(
   })
 );
 
+// R6: the latest code requests on the website return portal (staff only) — whether the order matched and how the
+// code went out, or why it didn't.
+router.get(
+  "/portal/attempts",
+  ah(async (req, res) => {
+    const { ReturnPortalSession } = require("../models/Integration_App");
+    const list = await ReturnPortalSession.find({ organization: storeOrg(req) }, { order: 1, via: 1, note: 1, orderRef: 1, verifiedAt: 1, attempts: 1, createdAt: 1 }).sort({ createdAt: -1 }).limit(25).lean();
+    const ids = list.filter((x) => x.order).map((x) => x.order);
+    const names = new Map((ids.length ? await require("../models/ShopifyOrder").find({ _id: { $in: ids } }, { name: 1 }).lean() : []).map((o) => [String(o._id), o.name]));
+    res.send(list.map((x) => ({ at: x.createdAt, order: x.order ? names.get(String(x.order)) || "" : "", typed: x.orderRef || "", matched: !!x.order, via: x.via, note: x.note, signedIn: !!x.verifiedAt, tries: x.attempts })));
+  })
+);
+
 // R7: returns analytics
 router.get(
   "/analytics",
@@ -771,7 +784,7 @@ router.put(
         uploads: Joi.object({ imageMaxMb: Joi.number().min(1).max(20), videoMaxMb: Joi.number().min(1).max(300), maxFilesPerRequest: Joi.number().integer().min(1).max(20) }),
         reviews: Joi.object({ enabled: Joi.boolean(), maxPhotos: Joi.number().integer().min(0).max(10) }),
         delivery: Joi.object({ minDays: Joi.number().integer().min(0).max(60), maxDays: Joi.number().integer().min(0).max(90) }),
-        portal: Joi.object({ enabled: Joi.boolean(), waTemplate: Joi.string().trim().allow("").max(200), waLanguage: Joi.string().trim().pattern(/^[a-z]{2}(_[A-Z]{2})?$/), emailCodes: Joi.boolean(), title: Joi.string().trim().allow("").max(80) }),
+        portal: Joi.object({ enabled: Joi.boolean(), waTemplate: Joi.string().trim().allow("").max(200), waLanguage: Joi.string().trim().pattern(/^[a-z]{2}(_[A-Z]{2})?$/), emailCodes: Joi.boolean(), title: Joi.string().trim().allow("").max(80), logoUrl: Joi.string().trim().allow("").max(1000).uri({ scheme: ["https"] }), color: Joi.string().trim().allow("").pattern(/^#[0-9a-fA-F]{6}$/), siteUrl: Joi.string().trim().allow("").max(500).uri({ scheme: ["https"] }) }),
       }),
       req.body
     );
