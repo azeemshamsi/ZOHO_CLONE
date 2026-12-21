@@ -130,8 +130,12 @@ async function sendCode(p, o, code, viaPref) {
     const i = await integ.integrationOf(p.org).catch(() => null);
     if (i && integ.canWhatsApp(i)) {
       const wa = require("../marketing/whatsapp");
-      await wa.sendTemplate(i, `91${String(o.phoneNorm).slice(-10)}`, { name: p.portal.waTemplate, language: p.portal.waLanguage || "en", body: [code], urlButton: code });
-      return "whatsapp";
+      try {
+        await wa.sendTemplate(i, `91${String(o.phoneNorm).slice(-10)}`, { name: p.portal.waTemplate, language: p.portal.waLanguage || "en", body: [code], urlButton: code });
+        return "whatsapp";
+      } catch (e) {
+        console.error(`[return portal] WhatsApp code: ${e.message} — trying email`); // e.g. template not approved yet
+      }
     }
   }
   const to = emailOf(o);

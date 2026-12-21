@@ -561,6 +561,48 @@ router.post(
 );
 
 /* ---------- admin: API keys, webhooks, policy ---------- */
+// R6: create the WhatsApp Authentication template the return portal's codes use ("123456 is your verification code",
+// a copy-code button, expires in 10 minutes) on the company's WhatsApp account, and set it on the portal.
+const PORTAL_TEMPLATE = "ordexago_return_code";
+router.post(
+  "/portal/wa-template",
+  (req, res, next) => adminOnly(req, res, next),
+  ah(async (req, res) => {
+    const org = storeOrg(req);
+    const integ = require("../utils/marketing/integration");
+    const i = await integ.integrationOf(org);
+    if (!i || !integ.canWhatsApp(i) || !i.meta?.wabaId) throw new HttpError(409, "Connect WhatsApp first (Marketing → Integrations)");
+    const sandbox = require("../config/sandbox");
+    let status = "PENDING";
+    if (sandbox.on) status = "SANDBOX";
+    else {
+      const { graph } = require("../utils/marketing/graph");
+      try {
+        const j = await graph(i.meta.token, "POST", `${i.meta.wabaId}/message_templates`, {
+          body: {
+            name: PORTAL_TEMPLATE,
+            language: "en",
+            category: "AUTHENTICATION",
+            components: [
+              { type: "BODY", add_security_recommendation: true },
+              { type: "FOOTER", code_expiration_minutes: 10 },
+              { type: "BUTTONS", buttons: [{ type: "OTP", otp_type: "COPY_CODE", text: "Copy code" }] },
+            ],
+          },
+        });
+        status = j.status || "PENDING";
+      } catch (e) {
+        // already made earlier: fine, keep using it
+        if (!/already exists|duplicate|2388024|name.*(taken|exists)/i.test(e.message)) throw new HttpError(400, `WhatsApp said: ${e.message}`);
+        status = "EXISTS";
+      }
+    }
+    await AppPolicy.updateOne({ organization: org }, { $set: { "portal.waTemplate": PORTAL_TEMPLATE, "portal.waLanguage": "en" } }, { upsert: true });
+    await audit.log(req, "portal_wa_template", { target: PORTAL_TEMPLATE, meta: { status } });
+    res.send({ name: PORTAL_TEMPLATE, language: "en", status });
+  })
+);
+
 // R7: returns analytics
 router.get(
   "/analytics",
