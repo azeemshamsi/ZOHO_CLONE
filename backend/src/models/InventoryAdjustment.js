@@ -31,6 +31,9 @@ const adjustmentSchema = new mongoose.Schema(
     // Manufacturing: labour and other costs added to what's made — { account (code), name, percent of components, amount }
     additionalCosts: { type: [{ _id: false, account: String, name: String, percent: Number, amount: Number }], default: undefined },
     importRef: { type: String, index: true }, // set by the importer (Tally stock journals)
+    // Returns QC: stock coming back from a customer is valued like a credit note's stock (the cost it last went out
+    // at), so the books end exactly as when today's scan returns it on the credit note.
+    returnIn: { type: Boolean, default: undefined },
   },
   { timestamps: true }
 );

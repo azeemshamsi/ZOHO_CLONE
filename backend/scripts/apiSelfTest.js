@@ -778,7 +778,7 @@ async function main() {
         const gsku = `TEST-GL-${runId.toUpperCase()}`;
         const gvar = 980000 + Math.floor(Math.random() * 9999);
         const git = await Item.create({ organization: org._id, name: `Go-live check product ${runId} (TEST)`, sku: gsku, type: "goods", unit: "pcs", rate: 1999, taxRate: 18, hsnSac: "940360", trackInventory: true, shopifySync: true });
-        await callR(require("../src/routes/inventoryAdjustments"), "POST", "/", { org: org._id, user: null }, { mode: "quantity", date: new Date().toISOString().slice(0, 10), reason: "Stocktaking results", reference: "go-live check stock", account: "cogs", status: "adjusted", lines: [{ item: String(git._id), quantityAdjusted: 10, costPrice: 800 }] });
+        await callR(require("../src/routes/inventoryAdjustments"), "POST", "/", { org: org._id, user: null }, { mode: "quantity", date: new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10), reason: "Stocktaking results", reference: "go-live check stock", account: "cogs", status: "adjusted", lines: [{ item: String(git._id), quantityAdjusted: 10, costPrice: 800 }] });
         const gsv = async () => (await stockView(org._id, { itemIds: [git._id] })).rows[0] || {};
         await ShopifyStore.updateOne({ organization: org._id }, { $set: { inventorySync: true } });
         const sigInv = (inv) => JSON.stringify({ pos: inv.placeOfSupply, ledger: String(inv.ledger || ""), total: inv.total, lines: inv.lineItems.map((l) => [l.name, l.quantity, l.rate, l.discount || 0, l.taxRate, String(l.account || ""), String(l.item || "")]) });
