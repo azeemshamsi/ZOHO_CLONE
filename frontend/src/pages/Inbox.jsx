@@ -547,6 +547,7 @@ function Thread({ id, onChanged, users, onBack, labels, onLabels }) {
   const [qrOpen, setQrOpen] = useState(false);
   const [target, setTarget] = useState(null); // comment being replied to: { m, private }
   const [aiBusy, setAiBusy] = useState(false);
+  const [sumBusy, setSumBusy] = useState(false); // M9 AI summary (hooks stay above the early return)
   const [answer, setAnswer] = useState(null); // "Save as answer" form
   const [side, setSide] = useState(false);
   const endRef = useRef(null);
@@ -657,7 +658,6 @@ function Thread({ id, onChanged, users, onBack, labels, onLabels }) {
     }
     setBusy(false);
   };
-  const [sumBusy, setSumBusy] = useState(false);
   const summarise = async () => {
     setSumBusy(true);
     try {
