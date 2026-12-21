@@ -56,6 +56,9 @@ if [ -f backend/.env ] && ! grep -qE '^HOST=' backend/.env; then
   echo "HOST=127.0.0.1" >> backend/.env
 fi
 sudo systemctl daemon-reload || true
+# Photos / videos from the app and the website return portal are files on disk (not in the database): the folder
+# must exist and belong to the app's user (the app can't create folders in /opt itself).
+sudo mkdir -p /opt/ordexago-media && sudo chown "$USER":"$USER" /opt/ordexago-media && chmod 700 /opt/ordexago-media
 sudo systemctl restart ordexago
 for i in $(seq 1 30); do sleep 2; curl -fsS http://127.0.0.1:8080/api/health >/dev/null && { echo "Updated to $(git log -1 --format='%h %s')"; sudo journalctl -u ordexago --since "-3 hours" --no-pager 2>/dev/null | grep -E "Startup|OrdexaGo running|Migration|failed|Could not|No-discount|\[tracking\]|\[security\]|\[health\]|\[stock-import\]|\[biometric\]|\[cc-diag\]" | tail -200 || true; sudo tail -n 400 /var/log/nginx/error.log 2>/dev/null | grep -E "8081|request_code|too large" | tail -15 | sed 's/^/nginx: /' || true; exit 0; }; done
 echo "App didn't come back up. Last log lines:"
