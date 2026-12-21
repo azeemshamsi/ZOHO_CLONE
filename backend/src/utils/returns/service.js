@@ -221,7 +221,7 @@ async function closeOrderReturn(order, { by, was = "" } = {}) {
     if (["requested", "accepted", "pickup_scheduled", "picked_up", "in_transit", "rto_in_transit"].includes(E.stageOf(r))) {
       r.stage = "received";
       r.status = "closed";
-      r.history.push({ status: "closed", stage: "received", at: new Date(), by, note: `parcel scanned back in${was === "rto" ? " (RTO)" : ""} — quality check next` });
+      r.history.push({ status: "closed", stage: "received", at: new Date(), by, note: `parcel scanned back in${was === "rto" ? " (RTO)" : ""}` });
       await r.save();
       await require("../integration/events").returnEvent(r, "return.closed").catch(() => {});
     }
@@ -244,4 +244,29 @@ async function closeOrderReturn(order, { by, was = "" } = {}) {
   return list.length;
 }
 
-module.exports = { nextNumber, usedQty, eligibility, validate, create, move, fromOrderReturn, closeOrderReturn, err };
+/**
+ * "Scan closes the return" (policy returns.scanCloses, on by default): after the scan received this order's return
+ * records, each one is finished at once with every unit good — stock back and the credit note, exactly as today's
+ * scan does (the quality check's own rules decide the credit: refunds and RTO credited, replacements not).
+ * Returns [{ number, ok, error? }].
+ */
+async function scanClose(order, { by }) {
+  const R = require("../integration/rules");
+  const policy = await R.policyOf(order.organization);
+  if (policy.returns?.scanCloses === false) return [];
+  const QC = require("./qc");
+  const list = await AppReturn.find({ order: order._id, stage: "received", "qc.state": { $nin: ["processing", "done"] } });
+  const out = [];
+  for (const r of list) {
+    try {
+      const lines = QC.qcLines(r).map((l) => ({ lineId: l.lineId, good: l.expected, damaged: 0, missing: 0 }));
+      await QC.saveQc(r, lines, { by: `${by} (scan)`, complete: true });
+      out.push({ number: r.number, ok: true });
+    } catch (e) {
+      out.push({ number: r.number, ok: false, error: e.message });
+    }
+  }
+  return out;
+}
+
+module.exports = { nextNumber, usedQty, eligibility, validate, create, move, fromOrderReturn, closeOrderReturn, scanClose, err };

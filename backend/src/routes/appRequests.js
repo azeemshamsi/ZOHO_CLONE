@@ -678,6 +678,7 @@ router.put(
       Joi.object({
         returns: Joi.object({
           windowDays: Joi.number().integer().min(0).max(365),
+          scanCloses: Joi.boolean(),
           saleNoReturn: Joi.boolean(),
           saleTags: tags,
           nonReturnableTags: tags,

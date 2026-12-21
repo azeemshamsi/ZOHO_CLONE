@@ -91,6 +91,9 @@ const AppPolicy = mongoose.model(
       organization: { type: ObjectId, ref: "Organization", required: true, unique: true },
       returns: {
         windowDays: { type: Number, default: 7 }, // request within this many days of delivery (0 = no limit)
+        // Owner (22 Dec): scanning the parcel back in closes the return like today — every unit back in stock and the
+        // credit note at once (an automatic all-good quality check). Off = the scan only receives; staff do the QC.
+        scanCloses: { type: Boolean, default: true },
         saleNoReturn: { type: Boolean, default: true }, // sale / discounted products: no change-of-mind return
         saleTags: { type: [String], default: ["sale"] }, // product tags that mark a sale product (also any discount)
         nonReturnableTags: { type: [String], default: ["custom-made", "non-returnable", "customised", "made-to-order"] },
