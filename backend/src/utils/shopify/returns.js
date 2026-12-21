@@ -246,6 +246,7 @@ async function markReturnClosed(ctx, order, store, { background = false, shopify
     if (qcFlow) {
       const done = await require("../returns/service").scanClose(order, { by: ctx.user?.name || "staff" });
       const bad = done.filter((x) => !x.ok);
+      if (done.length && !bad.length) r.warning = String(r.warning || "").replace(/ ?·? ?Stock and the credit note follow the quality check \(Customer App → Inwarding & QC\)/, "").replace(/^ · /, "");
       if (bad.length) r.warning = [r.warning, ...bad.map((x) => `${x.number}: ${x.error}`)].filter(Boolean).join(" · ");
       const cn = (await require("../../models/ShopifyOrder").findById(order._id, { returnCreditNote: 1 }).lean())?.returnCreditNote;
       if (cn && !r.creditNote) {
