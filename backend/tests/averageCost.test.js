@@ -54,3 +54,18 @@ test("average: a new financial year starts from the value carried in", () => {
   assert.deepStrictEqual([r.items.i1.qty, r.items.i1.value], [10, 1875]);
   assert.strictEqual(r.docCost["Invoice|v2"], 1875);
 });
+
+// Returns QC: stock coming back on a "return" adjustment is valued exactly like today's credit note (FIFO and average).
+test("a returns-QC adjustment values the stock like a credit note would", () => {
+  const base = { items: [item], bills: [bill("2026-06-01", 10, 2000, "b1")], invoices: [inv("2026-07-01", 12, "v1")] };
+  const cn = { _id: "c1", status: "open", date: new Date("2026-07-05"), lineItems: [{ item: "i1", quantity: 1 }] };
+  const adjRet = { _id: "a1", status: "adjusted", mode: "quantity", date: new Date("2026-07-05"), returnIn: true, lines: [{ item: "i1", quantityAdjusted: 1, costPrice: 0 }] };
+  const adjPlain = { ...adjRet, returnIn: undefined };
+  for (const costing of ["fifo", "average"]) {
+    const viaCn = computeStock({ ...base, creditNotes: [cn], costing });
+    const viaQc = computeStock({ ...base, adjustments: [adjRet], costing });
+    assert.strictEqual(viaQc.items.i1.value, viaCn.items.i1.value, costing);
+    assert.strictEqual(viaQc.docInv["Inventory Adjustment|a1"], viaCn.docInv["Credit Note|c1"], costing);
+    if (costing === "fifo") assert.notStrictEqual(computeStock({ ...base, adjustments: [adjPlain], costing }).items.i1.value, viaCn.items.i1.value); // without the flag it would differ
+  }
+});
