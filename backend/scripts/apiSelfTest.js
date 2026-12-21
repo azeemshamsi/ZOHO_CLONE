@@ -1245,6 +1245,11 @@ async function main() {
         }
         await SO.updateOne({ _id: o._id }, oldDelivered ? { $set: { deliveredAt: oldDelivered } } : { $unset: { deliveredAt: 1 } });
       }
+      {
+        const r = await fetch(`${P}/api/app-requests/portal/wa-template`, { method: "POST", headers: H });
+        const b = await r.json().catch(() => ({}));
+        check("R6 portal: WhatsApp code template — made (or a clear 'connect WhatsApp first' on the test copy)", (r.status === 200 && b.name === "ordexago_return_code") || (r.status === 409 && /Connect WhatsApp/.test(b.message || "")), `HTTP ${r.status} ${b.message || b.status || ""}`);
+      }
       await pol({ portal: { enabled: !!keep.enabled, waTemplate: keep.waTemplate || "", emailCodes: keep.emailCodes !== false, title: keep.title || "" } });
     }
     /* ---- R7: returns analytics ---- */
