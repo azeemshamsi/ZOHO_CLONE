@@ -241,6 +241,9 @@ async function completeQc(r0, { by }) {
           : null;
       const g = await adj(good, "Return received (QC good)");
       const d = damaged.length ? await adj(damaged, "Return received (QC damaged)", (await damagedWarehouse(org))._id) : null;
+      // valued like today's credit-note stock (see InventoryAdjustment.returnIn)
+      const ids = [g, d].filter((x) => x && x._id).map((x) => x._id);
+      if (ids.length) await require("../../models/InventoryAdjustment").updateMany({ _id: { $in: ids } }, { $set: { returnIn: true } });
       res.stock = { at: new Date(), org: String(org), good: g ? g.referenceNumber || g.number || String(g._id) : "", damaged: d ? d.referenceNumber || d.number || String(d._id) : "" };
       await setResults(r._id, res);
     }

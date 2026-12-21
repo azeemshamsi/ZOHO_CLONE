@@ -148,6 +148,7 @@ function computeStock({
           seq: a.createdAt,
           qty: l.quantityAdjusted,
           rate: l.costPrice,
+          asReturn: !!a.returnIn,
           doc,
         });
       else if (l.quantityAdjusted < 0)
@@ -303,7 +304,7 @@ function computeStock({
         q += e.qty;
         v += e.cost;
       } else if (e.kind === "adjIn") {
-        unitCost = e.rate > 0 ? e.rate : rate;
+        unitCost = e.rate > 0 && !e.asReturn ? e.rate : rate;
         q += e.qty;
         v += e.qty * unitCost;
       } else if (e.kind === "creditNote") {
@@ -368,7 +369,8 @@ function computeStock({
       unitCost = e.qty ? e.cost / e.qty : 0;
       stockIn(s, e.qty, unitCost);
     } else if (e.kind === "adjIn") {
-      unitCost = e.rate || avg(s);
+      // a customer return (QC) comes back at the cost it last went out at, like a credit note
+      unitCost = e.asReturn ? (s.lastOutCost ?? avg(s)) : e.rate || avg(s);
       stockIn(s, e.qty, unitCost);
     } else if (e.kind === "creditNote") {
       unitCost = s.lastOutCost ?? avg(s);
