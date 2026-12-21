@@ -2548,7 +2548,26 @@ function WebsitePortal({ admin }) {
       <label className="small" style={{ display: "block", marginBottom: 10 }}>
         <input type="checkbox" disabled={!admin} checked={!!f.emailCodes} onChange={(e) => setF({ ...f, emailCodes: e.target.checked })} /> Send codes by email (when WhatsApp isn't set, or the customer typed their email)
       </label>
-      {admin && <button className="btn btn-primary" onClick={save}>Save Portal</button>}
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        {admin && <button className="btn btn-primary" onClick={save}>Save Portal</button>}
+        {admin && (
+          <button
+            className="btn"
+            onClick={async () => {
+              try {
+                const r = await api.post("/app-requests/portal/wa-template");
+                toast(r.data.status === "SANDBOX" ? "Test copy: template not sent to WhatsApp" : r.data.status === "EXISTS" ? `Using the existing template ${r.data.name}` : `Template ${r.data.name} sent to WhatsApp for approval (${r.data.status})`);
+                load();
+              } catch (e) {
+                toast(errMsg(e), "error");
+              }
+            }}
+          >
+            Create WhatsApp Code Template
+          </button>
+        )}
+      </div>
+      <p className="muted small">Makes an Authentication template on your WhatsApp ("123456 is your verification code…" with a Copy code button, valid 10 minutes) and sets it here. WhatsApp usually approves these within minutes; until then codes go by email.</p>
     </div>
   );
 }
