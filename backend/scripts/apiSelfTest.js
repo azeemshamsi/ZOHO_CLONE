@@ -309,6 +309,8 @@ async function main() {
       const r = await fetch(`http://127.0.0.1:${process.env.PORT || 8090}/api/app-requests${path}`, { method, headers: { authorization: `Bearer ${tok}`, "content-type": "application/json", "x-org": String(org._id) }, body: body ? JSON.stringify(body) : undefined });
       return { status: r.status, body: await r.json().catch(() => ({})) };
     };
+    // the step-by-step return checks below use the quality check; "scan closes the return" is checked on its own (go-live)
+    await staff("PUT", "/policy", { returns: { scanCloses: false } });
     const a1 = await staff("POST", `/returns/${rr.body.data.id}/approve`, { note: "Approved — pickup soon", refundMethod: "store_credit" });
     check("staff approve return (store credit decided)", a1.status === 200 && a1.body.status === "approved" && a1.body.decision.refundAmount === 8999, `HTTP ${a1.status} ${a1.body.message || ""}`);
     const a2 = await staff("POST", `/returns/${rr.body.data.id}/pickup_booked`, { courier: "Test Courier", awb: "RTEST1" });
@@ -856,7 +858,22 @@ async function main() {
           const why = [`stock value by document — scan: ${docDelta(d0, d1) || "none"} | QC: ${docDelta(d1, d2) || "none"}`, docOf(w.invoice), docOf(w.returnCreditNote), `CN lines ${JSON.stringify((cnW?.lineItems || []).map((l) => [l.name, l.quantity, String(l.item || "")]))}`, `CN date ${cnW?.date && new Date(cnW.date).toISOString()}`, docOf(a2.invoice), docOf(a2.returnCreditNote)].join(" · ");
           check("go-live: sale + RTO of a Shopify-synced product moves the trial balance the same via today's scan and via the quality check", dq.status === 200 && dW === dA, `scan ${dW} | QC ${dA} · QC HTTP ${dq.status} ${dq.body.message || ""} · ${why}`);
           check("go-live: …and the same stock back", s2.onHand - s1.onHand === s4.onHand - s3.onHand, `scan +${s2.onHand - s1.onHand} · QC +${s4.onHand - s3.onHand}`);
+          // 3) new returns on + "scan closes the return" (owner, 22 Dec): the scan alone finishes it, books as today
+          await staff("PUT", "/policy", { returns: { scanCloses: true } });
+          const oC = await mk(PH(18), "prepaid_cashfree", [{ sku: gsku, price: 1999, variantId: gvar }], 3 * 1440, ["from-app", "mobile-app"]);
+          await api2("POST", "/shopify/orders/invoice", { ids: [oC.id] });
+          const s5 = await gsv();
+          for (const to of ["shipped", "rto"]) await call("POST", `/sandbox/orders/${oC.id}/advance`, { body: { to, days_ago: 1 } });
+          await api2("POST", "/shopify/returns/scan", { codes: [oC.name] });
+          const c2 = await settled(oC.id);
+          const rC = (await staff("GET", `/returns-board?tab=all&q=${encodeURIComponent(oC.name)}`)).body.list?.[0];
+          const s6 = await gsv();
+          const t3 = await tb();
+          const dC = delta(t2, t3);
+          check("returns: \"scan closes the return\" — the scan alone finishes it: return completed, credit note, stock back", !!rC && rC.stage === "completed" && !!c2.returnCreditNote && s6.onHand - s5.onHand === 1, `${rC?.number} ${rC?.stage} · CN ${c2.returnCreditNote || "none"} · stock +${s6.onHand - s5.onHand} · ${c2.returnSync?.message || ""}`);
+          check("go-live: …and the books move exactly as today's scan", dC === dW, `scan today ${dW} | scan closes ${dC}`);
         } finally {
+          await staff("PUT", "/policy", { returns: { scanCloses: true } });
           await staff("PUT", "/switches", { newReturns: true });
           await ShopifyStore.updateOne({ organization: org._id }, { $set: { inventorySync: !!st0?.inventorySync } });
           await Item.updateOne({ _id: git._id }, { $set: { active: false } });

@@ -2471,6 +2471,35 @@ function ReturnsAnalytics() {
   );
 }
 
+// Owner (22 Dec): the scan closes a return like today — stock back and credit note at once — or leaves it for the QC.
+function ScanCloses({ admin }) {
+  const [on, setOn] = useState(null);
+  useEffect(() => {
+    api.get("/app-requests/policy").then((r) => setOn(r.data.returns?.scanCloses !== false));
+  }, []);
+  if (on === null) return null;
+  const save = async (v) => {
+    try {
+      await api.put("/app-requests/policy", { returns: { scanCloses: v } });
+      setOn(v);
+      toast("Saved");
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+  };
+  return (
+    <div className="card" style={{ marginBottom: 16 }}>
+      <h4 className="section-title" style={{ marginTop: 0 }}>Closing a return</h4>
+      <label className="small" style={{ display: "block", marginBottom: 6 }}>
+        <input type="radio" name="scanCloses" disabled={!admin} checked={on} onChange={() => save(true)} /> <b>Scan closes the return</b> (like today): scanning the parcel in Store → Returns puts every unit back in stock and makes the credit note at once.
+      </label>
+      <label className="small" style={{ display: "block" }}>
+        <input type="radio" name="scanCloses" disabled={!admin} checked={!on} onChange={() => save(false)} /> <b>Quality check first:</b> the scan only receives the parcel; staff check each unit (good / damaged / missing) and the QC puts stock back and makes the credit note.
+      </label>
+    </div>
+  );
+}
+
 // R6: the website return portal — customers request returns from the store's website with a one-time code.
 function WebsitePortal({ admin }) {
   const [f, setF] = useState(null);
@@ -2797,6 +2826,7 @@ export default function CustomerApp() {
       {tab === "analytics" && <ReturnsAnalytics />}
       {tab === "policy" && (
         <>
+          <ScanCloses admin={admin} />
           <WebsitePortal admin={admin} />
           <Policy admin={admin} />
         </>

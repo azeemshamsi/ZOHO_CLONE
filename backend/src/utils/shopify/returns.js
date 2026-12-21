@@ -242,6 +242,17 @@ async function markReturnClosed(ctx, order, store, { background = false, shopify
       .catch((e) => console.error(`[returns] close records for ${order.name}: ${e.message}`));
   const run = async () => {
     const r = await finishReturn(ctx, order, store, was, { shopifyDone, credit: !qcFlow });
+    // new returns process + "scan closes the return": stock back and credit note now, like today's scan
+    if (qcFlow) {
+      const done = await require("../returns/service").scanClose(order, { by: ctx.user?.name || "staff" });
+      const bad = done.filter((x) => !x.ok);
+      if (bad.length) r.warning = [r.warning, ...bad.map((x) => `${x.number}: ${x.error}`)].filter(Boolean).join(" · ");
+      const cn = (await require("../../models/ShopifyOrder").findById(order._id, { returnCreditNote: 1 }).lean())?.returnCreditNote;
+      if (cn && !r.creditNote) {
+        const c = await require("../../models/CreditNote").findById(cn, { number: 1 }).lean();
+        if (c) r.creditNote = c.number;
+      }
+    }
     order.returnSync = { state: r.error ? "error" : "done", message: [r.warning, r.error].filter(Boolean).join(" · "), creditNoteNumber: r.creditNote || order.returnSync?.creditNoteNumber || "", at: new Date(), was };
     order.markModified("returnSync");
     await order.save();
