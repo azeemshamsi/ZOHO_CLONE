@@ -145,6 +145,12 @@ export default function FlipkartSettings() {
               Re-check all SKUs
             </button>
           </div>
+          {st.finishedAt && !st.running && <div className="muted small">{st.checked || 0} Shopify SKUs checked against your Flipkart listings.</div>}
+          {st.unmatched?.length > 0 && (
+            <div className="text-amber small" style={{ marginTop: 4 }}>
+              {st.unmatched.length} SKU{st.unmatched.length > 1 ? "s" : ""} on your Flipkart orders {st.unmatched.length > 1 ? "aren't" : "isn't"} in Shopify, so {st.unmatched.length > 1 ? "their" : "its"} stock can't follow it — give the Shopify product the same SKU as on Flipkart: {st.unmatched.slice(0, 15).join(", ")}{st.unmatched.length > 15 ? "…" : ""}
+            </div>
+          )}
           {st.error && <div className="text-red small">Stock sync failed: {st.error}</div>}
           {st.errors?.length > 0 && (
             <details className="small">
