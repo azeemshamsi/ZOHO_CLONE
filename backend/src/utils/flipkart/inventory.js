@@ -57,7 +57,7 @@ async function lookupListings(acc, skus, errors = []) {
   for (let i = 0; i < skus.length; i += 10) {
     const chunk = skus.slice(i, i + 10);
     try {
-      const r = await call(acc, "GET", `/listings/v3/${chunk.map(encodeURIComponent).join(",")}`);
+      const r = await call(acc, "GET", `/sellers/listings/v3/${chunk.map(encodeURIComponent).join(",")}`);
       const avail = r.available || {};
       for (const sku of chunk) {
         const v = avail[sku];
@@ -123,7 +123,7 @@ async function syncStock(acc, { relist = false } = {}) {
       if (!chunk.length) continue;
       const body = Object.fromEntries(chunk.map((u) => [u.sku, { product_id: u.l.productId, locations: locs(u.l).map((id) => ({ id, inventory: u.qty })) }]));
       try {
-        const r = await call(acc, "POST", "/listings/v3/update/inventory", { body });
+        const r = await call(acc, "POST", "/sellers/listings/v3/update/inventory", { body });
         for (const u of chunk) {
           const res = r[u.sku] || {};
           if (!res.status || /success/i.test(res.status)) {
