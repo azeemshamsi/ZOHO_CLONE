@@ -1959,6 +1959,7 @@ router.post(
           ewayBill: Joi.string().trim().allow("").max(20),
           trackingUrl: Joi.string().trim().allow("").max(500),
           charge: Joi.number().min(0).max(1000000).allow(null, ""), // courier charge typed at booking (manual AWB / self-booked)
+          awbs: Joi.array().items(Joi.string().trim().allow("").max(60)).max(50), // one AWB per box (several boxes)
         }).default({}),
         invoiceFirst: Joi.boolean().default(false),
         skipCheck: Joi.boolean().default(false),
