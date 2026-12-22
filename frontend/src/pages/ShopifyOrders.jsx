@@ -2092,7 +2092,7 @@ function ReverseBox({ o, readOnly, onChanged }) {
       style={{ marginTop: 10 }}
     >
       <strong>Reverse pickup</strong> · {rv.courierName}{" "}
-      {rv.trackingUrl ? (
+      {/^https?:\/\//i.test(rv.trackingUrl || "") ? (
         <a href={rv.trackingUrl} target="_blank" rel="noreferrer">
           {rv.awb}
         </a>
@@ -3221,7 +3221,7 @@ function OrderModal({ id, couriers, onClose, onChanged, onShip, readOnly: roIn, 
                 </div>
                 <div>
                   AWB{" "}
-                  {sh.trackingUrl ? (
+                  {/^https?:\/\//i.test(sh.trackingUrl || "") ? (
                     <a href={sh.trackingUrl} target="_blank" rel="noreferrer">
                       {sh.awb}
                     </a>

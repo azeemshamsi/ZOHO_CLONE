@@ -1353,7 +1353,7 @@ const gativia = {
     });
     const d = data?.data || {};
     if (status >= 400 || data?.success === false || !d.awb_number) throw new Error(`GatiVia didn't book it (${status}): ${gvErr(data)}`);
-    return { awb: String(d.awb_number), courierName: d.courier_name || "GatiVia", trackingUrl: d.tracking_url || "", refs: { orderId: d.order_id, shipmentId: d.shipment_id, courierCode: d.courier_code || "", charge: d.shipping_cost ?? "" } };
+    return { awb: String(d.awb_number), courierName: d.courier_name || "GatiVia", trackingUrl: /^https?:\/\//i.test(d.tracking_url || "") ? d.tracking_url : "", refs: { orderId: d.order_id, shipmentId: d.shipment_id, courierCode: d.courier_code || "", charge: d.shipping_cost ?? "" } };
   },
   async track(acc, sh) {
     const { status, data } = await this.call(acc, `/shipments/${encodeURIComponent(sh.awb)}`);
