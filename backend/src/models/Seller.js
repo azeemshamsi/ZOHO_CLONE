@@ -19,6 +19,7 @@ const sellerSchema = new mongoose.Schema(
     pan: { type: String, default: "", uppercase: true, trim: true },
     rate: { type: Number, required: true, min: 0, max: 100 }, // purchase price % of sale value
     poFrom: { type: Date }, // only orders delivered on/after this date go on purchase orders (earlier ones were settled outside)
+    paidUpTo: { type: Date }, // orders PLACED on or before this day were paid outside OrdexaGo: never on a purchase order
     pickup: {
       name: { type: String, default: "" },
       phone: { type: String, default: "" },
