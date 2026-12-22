@@ -46,6 +46,7 @@ const sellerJoi = Joi.object({
     .label("Brands (Shopify vendor)"),
   rate: Joi.number().min(0).max(100).required().label("Purchase rate %"),
   poFrom: Joi.date().allow(null, "").label("Purchase orders from"),
+  paidUpTo: Joi.date().allow(null, "").label("Paid outside OrdexaGo up to"),
   contactName: Joi.string().allow("").max(100),
   email: Joi.string().email().allow("").label("Email"),
   phone: Joi.string().allow("").max(20),
@@ -141,7 +142,7 @@ router.get(
             deliveredUnsettled: mine.filter(
               (o) =>
                 o.status === "delivered" &&
-                (!s.poFrom || S.deliveredOn(o) >= s.poFrom) &&
+                S.poEligible(s, o) &&
                 !(o.sellerSettled || []).some((x) => String(x.seller) === id),
             ).length,
             penaltiesPending: penalties
@@ -289,6 +290,7 @@ router.put(
     if (!s) throw new HttpError(404, "Seller not found");
     await checkBrands(req.storeOrg, d.brands, s._id);
     if (d.poFrom === "") d.poFrom = null;
+    if (d.paidUpTo === "") d.paidUpTo = null;
     const addrChanged = ["address", "city", "state", "pincode", "phone"].some(
       (k) => (d.pickup?.[k] || "") !== (s.pickup?.[k] || ""),
     );
@@ -396,6 +398,7 @@ router.get(
       month,
       label: S.monthRange(month).label,
       poFrom: s.poFrom,
+      paidUpTo: s.paidUpTo,
       rows,
       excluded,
     });

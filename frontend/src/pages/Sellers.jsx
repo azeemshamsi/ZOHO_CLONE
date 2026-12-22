@@ -238,6 +238,7 @@ function SellerForm({ seller, onClose, onSaved }) {
     brands: seller.brands || [],
     rate: seller.rate ?? "",
     poFrom: seller.poFrom ? isoDate(seller.poFrom) : "",
+    paidUpTo: seller.paidUpTo ? isoDate(seller.paidUpTo) : "",
     contactName: seller.contactName || "",
     email: seller.email || "",
     phone: seller.phone || "",
@@ -286,6 +287,7 @@ function SellerForm({ seller, onClose, onSaved }) {
       const body = {
         ...f,
         poFrom: f.poFrom || null,
+        paidUpTo: f.paidUpTo || null,
         brands: brand.trim() ? [...f.brands, brand.trim()] : f.brands,
         rate: Number(f.rate),
       };
@@ -418,6 +420,17 @@ function SellerForm({ seller, onClose, onSaved }) {
             type="date"
             value={f.poFrom}
             onChange={set("poFrom")}
+            style={{ maxWidth: 220 }}
+          />
+        </Field>
+        <Field
+          label="Paid outside OrdexaGo up to (order date)"
+          hint="Orders placed on or before this date were already paid to the seller, so they never go on a purchase order — even if marked delivered later."
+        >
+          <input
+            type="date"
+            value={f.paidUpTo}
+            onChange={set("paidUpTo")}
             style={{ maxWidth: 220 }}
           />
         </Field>
