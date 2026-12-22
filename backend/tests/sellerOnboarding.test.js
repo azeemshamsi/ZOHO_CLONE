@@ -467,3 +467,13 @@ test("listing file: the seller gives only the transfer price; the draft price co
   assert.deepStrictEqual(problems, []);
   assert.deepStrictEqual([products[0].variants[0].cost, products[0].variants[0].price, products[0].variants[0].compareAtPrice], [6000, 12000, null]);
 });
+
+test("seller 'paid up to' keeps orders placed by that day off purchase orders, even when delivered later", () => {
+  const S = require("../src/utils/sellers");
+  const seller = { poFrom: new Date("2026-09-30T18:30:00Z"), paidUpTo: new Date("2026-10-31T00:00:00Z") };
+  const o = (placed, delivered) => ({ orderDate: new Date(placed), deliveredAt: new Date(delivered) });
+  assert.equal(S.poEligible(seller, o("2026-10-31T18:00:00Z", "2026-12-10")), false); // 31 Oct 11:30 pm IST
+  assert.equal(S.poEligible(seller, o("2026-10-31T18:31:00Z", "2026-12-10")), true); // 1 Nov IST
+  assert.equal(S.poEligible({ poFrom: seller.poFrom }, o("2026-10-01", "2026-12-10")), true);
+  assert.equal(S.poEligible(seller, o("2026-11-05", "2026-09-20")), false); // delivered before PO start
+});

@@ -220,6 +220,19 @@ const prevMonth = (d = new Date()) => {
   return `${y}-${String(m).padStart(2, "0")}`;
 };
 const deliveredOn = (o) => o.deliveredAt || o.statusChangedAt || null;
+// Can this delivered order go on the seller's purchase order? Delivered on/after poFrom, and placed after the
+// seller's "paid up to" day (orders placed by then were paid outside OrdexaGo, even when marked delivered later).
+function poEligible(seller, o) {
+  const d = deliveredOn(o);
+  if (!d || (seller.poFrom && d < seller.poFrom)) return false;
+  if (seller.paidUpTo && o.orderDate) {
+    // The end of that day in India, whether the date was saved as UTC or IST midnight.
+    const day = new Date(new Date(seller.paidUpTo).getTime() + IST).toISOString().slice(0, 10);
+    const end = Date.parse(`${day}T00:00:00Z`) + 86400000 - IST;
+    if (new Date(o.orderDate).getTime() < end) return false;
+  }
+  return true;
+}
 
 // What we owe a seller for one order line: the product's cost price in Shopify (Cost per item, our purchase price
 // from the seller, GST included) when it has one, else rate% of the sale price incl. GST, before our discounts.
@@ -318,7 +331,7 @@ async function runMonthly(storeOrg, month, user, { sellerId, dryRun = false, cre
   for (const seller of sellers) {
     const unsettled = (await ShopifyOrder.find({ organization: storeOrg, sellers: seller._id, status: "delivered" }).lean()).filter((o) => {
       const d = deliveredOn(o);
-      return d && d <= to && (!seller.poFrom || d >= seller.poFrom) && !(o.sellerSettled || []).some((x) => String(x.seller) === String(seller._id));
+      return d && d <= to && poEligible(seller, o) && !(o.sellerSettled || []).some((x) => String(x.seller) === String(seller._id));
     });
     const orders = unsettled.filter((o) => deliveredOn(o) <= ripe);
     const waiting = unsettled.length - orders.length; // delivered less than 7 days ago: next month's PO
@@ -559,7 +572,7 @@ async function pendingOrders(seller, month) {
   const brands = new Set(seller.brands.map(norm));
   const list = (await ShopifyOrder.find({ organization: seller.organization, sellers: seller._id, status: "delivered" }).lean()).filter((o) => {
     const d = deliveredOn(o);
-    return d && d <= to && (!seller.poFrom || d >= seller.poFrom) && !(o.sellerSettled || []).some((x) => String(x.seller) === String(seller._id));
+    return d && d <= to && poEligible(seller, o) && !(o.sellerSettled || []).some((x) => String(x.seller) === String(seller._id));
   });
   const costs = await costsFor(seller.organization, list.flatMap((o) => o.lines || []));
   return list
@@ -570,4 +583,5 @@ async function pendingOrders(seller, month) {
     .sort((a, b) => new Date(a.deliveredAt) - new Date(b.deliveredAt));
 }
 
-module.exports = { locationOf, releasePo, releaseDeletedPos, orderForPo, settleOnPo, pendingOrders, HOLD_DAYS, norm, brandMap, clearCache, sellerOfLine, sellersOfLines, assignAll, pickupFor, withPickup, pickupProblems, registerPickup, sellerProducts, setSellerStock, runMonthly, monthlyTick, monthRange, prevMonth, linePurchase, unitPurchase, priceNote, costsFor, lineValue, deliveredOn };
+module.exports = {
+  poEligible, locationOf, releasePo, releaseDeletedPos, orderForPo, settleOnPo, pendingOrders, HOLD_DAYS, norm, brandMap, clearCache, sellerOfLine, sellersOfLines, assignAll, pickupFor, withPickup, pickupProblems, registerPickup, sellerProducts, setSellerStock, runMonthly, monthlyTick, monthRange, prevMonth, linePurchase, unitPurchase, priceNote, costsFor, lineValue, deliveredOn };
