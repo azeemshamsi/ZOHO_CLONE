@@ -42,6 +42,8 @@ const flipkartAccountSchema = new mongoose.Schema(
       failed: { type: Number, default: 0 },
       error: { type: String, default: "" },
       errors: { type: [String], default: [] },
+      checked: { type: Number, default: 0 }, // Shopify SKUs checked
+      unmatched: { type: [String], default: [] }, // SKUs on Flipkart orders that Shopify doesn't have
     },
     // SKU → { productId (FSN), locations: [id], pushed: last quantity sent, at }. Refreshed daily.
     listings: { type: mongoose.Schema.Types.Mixed, default: {} },
