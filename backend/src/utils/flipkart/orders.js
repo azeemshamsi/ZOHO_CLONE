@@ -4,7 +4,8 @@
  * 15 minutes. Flipkart's state wins, except OrdexaGo's own "AWB scanned" mark.
  * Flipkart logistics (Ekart) orders: Pack → print Flipkart's label + invoice → Ready to Dispatch.
  * Self-ship orders: book with our own couriers; OrdexaGo then tells Flipkart the courier and AWB, and the delivery.
- * Books: Flipkart sales come in through the monthly Flipkart import, so these orders are never invoiced here.
+ * Books: with "Invoice Flipkart orders when they leave" on, each order is invoiced (own INV series) once it's shipped and
+ * the monthly Flipkart import skips it; otherwise Flipkart sales come in through the monthly import only.
  */
 const FlipkartAccount = require("../../models/FlipkartAccount");
 const ShopifyOrder = require("../../models/ShopifyOrder");
@@ -147,6 +148,7 @@ async function upsert(acc, storeOrg, s, details, cache = {}) {
     await linkItems(d, storeOrg, cache);
     await d.save();
     if (target !== "cancelled" && (!acc.reduceFrom || d.orderDate >= acc.reduceFrom)) await require("./inventory").takeFromShopify(acc, d).catch((e) => console.error(`[flipkart] Shopify stock for ${d.name}: ${e.message}`));
+    await require("./invoice").invoiceIfDue(d, acc);
     return { result: "created", doc: d };
   }
   doc.flipkart = { ...(doc.flipkart || {}), ...n.flipkart, ...(doc.flipkart?.selfShip != null && n.flipkart.selfShip == null ? { selfShip: doc.flipkart.selfShip } : {}) };
@@ -175,6 +177,8 @@ async function upsert(acc, storeOrg, s, details, cache = {}) {
   }
   await doc.save();
   if (doc.status === "cancelled" && was !== "cancelled" && ["new", "packed", "ready_to_ship"].includes(was)) await require("./inventory").giveBackToShopify(acc, doc).catch((e) => console.error(`[flipkart] Shopify stock back for ${doc.name}: ${e.message}`));
+  // Left the warehouse: its invoice (when OrdexaGo invoices Flipkart orders).
+  await require("./invoice").invoiceIfDue(doc, acc);
   return { result: "updated", doc };
 }
 

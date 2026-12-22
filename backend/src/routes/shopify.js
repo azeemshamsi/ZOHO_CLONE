@@ -1699,11 +1699,15 @@ router.post(
     for (const o of await ordersFor(req, d.ids)) {
       try {
         let r;
-        if (o.channel === "flipkart")
-          throw new Error(
-            "Flipkart sales come into the books with the monthly Flipkart import, not order by order",
-          );
-        if (o.channel === "amazon") {
+        if (o.channel === "flipkart") {
+          // Flipkart orders: in the company that connected Flipkart, its own INV series (only once they've left).
+          const acc = await require("../models/FlipkartAccount").findById(o.flipkart?.account);
+          if (!acc) throw new Error("Its Flipkart account isn't connected any more");
+          if (!acc.invoiceOrders) throw new Error("Flipkart sales come into the books with the monthly Flipkart import — turn on \"Invoice Flipkart orders when they leave\" in Store → Flipkart to invoice order by order");
+          if (String(acc.organization) !== String(req.org)) throw new Error("Flipkart orders are invoiced in the company that connected Flipkart — switch to that company");
+          if (!["shipped", "delivered"].includes(o.status)) throw new Error("Flipkart orders are invoiced once they've left (shipped)");
+          r = await require("../utils/flipkart/invoice").invoiceFlipkartOrder(o, acc, { user: req.user });
+        } else if (o.channel === "amazon") {
           // Amazon orders are invoiced in the company whose Amazon account they came from (its GSTIN).
           const acc = await AmazonAccount.findById(o.amazon?.account);
           if (!acc)

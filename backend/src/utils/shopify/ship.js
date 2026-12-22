@@ -1140,6 +1140,8 @@ async function trackOrder(order) {
   await pushShopifyEvents(order).catch((e) =>
     console.error(`[shopify] tracking events for ${order.name}: ${e.message}`),
   );
+  if (order.channel === "flipkart")
+    await require("../flipkart/invoice").invoiceIfDue(order).catch((e) => console.error(`[flipkart] invoice ${order.name}: ${e.message}`));
   if (order.channel === "flipkart" && order.status === "delivered")
     await require("../flipkart/orders")
       .reportDelivered(order)

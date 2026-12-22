@@ -189,6 +189,27 @@ async function finishReturn(ctx, order, store, was, { shopifyDone = false, credi
     out.warning = [out.warning, "Stock and the credit note follow the quality check (Customer App → Inwarding & QC)"].filter(Boolean).join(" · ");
     return out;
   }
+  // Flipkart order whose refund came in with the monthly import first (money-only credit note): the scan puts the
+  // stock back with a "Sales return" adjustment, once.
+  if (order.channel === "flipkart" && order.returnCreditNote && order.flipkart?.importedCn && !order.returnRestock?.adjustment) {
+    try {
+      const inv = order.invoice ? await Invoice.findById(order.invoice, { lineItems: 1, invoiceNumber: 1, organization: 1 }).lean() : null;
+      const lines = (inv?.lineItems || []).filter((l) => l.item).map((l) => ({ item: String(l.item), quantityAdjusted: l.quantity }));
+      if (lines.length) {
+        const claim = await ShopifyOrder.updateOne({ _id: order._id, "returnRestock.adjustment": { $exists: false } }, { $set: { returnRestock: { claimedAt: new Date() } } });
+        if (claim.modifiedCount) {
+          const { call } = require("../import/commit");
+          const day = new Date(Date.now() + 5.5 * 3600000).toISOString().slice(0, 10);
+          const adj = await call(require("../../routes/inventoryAdjustments"), "POST", "/", { ...ctx, org: inv.organization }, { mode: "quantity", date: day, reason: "Sales return", account: "cogs", status: "adjusted", reference: `Return ${order.name} (invoice ${inv.invoiceNumber}; credit note from the Flipkart import)`, lines });
+          order.returnRestock = { adjustment: String(adj._id), number: adj.referenceNumber || adj.number || "", at: new Date(), by: ctx.user?.name || "" };
+          out.warning = [out.warning, "Credit note came with the Flipkart import — stock put back now"].filter(Boolean).join(" · ");
+        }
+      }
+    } catch (e) {
+      out.error = `Stock not put back: ${e.message}`;
+    }
+    return out;
+  }
   let plan = null;
   if (order.invoice && !order.returnCreditNote) {
     const inv = await Invoice.findById(order.invoice).lean();
