@@ -3073,7 +3073,7 @@ router.get(
       }
       if (r.state !== "ready") throw new HttpError(409, r.message);
     }
-    // Flipkart logistics: Flipkart's own label + invoice.
+    // Flipkart logistics: Flipkart's own label (4x6), or the whole label + invoice page with ?full=1.
     if (
       o.channel === "flipkart" &&
       (!o.shipment?.account || o.shipment?.carrier === "flipkart")
@@ -3081,6 +3081,8 @@ router.get(
       let buf;
       try {
         buf = await require("../utils/flipkart/orders").label(o);
+        // 4x6: only Flipkart's label, cut out of its A4 label + invoice page (?full=1 for the whole page)
+        if (req.query.full !== "1") buf = await require("../utils/flipkart/labelCrop").labelOnly(buf);
       } catch (e) {
         throw new HttpError(400, e.message);
       }
