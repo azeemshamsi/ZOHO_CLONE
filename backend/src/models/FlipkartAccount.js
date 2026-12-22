@@ -44,9 +44,12 @@ const flipkartAccountSchema = new mongoose.Schema(
       errors: { type: [String], default: [] },
       checked: { type: Number, default: 0 }, // Shopify SKUs checked
       unmatched: { type: [String], default: [] }, // SKUs on Flipkart orders that Shopify doesn't have
+      suggestions: { type: mongoose.Schema.Types.Mixed, default: {} }, // unmatched Flipkart SKU → likely Shopify SKU
     },
     // SKU → { productId (FSN), locations: [id], pushed: last quantity sent, at }. Refreshed daily.
     listings: { type: mongoose.Schema.Types.Mixed, default: {} },
+    // Flipkart SKU → Shopify SKU, when the two differ (AFR3930A → AFR3930).
+    skuMap: { type: mongoose.Schema.Types.Mixed, default: {} },
     listingsAt: { type: Date },
   },
   {

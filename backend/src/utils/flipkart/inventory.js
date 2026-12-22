@@ -13,6 +13,17 @@ const { call } = require("./client");
 
 const storeFor = async (acc) => ShopifyStore.findOne({ organization: await require("./orders").storeOrgFor(acc.organization) });
 
+// Flipkart SKU → the Shopify SKU whose stock it follows (Flipkart settings → SKU links); same SKU when not linked.
+const shopSkuOf = (acc, sku) => String((acc.skuMap || {})[sku] || sku).trim();
+
+// A likely Shopify SKU for a Flipkart SKU: the longest Shopify SKU that it starts with (AFR3930A → AFR3930).
+function suggestFor(fk, stock) {
+  const up = fk.toUpperCase();
+  let best = "";
+  for (const k of stock.keys()) if (k.length >= 4 && k.length > best.length && up.startsWith(k.toUpperCase())) best = k;
+  return best;
+}
+
 async function locationOf(store) {
   if (store.locationId) return store.locationId;
   const locs = await require("../shopify/inventory").locations(store);
@@ -26,7 +37,7 @@ async function shopifyStock(store) {
   const out = new Map();
   let after = null;
   for (let page = 0; page < 200; page++) {
-    const d = await gql(store, `query($after: String) { productVariants(first: 250, after: $after, query: "sku:*") { pageInfo { hasNextPage endCursor } nodes { sku inventoryQuantity inventoryItem { tracked } product { status } } } }`, { after });
+    const d = await gql(store, `query($after: String) { productVariants(first: 250, after: $after) { pageInfo { hasNextPage endCursor } nodes { sku inventoryQuantity inventoryItem { tracked } product { status } } } }`, { after });
     for (const v of d.productVariants?.nodes || []) {
       const sku = String(v.sku || "").trim();
       if (!sku) continue;
@@ -94,14 +105,17 @@ async function syncStock(acc, { relist = false } = {}) {
         if (sku && l.productId && !orderSkus.has(sku)) orderSkus.set(sku, l.productId);
       }
     for (const [sku, fsn] of orderSkus)
-      if (stock.has(sku) && !listings[sku]?.productId) listings[sku] = { productId: fsn, locations: [], fromOrders: true };
+      if (stock.has(shopSkuOf(acc, sku)) && !listings[sku]?.productId) listings[sku] = { productId: fsn, locations: [], fromOrders: true };
     acc.stock.checked = stock.size;
-    acc.stock.unmatched = [...orderSkus.keys()].filter((sku) => !stock.has(sku)).slice(0, 50);
+    const missing = [...orderSkus.keys()].filter((sku) => !stock.has(shopSkuOf(acc, sku)));
+    acc.stock.unmatched = missing.slice(0, 100);
+    acc.stock.suggestions = Object.fromEntries(missing.slice(0, 100).map((sku) => [sku, suggestFor(sku, stock)]).filter(([, v]) => v));
     acc.stock.errors.push(...lookupErrors);
     const buffer = Number(acc.stockBuffer) || 0;
-    const todo = Object.entries(listings).filter(([sku, l]) => l?.productId && stock.has(sku) && stock.get(sku).tracked);
+    const src = (sku) => stock.get(shopSkuOf(acc, sku));
+    const todo = Object.entries(listings).filter(([sku, l]) => l?.productId && src(sku) && src(sku).tracked);
     const updates = todo
-      .map(([sku, l]) => ({ sku, l, qty: stock.get(sku).active ? Math.max(0, stock.get(sku).qty - buffer) : 0 }))
+      .map(([sku, l]) => ({ sku, l, qty: src(sku).active ? Math.max(0, src(sku).qty - buffer) : 0 }))
       .filter((u) => u.l.pushed !== u.qty || relist);
     const locs = (l) => (l.locations?.length ? l.locations : acc.locationId ? [acc.locationId] : []);
     for (let i = 0; i < updates.length; i += 10) {
@@ -151,13 +165,13 @@ async function adjustShopify(acc, order, sign, note) {
   const store = await storeFor(acc);
   if (!store) return;
   const { gql } = require("../shopify/client");
-  const skus = [...new Set(order.lines.filter((l) => l.sku && l.quantity > 0).map((l) => l.sku))];
+  const skus = [...new Set(order.lines.filter((l) => l.sku && l.quantity > 0).map((l) => shopSkuOf(acc, l.sku)))];
   if (!skus.length) return;
   const q = skus.map((s) => `sku:"${s.replace(/"/g, '\\"')}"`).join(" OR ");
   const d = await gql(store, `query($q: String) { productVariants(first: 50, query: $q) { nodes { sku inventoryItem { id tracked } } } }`, { q });
   const bySku = new Map((d.productVariants?.nodes || []).filter((v) => v.inventoryItem?.tracked !== false).map((v) => [v.sku, v.inventoryItem.id]));
   const loc = await locationOf(store);
-  const changes = order.lines.filter((l) => bySku.has(l.sku) && l.quantity > 0).map((l) => ({ inventoryItemId: bySku.get(l.sku), locationId: loc, delta: sign * l.quantity }));
+  const changes = order.lines.filter((l) => bySku.has(shopSkuOf(acc, l.sku)) && l.quantity > 0).map((l) => ({ inventoryItemId: bySku.get(shopSkuOf(acc, l.sku)), locationId: loc, delta: sign * l.quantity }));
   if (!changes.length) return;
   const r = await gql(store, `mutation($input: InventoryAdjustQuantitiesInput!) { inventoryAdjustQuantities(input: $input) @idempotent(key: "${crypto.randomUUID()}") { userErrors { message } } }`, {
     input: { name: "available", reason: "correction", referenceDocumentUri: `ordexago://flipkart/${order.flipkart?.shipmentId}/${note}`, changes },
