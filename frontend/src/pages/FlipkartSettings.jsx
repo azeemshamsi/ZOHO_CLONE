@@ -62,6 +62,7 @@ export default function FlipkartSettings() {
       stockBuffer: x?.stockBuffer ?? 0,
       reduceShopify: x?.reduceShopify !== false,
       selfShipPartners: x?.selfShipPartners || {},
+      invoiceOrders: !!x?.invoiceOrders,
     });
   };
   const load = () => api.get("/flipkart-orders/account").then((r) => (fill(r.data), r.data));
@@ -229,8 +230,13 @@ export default function FlipkartSettings() {
         </div>
 
         <h4 className="section-title">Books</h4>
-        <p className="small muted" style={{ marginTop: 0 }}>
-          Flipkart orders aren't invoiced one by one here: Flipkart's sales go into the books with the monthly import in Sales → Flipkart Sales.
+        <label className="checkbox">
+          <input type="checkbox" checked={!!f.invoiceOrders} onChange={set("invoiceOrders")} /> Invoice Flipkart orders when they leave (shipped)
+        </label>
+        <p className="small muted" style={{ marginTop: 4 }}>
+          {f.invoiceOrders
+            ? <>Each order placed {a?.invoiceFrom ? `from ${new Date(a.invoiceFrom).toLocaleDateString("en-IN")}` : "from today"} gets an invoice in this company's own INV series (party Flipkart SRE) as soon as Flipkart marks it shipped or your courier picks it up — stock goes out on it. A returned or RTO parcel scanned back makes its credit note with the stock. The monthly import in Sales → Flipkart Sales then only adds what's missing: other orders, cash back, and refunds not scanned yet (money only; the stock comes back at the scan).</>
+            : "Off: Flipkart's sales go into the books with the monthly import in Sales → Flipkart Sales."}
         </p>
 
         <div className="form-actions">

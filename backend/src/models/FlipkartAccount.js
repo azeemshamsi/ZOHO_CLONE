@@ -50,6 +50,10 @@ const flipkartAccountSchema = new mongoose.Schema(
     listings: { type: mongoose.Schema.Types.Mixed, default: {} },
     // Flipkart SKU → Shopify SKU, when the two differ (AFR3930A → AFR3930).
     skuMap: { type: mongoose.Schema.Types.Mixed, default: {} },
+    // Books: invoice each order (own INV series) when it leaves, for orders placed from invoiceFrom; sales ledger id (blank = "Flipkart Sales" / Store ledgers).
+    invoiceOrders: { type: Boolean, default: false },
+    invoiceFrom: { type: Date },
+    ledger: { type: String, default: "" },
     listingsAt: { type: Date },
   },
   {

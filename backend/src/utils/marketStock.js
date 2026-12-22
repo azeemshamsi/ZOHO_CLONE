@@ -209,6 +209,8 @@ async function preview(org, files, { ownWarehouses, source = "amazon" } = {}) {
   // Orders already in OrdexaGo's order list (marketplace API): their stock moves there, not here.
   const ShopifyOrder = require("../models/ShopifyOrder");
   const inApp = new Set((await ShopifyOrder.find({ shopifyId: { $in: orderIds.map((x) => `${source}:${x}`) } }, { shopifyId: 1 }).lean()).map((x) => x.shopifyId.slice(source.length + 1)));
+  // Flipkart orders invoiced when they left (Flipkart connection): their stock went out on that invoice.
+  if (source === "flipkart") for (const k of (await require("./import/amazonImport").flipkartApiOrders(org, orderIds)).keys()) inApp.add(k);
   const byKey = new Map(existing.map((l) => [l.key, { ...l, id: String(l._id) }]));
   const skipped = { otherGstin: {}, marketWarehouse: {}, already: 0, cancelNotCounted: 0, refundNotCounted: 0, refundAlready: 0, other: 0 };
   const unmatched = new Map();
