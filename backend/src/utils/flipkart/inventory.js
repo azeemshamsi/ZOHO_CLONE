@@ -8,6 +8,7 @@
 const crypto = require("crypto");
 const FlipkartAccount = require("../../models/FlipkartAccount");
 const ShopifyStore = require("../../models/ShopifyStore");
+const ShopifyOrder = require("../../models/ShopifyOrder");
 const { call } = require("./client");
 
 const storeFor = async (acc) => ShopifyStore.findOne({ organization: await require("./orders").storeOrgFor(acc.organization) });
@@ -40,7 +41,7 @@ async function shopifyStock(store) {
 }
 
 // Which SKUs are listed on Flipkart: { sku: { productId, locations: [ids] } | null }.
-async function lookupListings(acc, skus) {
+async function lookupListings(acc, skus, errors = []) {
   const found = {};
   for (let i = 0; i < skus.length; i += 10) {
     const chunk = skus.slice(i, i + 10);
@@ -58,6 +59,7 @@ async function lookupListings(acc, skus) {
       }
     } catch (e) {
       if (e.status === 401 || /token/i.test(e.message)) throw e;
+      if (errors.length < 3) errors.push(`Listing check (${chunk[0]}…): ${e.message}`);
       for (const sku of chunk) found[sku] = found[sku] ?? undefined;
     }
   }
@@ -74,14 +76,28 @@ async function syncStock(acc, { relist = false } = {}) {
     const listings = { ...(acc.listings || {}) };
     const stale = relist || !acc.listingsAt || Date.now() - acc.listingsAt > 86400000;
     const toCheck = [...stock.keys()].filter((sku) => stale || !(sku in listings));
+    const lookupErrors = [];
     if (toCheck.length) {
-      const found = await lookupListings(acc, toCheck);
+      const found = await lookupListings(acc, toCheck, lookupErrors);
       for (const [sku, v] of Object.entries(found)) {
         if (v === undefined) continue;
         listings[sku] = v ? { ...(listings[sku] || {}), ...v } : null;
       }
       if (stale) acc.listingsAt = new Date();
     }
+    // SKUs sold on Flipkart (from its orders, with the FSN): listed for sure, even when the listing check misses them.
+    const orderSkus = new Map();
+    const storeOrg = await require("./orders").storeOrgFor(acc.organization);
+    for (const o of await ShopifyOrder.find({ organization: storeOrg, channel: "flipkart" }, { lines: 1 }).lean())
+      for (const l of o.lines || []) {
+        const sku = String(l.sku || "").trim();
+        if (sku && l.productId && !orderSkus.has(sku)) orderSkus.set(sku, l.productId);
+      }
+    for (const [sku, fsn] of orderSkus)
+      if (stock.has(sku) && !listings[sku]?.productId) listings[sku] = { productId: fsn, locations: [], fromOrders: true };
+    acc.stock.checked = stock.size;
+    acc.stock.unmatched = [...orderSkus.keys()].filter((sku) => !stock.has(sku)).slice(0, 50);
+    acc.stock.errors.push(...lookupErrors);
     const buffer = Number(acc.stockBuffer) || 0;
     const todo = Object.entries(listings).filter(([sku, l]) => l?.productId && stock.has(sku) && stock.get(sku).tracked);
     const updates = todo
