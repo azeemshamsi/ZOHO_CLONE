@@ -621,6 +621,10 @@ function boxViews(order) {
 const allShipments = (order) =>
   [order.shipment, ...(order.extraShipments || [])].filter((x) => x?.awb);
 
+// Shopify takes only a full web address as the tracking link (GatiVia gives a relative one): anything else is left
+// out, and Shopify shows the courier and AWB without a link.
+const trackLink = (sh) => (/^https?:\/\/[^/\s]+/i.test(String(sh?.trackingUrl || "")) ? { url: String(sh.trackingUrl) } : {});
+
 async function fulfillInShopify(store, order, sh, lines = null) {
   if (lines?.length) return fulfillLines(store, order, sh, lines);
   const data = await gql(
@@ -644,7 +648,7 @@ async function fulfillInShopify(store, order, sh, lines = null) {
         trackingInfo: {
           company: sh.courierName,
           number: sh.awb,
-          ...(sh.trackingUrl ? { url: sh.trackingUrl } : {}),
+          ...trackLink(sh),
         },
       },
     },
@@ -663,7 +667,7 @@ async function retrackInShopify(store, order, sh) {
   const r = await gql(
     store,
     `mutation($id: ID!, $t: FulfillmentTrackingInput!, $n: Boolean) { fulfillmentTrackingInfoUpdate(fulfillmentId: $id, trackingInfoInput: $t, notifyCustomer: $n) { fulfillment { id } userErrors { message } } }`,
-    { id: f.id, t: { company: sh.courierName, number: sh.awb, ...(sh.trackingUrl ? { url: sh.trackingUrl } : {}) }, n: store.notifyCustomer !== false },
+    { id: f.id, t: { company: sh.courierName, number: sh.awb, ...trackLink(sh) }, n: store.notifyCustomer !== false },
   );
   const errs = r.fulfillmentTrackingInfoUpdate?.userErrors || [];
   if (errs.length) throw new Error(errs.map((e) => e.message).join("; "));
@@ -714,7 +718,7 @@ async function fulfillLines(store, order, sh, lines) {
         trackingInfo: {
           company: sh.courierName,
           number: sh.awb,
-          ...(sh.trackingUrl ? { url: sh.trackingUrl } : {}),
+          ...trackLink(sh),
         },
       },
     },
@@ -1110,6 +1114,25 @@ async function trackOrder(order) {
     // Marked shipped too early (booked, but the courier hasn't picked it up): back to Ready to Ship.
     order.status = "ready_to_ship";
     order.statusChangedAt = new Date();
+  }
+  // Booked, but marking it fulfilled in Shopify failed then: try again now (Refresh Tracking).
+  if (
+    /fulfilled in Shopify/.test(sh.error || "") &&
+    sh.shopifyFulfilled !== true &&
+    (!order.channel || order.channel === "shopify") &&
+    !(order.extraShipments || []).length &&
+    !["cancelled", "rto"].includes(order.status)
+  ) {
+    const store = await ShopifyStore.findOne({ organization: order.organization });
+    if (store?.fulfillInShopify) {
+      try {
+        const fl = (sh.lines || []).filter((l) => !(l.part > 1));
+        sh.shopifyFulfilled = await fulfillInShopify(store, order, sh, fl.length ? fl : null);
+        sh.error = String(sh.error || "").split(" · ").filter((x) => !/fulfilled in Shopify/.test(x)).join(" · ");
+      } catch (e) {
+        console.error(`[shopify] fulfil retry for ${order.name}: ${e.message}`);
+      }
+    }
   }
   order.markModified("shipment");
   await order.save();
