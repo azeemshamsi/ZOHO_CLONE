@@ -59,6 +59,8 @@ router.put(
         stockSync: Joi.boolean(),
         stockBuffer: Joi.number().integer().min(0).max(10000),
         reduceShopify: Joi.boolean(),
+        invoiceOrders: Joi.boolean(),
+        invoiceFrom: Joi.date().allow(null, ""),
         selfShipPartners: Joi.object().pattern(Joi.string(), Joi.object({ name: Joi.string().allow(""), code: Joi.string().allow("") })),
       }),
       req.body
@@ -68,6 +70,12 @@ router.put(
     const credsChanged = (d.appId && d.appId !== a.appId) || !!d.appSecret;
     for (const k of ["name", "appId", "locationId", "autoSync", "stockSync", "stockBuffer", "reduceShopify", "selfShipPartners"]) if (d[k] !== undefined) a[k] = d[k];
     if (d.appSecret) a.appSecret = d.appSecret;
+    if (d.invoiceOrders !== undefined) {
+      // Turned on: orders placed from today (or the date given) are invoiced when they leave; older ones stay with the monthly import.
+      if (d.invoiceOrders && !a.invoiceOrders) a.invoiceFrom = d.invoiceFrom || a.invoiceFrom || new Date(Date.parse(`${new Date(Date.now() + 5.5 * 3600000).toISOString().slice(0, 10)}T00:00:00Z`) - 5.5 * 3600000);
+      a.invoiceOrders = d.invoiceOrders;
+    }
+    if (d.invoiceFrom) a.invoiceFrom = d.invoiceFrom;
     if (d.syncFrom !== undefined) a.syncFrom = d.syncFrom || undefined;
     if (d.selfShipPartners) a.markModified("selfShipPartners");
     let firstConnect = false;

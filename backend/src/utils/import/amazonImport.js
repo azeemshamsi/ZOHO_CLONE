@@ -201,6 +201,8 @@ async function preview(org, files, source = "amazon") {
   const orderIds = [...new Set(docs.flatMap((d) => [...d.orders]))].filter(Boolean);
   const apiOrders = orderIds.length && S.key === "amazon" ? (await ShopifyOrder.find({ channel: "amazon", shopifyId: { $in: orderIds.map((x) => `amazon:${x}`) } }, { shopifyId: 1, invoice: 1, invoiceOrg: 1, returnCreditNote: 1 }).lean()).filter((x) => String(x.invoiceOrg) === String(org)) : [];
   const byOrder = new Map(apiOrders.map((x) => [x.shopifyId.slice(7), x]));
+  // Flipkart orders invoiced when they left (Flipkart connection): a shipment holds one or more Flipkart order IDs.
+  if (S.key === "flipkart" && orderIds.length) for (const [k, v] of await flipkartApiOrders(org, orderIds)) byOrder.set(k, v);
   const fromApi = (d) => {
     const os = [...d.orders].filter(Boolean);
     if (!os.length) return null;
@@ -261,6 +263,20 @@ const splitNo = (n) => {
   const m = String(n || "").match(/^(.*?)(\d+)$/);
   return m ? { prefix: m[1], n: Number(m[2]), width: m[2].length } : null;
 };
+// Flipkart order ID → the OrdexaGo order invoiced from the Flipkart connection (in this company).
+async function flipkartApiOrders(org, orderIds) {
+  const ShopifyOrder = require("../../models/ShopifyOrder");
+  const ids = [...new Set(orderIds.filter(Boolean))];
+  const out = new Map();
+  if (!ids.length) return out;
+  const list = await ShopifyOrder.find({ channel: "flipkart", invoice: { $exists: true, $ne: null }, $or: [{ name: { $in: ids } }, { "flipkart.items.orderId": { $in: ids } }] }, { name: 1, invoice: 1, invoiceOrg: 1, returnCreditNote: 1, "flipkart.items.orderId": 1 }).lean();
+  for (const o of list) {
+    if (String(o.invoiceOrg) !== String(org)) continue;
+    for (const id of new Set([o.name, ...(o.flipkart?.items || []).map((i) => i.orderId)])) if (id) out.set(String(id), o);
+  }
+  return out;
+}
+
 async function seriesFor(org, partyId) {
   const all = await Invoice.find({ organization: org }, { invoiceNumber: 1, customer: 1, importRef: 1 }).lean();
   const counts = {};
@@ -348,6 +364,9 @@ async function run(ctx, pl, docs, opts, job) {
   // Amazon order lines whose stock the daily upload already took out / put back: money only here (no stock twice).
   const MS = require("../marketStock");
   const daily = ["amazon", "flipkart", "pepperfry"].includes(S.key) ? await MS.handledLines(ctx.org, docs.flatMap((d) => d.lines.map((l) => l.orderId)), S.key) : new Set();
+  // Flipkart orders invoiced from the connection, whose return wasn't scanned yet: the credit note here is money-only
+  // (the stock comes back when the parcel is scanned) and becomes the order's return credit note.
+  const fkApi = S.key === "flipkart" ? await flipkartApiOrders(ctx.org, docs.flatMap((d) => d.lines.map((l) => l.orderId))) : new Map();
   const cache = new Map();
   // Invoices first, so credit notes can link to them.
   docs.sort((a, b) => (a.kind === b.kind ? a.date - b.date || String(a.number).localeCompare(String(b.number)) : a.kind === "invoice" ? -1 : 1));
@@ -386,7 +405,7 @@ async function run(ctx, pl, docs, opts, job) {
         // back on the parcel scan. Month-end import: lines the daily upload handled are money-only.
         const k = MS.lineKey(l.orderId, l.sku);
         const keep = opts.daily ? (d.kind === "invoice" ? opts.daily.invoiceCarry.has(k) : daily.has(k) ? opts.daily.cnCarry.has(k) : true) : !daily.has(k);
-        const viaDaily = l.kind === "product" && !keep;
+        const viaDaily = l.kind === "product" && (!keep || (d.kind === "creditNote" && fkApi.has(String(l.orderId || ""))));
         const it = l.kind === "product" ? match(l.sku) : null;
         const taxable = sign * l.taxable;
         return {
@@ -450,8 +469,15 @@ async function run(ctx, pl, docs, opts, job) {
         let inv = d.invoiceNumber ? await Invoice.findOne({ organization: ctx.org, invoiceNumber: ownOf.get(d.invoiceNumber) || d.invoiceNumber, customer: c._id }, { _id: 1, invoiceNumber: 1 }).lean() : null;
         // Invoice in our own series (imported earlier): found by the marketplace number kept as Reference#.
         if (!inv && d.invoiceNumber) inv = (await Invoice.find({ organization: ctx.org, orderNumber: d.invoiceNumber, customer: c._id }, { _id: 1, invoiceNumber: 1, importRef: 1 }).lean()).find((x) => String(x.importRef || "").startsWith(`${S.key}:`)) || null;
+        const apiOrder = [...(d.orders || [])].map((x) => fkApi.get(String(x))).find(Boolean) || null;
+        if (!inv && apiOrder) inv = await Invoice.findById(apiOrder.invoice, { _id: 1, invoiceNumber: 1 }).lean();
         const cn = await call(require("../../routes/creditNotes"), "POST", "/", ctx, { ...common, number: d.number, reference: d.invoiceNumber ? `${S.label} refund against ${inv && inv.invoiceNumber !== d.invoiceNumber ? `${inv.invoiceNumber} (${S.label} ${d.invoiceNumber})` : d.invoiceNumber}`.slice(0, 100) : `${S.label} ${d.events?.join(", ") || "return"}`.slice(0, 100), invoice: inv ? String(inv._id) : "", reason: `Sales return (${S.label})`, status: "open" });
         await CreditNote.updateOne({ _id: cn._id }, { $set: { importRef: ref } });
+        // The order's return credit note (money-only): the parcel scan then only puts the stock back.
+        if (apiOrder && !apiOrder.returnCreditNote) {
+          await require("../../models/ShopifyOrder").updateOne({ _id: apiOrder._id }, { $set: { returnCreditNote: cn._id, "flipkart.importedCn": true } });
+          apiOrder.returnCreditNote = cn._id;
+        }
         job.created.creditNotes++;
         (job.made ||= []).push({ kind: "creditNote", number: d.number, id: String(cn._id) });
       }
@@ -767,15 +793,28 @@ async function removeMonth(ctx, source, month, req) {
   const gstin = String(o.gstin || "").toUpperCase();
   const { invoices, creditNotes } = await imported(ctx.org, gstin, month, source);
   const out = { invoices: 0, creditNotes: 0, kept: [] };
+  // Documents made from orders (Amazon / Flipkart connection) were only tagged by the import: never removed with it.
+  const ShopifyOrder = require("../../models/ShopifyOrder");
+  const ids = [...invoices, ...creditNotes].map((x) => x._id);
+  const fromOrders = new Set((await ShopifyOrder.find({ $or: [{ invoice: { $in: ids } }, { returnCreditNote: { $in: ids } }] }, { invoice: 1, returnCreditNote: 1, "flipkart.importedCn": 1 }).lean()).flatMap((x) => [x.invoice, x.flipkart?.importedCn ? null : x.returnCreditNote]).filter(Boolean).map(String));
   for (const c of creditNotes) {
+    if (fromOrders.has(String(c._id))) {
+      out.kept.push({ number: c.number, message: "Made from the order in OrdexaGo — not removed" });
+      continue;
+    }
     try {
       await call(require("../../routes/creditNotes"), "DELETE", `/${c._id}`, ctx);
+      await ShopifyOrder.updateMany({ returnCreditNote: c._id }, { $unset: { returnCreditNote: 1, "flipkart.importedCn": 1 } });
       out.creditNotes++;
     } catch (e) {
       out.kept.push({ number: c.number, message: e.message });
     }
   }
   for (const i of invoices) {
+    if (fromOrders.has(String(i._id))) {
+      out.kept.push({ number: i.invoiceNumber, message: "Made from the order in OrdexaGo — not removed" });
+      continue;
+    }
     try {
       await call(require("../../routes/invoices"), "DELETE", `/${i._id}`, ctx);
       out.invoices++;
@@ -904,4 +943,4 @@ async function months(org, source = "amazon") {
   return { gstin: o?.gstin || "", months: [...by.values()].sort((a, b) => b.month.localeCompare(a.month)) };
 }
 
-module.exports = { runNow, removeMonth, reconcilePepperfry, reconcileFlipkart, b2bOnParty, moveB2b, preview, startImport, jobOf, reconcile, months, monthOfName, salesLedger, skuMatcher, ledgerName, keyFor, norm };
+module.exports = { flipkartApiOrders, seriesFor, runNow, removeMonth, reconcilePepperfry, reconcileFlipkart, b2bOnParty, moveB2b, preview, startImport, jobOf, reconcile, months, monthOfName, salesLedger, skuMatcher, ledgerName, keyFor, norm };
