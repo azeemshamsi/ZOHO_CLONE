@@ -20,6 +20,31 @@ router.get(
   })
 );
 
+// Flipkart SKU → Shopify SKU links ({ links: { "AFR3930A": "AFR3930", "OLD": "" } }; blank removes a link).
+router.put(
+  "/sku-links",
+  ah(async (req, res) => {
+    const d = validate(Joi.object({ links: Joi.object().pattern(Joi.string().trim().max(120), Joi.string().trim().max(120).allow("")).required() }), req.body);
+    const a = await FlipkartAccount.findOne({ organization: req.org });
+    if (!a) throw new HttpError(404, "Connect Flipkart first");
+    const map = { ...(a.skuMap || {}) };
+    for (const [fk, shop] of Object.entries(d.links)) {
+      if (!fk) continue;
+      if (shop && shop !== fk) map[fk] = shop;
+      else delete map[fk];
+    }
+    a.skuMap = map;
+    a.markModified("skuMap");
+    const linked = new Set(Object.keys(d.links).filter((k) => d.links[k]));
+    if (a.stock?.unmatched?.length) {
+      a.stock.unmatched = a.stock.unmatched.filter((k) => !linked.has(k));
+      a.markModified("stock");
+    }
+    await a.save();
+    res.send(a.toJSON());
+  })
+);
+
 router.put(
   "/account",
   ah(async (req, res) => {
@@ -171,7 +196,7 @@ router.moduleOf = function (req) {
   const p = req.path;
   if (p === "/account") return req.method === "GET" ? ["store_settings", "store_orders", "store_shipping"] : "store_settings";
   if (p === "/sync") return "store_orders";
-  if (p === "/stock-sync" || p === "/self-ship-vendors") return "store_settings";
+  if (p === "/stock-sync" || p === "/self-ship-vendors" || p === "/sku-links") return "store_settings";
   return "store_shipping";
 };
 module.exports = router;

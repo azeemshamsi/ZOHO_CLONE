@@ -146,11 +146,7 @@ export default function FlipkartSettings() {
             </button>
           </div>
           {st.finishedAt && !st.running && <div className="muted small">{st.checked || 0} Shopify SKUs checked against your Flipkart listings.</div>}
-          {st.unmatched?.length > 0 && (
-            <div className="text-amber small" style={{ marginTop: 4 }}>
-              {st.unmatched.length} SKU{st.unmatched.length > 1 ? "s" : ""} on your Flipkart orders {st.unmatched.length > 1 ? "aren't" : "isn't"} in Shopify, so {st.unmatched.length > 1 ? "their" : "its"} stock can't follow it — give the Shopify product the same SKU as on Flipkart: {st.unmatched.slice(0, 15).join(", ")}{st.unmatched.length > 15 ? "…" : ""}
-            </div>
-          )}
+          <SkuLinks a={a} onSaved={setA} />
           {st.error && <div className="text-red small">Stock sync failed: {st.error}</div>}
           {st.errors?.length > 0 && (
             <details className="small">
@@ -257,5 +253,80 @@ export default function FlipkartSettings() {
         </div>
       </form>
     </>
+  );
+}
+
+// Flipkart SKU → Shopify SKU links, for listings whose SKU differs from Shopify's (AFR3930A on Flipkart, AFR3930 in Shopify).
+function SkuLinks({ a, onSaved }) {
+  const st = a?.stock || {};
+  const map = a?.skuMap || {};
+  const sug = st.suggestions || {};
+  const [rows, setRows] = useState({});
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    setRows(Object.fromEntries((st.unmatched || []).map((k) => [k, sug[k] || ""])));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [JSON.stringify(st.unmatched), JSON.stringify(sug)]);
+  const save = async (links) => {
+    setBusy(true);
+    try {
+      const { data } = await api.put("/flipkart-orders/sku-links", { links });
+      onSaved(data);
+      toast("SKU links saved — Flipkart stock follows them from the next stock send");
+    } catch (e) {
+      toast(errMsg(e), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const linked = Object.entries(map);
+  const unmatched = st.unmatched || [];
+  if (!unmatched.length && !linked.length) return null;
+  return (
+    <div style={{ marginTop: 10 }}>
+      {unmatched.length > 0 && (
+        <div className="card" style={{ background: "var(--amber-bg, #fff8e6)", padding: 12 }}>
+          <div className="small" style={{ marginBottom: 8 }}>
+            <strong>{unmatched.length} Flipkart SKU{unmatched.length > 1 ? "s" : ""} not found in Shopify.</strong> Type the Shopify SKU each one should follow (suggestions are filled in — check them), then Save links. Leave blank to skip.
+          </div>
+          <table className="table small">
+            <thead>
+              <tr>
+                <th>Flipkart SKU</th>
+                <th>Shopify SKU</th>
+              </tr>
+            </thead>
+            <tbody>
+              {unmatched.map((k) => (
+                <tr key={k}>
+                  <td>{k}</td>
+                  <td>
+                    <input value={rows[k] ?? ""} placeholder="Shopify SKU" onChange={(e) => setRows({ ...rows, [k]: e.target.value })} style={{ maxWidth: 220 }} />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <button className="btn btn-sm btn-primary" disabled={busy || !Object.values(rows).some((v) => v.trim())} onClick={() => save(Object.fromEntries(Object.entries(rows).filter(([, v]) => v.trim())))}>
+            {busy ? "Saving…" : "Save links"}
+          </button>
+        </div>
+      )}
+      {linked.length > 0 && (
+        <details className="small" style={{ marginTop: 8 }}>
+          <summary>{linked.length} linked SKU{linked.length > 1 ? "s" : ""} (Flipkart → Shopify)</summary>
+          <ul>
+            {linked.map(([fk, shop]) => (
+              <li key={fk}>
+                {fk} → {shop}{" "}
+                <button className="btn btn-sm btn-ghost" disabled={busy} onClick={() => save({ [fk]: "" })}>
+                  Remove
+                </button>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </div>
   );
 }
