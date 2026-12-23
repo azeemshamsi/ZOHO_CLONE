@@ -16,7 +16,39 @@ router.get(
   "/account",
   ah(async (req, res) => {
     const a = await FlipkartAccount.findOne({ organization: req.org });
-    res.send(a ? a.toJSON() : null);
+    // other companies' Flipkart accounts processed here as inventory-only channels (Flipkart 2)
+    const linked = (await FlipkartAccount.find({ processOrg: req.org, inventoryOnly: true, connected: true }, { label: 1, organization: 1 }).lean()).map((x) => ({ id: x._id, label: x.label || "Flipkart 2" }));
+    res.send(a ? { ...a.toJSON(), linked } : linked.length ? { linked } : null);
+  })
+);
+
+// "Process this Flipkart account's orders in another company, inventory only" (Flipkart 2): the orders appear in that
+// company's Orders under the label, are never invoiced, and that company's stock goes out on one "Damaged goods"
+// adjustment per day (taken off again when a parcel is scanned back). Only orders placed from today. An admin of both
+// companies only. { processOrg: id | null, label }
+router.put(
+  "/process-in",
+  ah(async (req, res) => {
+    const d = validate(Joi.object({ processOrg: Joi.string().allow(null, ""), label: Joi.string().trim().max(40).allow("") }), req.body);
+    const a = await FlipkartAccount.findOne({ organization: req.org });
+    if (!a) throw new HttpError(404, "Connect Flipkart first");
+    const Membership = require("../models/Membership");
+    const admin = async (org) => req.user?.superadmin || (await Membership.exists({ user: req.user._id, organization: org, role: "admin", status: "active" }));
+    if (!(await admin(req.org))) throw new HttpError(403, "Only an admin can change this");
+    if (d.processOrg && String(d.processOrg) !== String(req.org)) {
+      if (!(await admin(d.processOrg))) throw new HttpError(403, "You can only choose a company where you're an admin");
+      if (!a.inventoryOnly || String(a.processOrg) !== String(d.processOrg)) a.inventoryFrom = new Date(Date.parse(`${new Date(Date.now() + 5.5 * 3600000).toISOString().slice(0, 10)}T00:00:00Z`) - 5.5 * 3600000);
+      a.processOrg = d.processOrg;
+      a.inventoryOnly = true;
+      a.label = d.label || "Flipkart 2";
+      a.invoiceOrders = false;
+    } else {
+      a.processOrg = undefined;
+      a.inventoryOnly = false;
+    }
+    await a.save();
+    require("../utils/shopify/orderIndex").forget(String(d.processOrg || req.org));
+    res.send(a.toJSON());
   })
 );
 
@@ -204,7 +236,7 @@ router.moduleOf = function (req) {
   const p = req.path;
   if (p === "/account") return req.method === "GET" ? ["store_settings", "store_orders", "store_shipping"] : "store_settings";
   if (p === "/sync") return "store_orders";
-  if (p === "/stock-sync" || p === "/self-ship-vendors" || p === "/sku-links") return "store_settings";
+  if (p === "/stock-sync" || p === "/self-ship-vendors" || p === "/sku-links" || p === "/process-in") return "store_settings";
   return "store_shipping";
 };
 module.exports = router;

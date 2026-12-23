@@ -175,6 +175,17 @@ async function creditNoteFor(ctx, order, store, { plan, restock: putBack = true,
 // The part that talks to Shopify and makes the credit note (slow: several network calls).
 async function finishReturn(ctx, order, store, was, { shopifyDone = false, credit = true } = {}) {
   const out = { warning: "" };
+  // Inventory-only Flipkart channel (Flipkart 2): no invoice / credit note — the units come off the day's stock-out
+  // adjustment they went out on.
+  if (require("../flipkart/stockOut").isInventoryOnly(order)) {
+    try {
+      const no = await require("../flipkart/stockOut").reverseStockOut(order);
+      if (no) out.warning = `Stock back: taken off adjustment ${no}`;
+    } catch (e) {
+      out.error = `Stock not put back: ${e.message}`;
+    }
+    return out;
+  }
   if (!shopifyDone && (order.channel || "shopify") === "shopify" && store?.connected && was !== "ready_to_ship")
     try {
       const id = order.shopifyReturnId || (await createInShopify(store, order, was === "rto" ? "RTO — returned by courier" : "Returned"));

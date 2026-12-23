@@ -211,6 +211,12 @@ async function completeQc(r0, { by }) {
     // the item on the order's invoice wins (the credit note uses the same one)
     for (const [k, v] of await invoiceItems(order)) items.set(k, v);
     const { call } = require("../import/commit");
+    // Inventory-only Flipkart channel (Flipkart 2): the units come off the day's stock-out adjustment instead.
+    if (!res.stock && require("../flipkart/stockOut").isInventoryOnly(order)) {
+      const no = await require("../flipkart/stockOut").reverseStockOut(order);
+      res.stock = { at: new Date(), org: String(org), good: no || "", damaged: "", note: "taken off the day's stock-out adjustment" };
+      await setResults(r._id, res);
+    }
     // 1. stock: good back to the main warehouse, damaged into the damaged-stock warehouse
     if (!res.stock) {
       const good = [];

@@ -40,7 +40,7 @@ async function nextOwnNumber(org, partyId) {
 
 // Should this order be invoiced now? Invoicing on, left (shipped / delivered), from the start date, not yet invoiced.
 function due(acc, order) {
-  if (!acc?.invoiceOrders || order.invoice || order.channel !== "flipkart") return false;
+  if (!acc?.invoiceOrders || acc.inventoryOnly || order.invoice || order.channel !== "flipkart") return false;
   if (!["shipped", "delivered"].includes(order.status)) return false;
   const from = acc.invoiceFrom ? new Date(acc.invoiceFrom) : null;
   const when = order.orderDate || order.createdAt;

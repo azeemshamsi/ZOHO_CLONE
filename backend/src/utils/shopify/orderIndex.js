@@ -19,7 +19,7 @@ function entryOf(o) {
     status: o.status,
     // Ready to ship with the AWB scanned (handed over, waiting for the courier's pickup scan): its own tab.
     tab: o.status === "ready_to_ship" && o.awbScannedAt ? "awb_scanned" : o.status,
-    channel: o.channel === "amazon" ? (o.amazon?.flex?.shipmentId ? "amazon_flex" : o.amazon?.easyShip ? "amazon_easyship" : "amazon_self") : o.channel === "flipkart" ? (o.flipkart?.selfShip ? "flipkart_self" : "flipkart_ekart") : o.channel === "other" ? `other:${String(o.marketplace || "other").toLowerCase()}` : "shopify",
+    channel: o.channel === "amazon" ? (o.amazon?.flex?.shipmentId ? "amazon_flex" : o.amazon?.easyShip ? "amazon_easyship" : "amazon_self") : o.channel === "flipkart" ? (o.flipkart?.inventoryOnly ? `flipkart2:${String(o.flipkart.label || "Flipkart 2").toLowerCase()}` : o.flipkart?.selfShip ? "flipkart_self" : "flipkart_ekart") : o.channel === "other" ? `other:${String(o.marketplace || "other").toLowerCase()}` : "shopify",
     orderDate: o.orderDate ? new Date(o.orderDate).getTime() : 0,
     paymentMode: o.paymentMode,
     financialStatus: o.financialStatus,
