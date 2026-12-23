@@ -132,7 +132,7 @@ function normalise(s, details, acc) {
 // Order lines → the company's products by SKU (Flipkart SKU, else its linked Shopify SKU); the product's picture
 // shows on the order (Flipkart sends none).
 async function linkItems(doc, orgId, cache, acc = null) {
-  if (doc.lines.every((l) => (l.item || !l.sku) && l.image)) return;
+  if (doc.lines.every((l) => (l.item || !l.sku) && (l.image || !l.sku))) return;
   const Item = require("../../models/Item");
   if (!cache.match) {
     cache.items = await Item.find({ organization: orgId, active: { $ne: false } }, { sku: 1, name: 1, image: 1, flipkartSkus: 1 }).lean();
@@ -144,7 +144,39 @@ async function linkItems(doc, orgId, cache, acc = null) {
     if (!l.item && l.sku) l.item = (cache.match(l.sku) || (map[l.sku] && cache.match(map[l.sku])))?._id;
     if (!l.image && l.item) l.image = cache.byId.get(String(l.item))?.image || "";
   }
+  // Still no picture: the Shopify product's picture for the same SKU (or its linked Shopify SKU).
+  const need = doc.lines.filter((l) => !l.image && l.sku);
+  if (need.length) {
+    try {
+      const pics = await shopifyPictures(orgId, need.map((l) => map[l.sku] || l.sku), cache);
+      for (const l of need) l.image = pics.get(String(map[l.sku] || l.sku).toUpperCase()) || "";
+    } catch (e) {
+      console.error(`[flipkart] pictures: ${e.message}`);
+    }
+  }
   doc.markModified("lines");
+}
+
+// SKU (upper case) → picture URL from the company's Shopify store (variant image, else the product's).
+async function shopifyPictures(orgId, skus, cache) {
+  cache.pics = cache.pics || new Map();
+  const todo = [...new Set(skus.map((x) => String(x).trim()).filter((x) => x && !cache.pics.has(x.toUpperCase())))];
+  if (todo.length) {
+    if (cache.store === undefined) cache.store = await require("../../models/ShopifyStore").findOne({ organization: orgId, connected: true });
+    if (!cache.store) return cache.pics;
+    const { gql } = require("../shopify/client");
+    for (let i = 0; i < todo.length; i += 20) {
+      const chunk = todo.slice(i, i + 20);
+      const q = chunk.map((x) => `sku:${JSON.stringify(x)}`).join(" OR ");
+      const d = await gql(cache.store, `query($q: String) { productVariants(first: 50, query: $q) { nodes { sku image { url } product { featuredMedia { preview { image { url } } } } } } }`, { q });
+      for (const x of chunk) cache.pics.set(x.toUpperCase(), "");
+      for (const v of d.productVariants?.nodes || []) {
+        const url = v.image?.url || v.product?.featuredMedia?.preview?.image?.url || "";
+        if (v.sku && url) cache.pics.set(String(v.sku).trim().toUpperCase(), url);
+      }
+    }
+  }
+  return cache.pics;
 }
 
 // Flipkart's own courier (Ekart): its tracking number becomes the order's shipment.
