@@ -87,7 +87,7 @@ router.post(
 
 router.get(
   "/:id",
-  ah(async (req, res) => res.send(await findCN(req)))
+  ah(async (req, res) => { const d = await findCN(req); res.send({ ...(d.toJSON ? d.toJSON() : d), lineItems: await require("../utils/lineSkus").withSkus(d.lineItems || []) }); })
 );
 
 router.put(

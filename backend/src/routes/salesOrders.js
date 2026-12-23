@@ -59,7 +59,7 @@ router.post(
 
 router.get(
   "/:id",
-  ah(async (req, res) => res.send(await findSO(req)))
+  ah(async (req, res) => { const d = await findSO(req); res.send({ ...(d.toJSON ? d.toJSON() : d), lineItems: await require("../utils/lineSkus").withSkus(d.lineItems || []) }); })
 );
 
 router.put(
