@@ -3233,6 +3233,37 @@ router.post(
   }),
 );
 
+// WhatsApp consent taken by staff from the buyer (e.g. on the delivery call): needed before an Amazon buyer gets any
+// campaign, journey or Shopify customer record. GET = current state; POST { agreed } records it (kept in the consent log).
+router.get(
+  "/orders/:id/whatsapp-consent",
+  ah(async (req, res) => {
+    const o = await ShopifyOrder.findOne({ _id: req.params.id, organization: req.storeOrg }, { customer: 1, shippingAddress: 1 }).lean();
+    if (!o) throw new HttpError(404, "Order not found");
+    const { last10 } = require("../utils/marketing/phone");
+    const p = last10(o.customer?.phone) || last10(o.shippingAddress?.phone);
+    const c = p ? await require("../utils/marketing/contacts").consentOf(req.storeOrg, "whatsapp", p) : null;
+    res.send({ phone: p ? `******${p.slice(-4)}` : "", state: c?.state || "", source: c?.source || "", at: c?.at || null });
+  }),
+);
+router.post(
+  "/orders/:id/whatsapp-consent",
+  ah(async (req, res) => {
+    const d = validate(Joi.object({ agreed: Joi.boolean().required() }), req.body);
+    const o = await ShopifyOrder.findOne({ _id: req.params.id, organization: req.storeOrg });
+    if (!o) throw new HttpError(404, "Order not found");
+    const { last10 } = require("../utils/marketing/phone");
+    const p = last10(o.customer?.phone) || last10(o.shippingAddress?.phone);
+    if (!p) throw new HttpError(400, "This order has no mobile number");
+    const C = require("../utils/marketing/contacts");
+    await C.upsertContact(req.storeOrg, { phone: p, name: o.customer?.name || o.shippingAddress?.name || "", source: "staff" });
+    await C.setConsent(req.storeOrg, { channel: "whatsapp", value: p, state: d.agreed ? "granted" : "revoked", source: "staff", by: req.user?.name || "", note: `${d.agreed ? "Agreed" : "Said no"} to WhatsApp offers — ${o.channel || "shopify"} order ${o.name}` });
+    if (d.agreed) await require("../utils/shopify/marketCustomers").onOrder(o).catch(() => {});
+    await audit.log(req, "whatsapp_consent_recorded", { target: o.name, meta: { agreed: d.agreed } });
+    res.send({ ok: true, state: d.agreed ? "granted" : "revoked" });
+  }),
+);
+
 // Marketplace / manual-order buyers (not Amazon) with a mobile number → Shopify customers (no marketing consent).
 router.get(
   "/marketplace-customers",

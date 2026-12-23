@@ -40,8 +40,14 @@ const valueOf = (k, v) => (String(k || "").startsWith("text:") ? String(k).slice
 const istHour = (now) => new Date(now + 330 * MIN).getUTCHours();
 const quietOk = (j, now) => j?.quiet === false || (istHour(now) >= 9 && istHour(now) < 21);
 const phoneOf = (o) => [o.customer?.phone, o.shippingAddress?.phone, o.billingAddress?.phone].map(last10).find(Boolean) || "";
-// Every buyer with a mobile number, from any channel — except Amazon's (Amazon doesn't allow marketing to its buyers).
-const storeChannel = (o) => (o.channel || "shopify") !== "amazon";
+// Every buyer with a mobile number, from any channel. Amazon's only with their own WhatsApp consent (recorded by staff
+// or a START/HI reply) — Amazon doesn't allow marketing to its buyers otherwise.
+const storeChannel = (o, amazonOk) => (o.channel || "shopify") !== "amazon" || !!amazonOk?.has(phoneOf(o));
+async function amazonAllowed(org, o) {
+  if ((o.channel || "shopify") !== "amazon") return true;
+  const p = phoneOf(o);
+  return !!p && (await require("./contacts").consentOf(org, "whatsapp", p))?.state === "granted";
+}
 const stepsOf = (j) => (j?.steps || []).filter((s) => s && s.template && Number(s.afterMin) > 0);
 
 function varsOf(o, run, storeName, now = Date.now()) {
@@ -75,6 +81,7 @@ function templateOf(step, v, urlButtonIndex = 0, headerFormat = "") {
 // Build the phone → orders list once from every store order (paged by _id).
 async function buildContacts(storeOrg) {
   const map = new Map();
+  const amazonOk = await require("./audience").amazonConsented(storeOrg);
   let lastId = null;
   for (;;) {
     const q = { organization: storeOrg, ...(lastId ? { _id: { $gt: lastId } } : {}) };
@@ -82,7 +89,7 @@ async function buildContacts(storeOrg) {
     if (!page.length) break;
     lastId = page[page.length - 1]._id;
     for (const o of page) {
-      if (!storeChannel(o)) continue;
+      if (!storeChannel(o, amazonOk)) continue;
       const p = phoneOf(o);
       if (!p) continue;
       const at = new Date(o.orderDate || 0);
@@ -251,7 +258,7 @@ async function onOrder(doc, change) {
     for (const c of await configsFor(doc.organization)) await onDelivered(c, doc).catch((e) => console.error(`[journeys] delivered: ${e.message}`));
     return;
   }
-  if (!change?.isNew || !doc || !storeChannel(doc)) return;
+  if (!change?.isNew || !doc || !(await amazonAllowed(doc.organization, doc))) return;
   if (Date.now() - new Date(doc.orderDate || 0).getTime() > 2 * DAY) return; // an old order synced again
   const cfgs = await configsFor(doc.organization);
   if (!cfgs.length) {
