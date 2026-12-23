@@ -3218,7 +3218,7 @@ router.post(
     const cache = new Map();
     const orgOf = async (o) => {
       const id = String(o.invoiceOrg || req.org);
-      if (!cache.has(id)) cache.set(id, await Organization.findById(id));
+      if (!cache.has(id)) cache.set(id, await Organization.findById(id).select("+signatureImage"));
       return cache.get(id);
     };
     let pdf;

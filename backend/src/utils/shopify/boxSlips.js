@@ -91,10 +91,8 @@ async function boxSlipsPdf(orders, orgOf) {
       doc.font("b").fontSize(10).text(`Value of this box: ${P.money(values[b.index - 1])}`, L, doc.y, { width: W });
       doc.font("r").fontSize(8.5).fillColor("#6b7280").text(`${inv ? `Invoice ${inv.invoiceNumber}` : `Order ${order.name}`} total ${P.money(total)} (GST included) — goods sent in ${b.of} boxes; this challan goes with box ${b.index}.`, L, doc.y + 2, { width: W });
       doc.fillColor("#111827");
-      doc.y += 26;
-      doc.font("r").fontSize(8.5).text(`For ${org.name}`, L, doc.y, { width: W, align: "right" });
-      doc.y += 24;
-      doc.text("Authorised signatory", L, doc.y, { width: W, align: "right" });
+      doc.y += 10;
+      P.signatory(doc, org); // the company's signature, as on its invoices
     }
   }
   if (first) throw new Error("None of these orders is shipped in several boxes");
