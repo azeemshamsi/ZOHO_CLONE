@@ -76,6 +76,7 @@ const shopifyOrderSchema = new mongoose.Schema(
     financialStatus: String, // PAID, PENDING, REFUNDED…
     fulfillmentStatus: String, // UNFULFILLED, FULFILLED…
     cancelledAt: Date,
+    shopifyCustomerId: String, // marketplace / manual orders: the Shopify customer made for the buyer (or found by phone)
     cancelReason: String,
     paymentMode: {
       type: String,

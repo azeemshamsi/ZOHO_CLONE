@@ -588,10 +588,10 @@ export function Automations() {
 /* ====================================================================================================
  * Campaigns
  * ================================================================================================== */
-const EMPTY_AUD = { source: "orders", lastDays: "", notSinceDays: "", states: [], cities: "", skus: "", products: "", payment: "", minOrders: "", maxOrders: "", minSpend: "", maxSpend: "", tags: "", consent: "subscribed" };
+const EMPTY_AUD = { source: "orders", lastDays: "", notSinceDays: "", states: [], cities: "", skus: "", products: "", payment: "", minOrders: "", maxOrders: "", minSpend: "", maxSpend: "", tags: "", consent: "any" };
 const toList = (s) => (Array.isArray(s) ? s : String(s || "").split(",").map((x) => x.trim()).filter(Boolean));
 const num = (v) => (v === "" || v == null ? null : Number(v));
-const audBody = (a) => ({ source: a.source, lastDays: num(a.lastDays), notSinceDays: num(a.notSinceDays), states: a.states || [], cities: toList(a.cities), skus: toList(a.skus), products: toList(a.products), payment: a.payment || "", minOrders: num(a.minOrders), maxOrders: num(a.maxOrders), minSpend: num(a.minSpend), maxSpend: num(a.maxSpend), tags: toList(a.tags), consent: a.consent || "subscribed", rfm: a.rfm || [], segment: a.segment || "" });
+const audBody = (a) => ({ source: a.source, lastDays: num(a.lastDays), notSinceDays: num(a.notSinceDays), states: a.states || [], cities: toList(a.cities), skus: toList(a.skus), products: toList(a.products), payment: a.payment || "", minOrders: num(a.minOrders), maxOrders: num(a.maxOrders), minSpend: num(a.minSpend), maxSpend: num(a.maxSpend), tags: toList(a.tags), consent: a.consent || "any", rfm: a.rfm || [], segment: a.segment || "" });
 const audForm = (a = {}) => ({ ...EMPTY_AUD, rfm: [], segment: "", ...a, cities: toList(a.cities).join(", "), skus: toList(a.skus).join(", "), products: toList(a.products).join(", "), tags: toList(a.tags).join(", "), lastDays: a.lastDays ?? "", notSinceDays: a.notSinceDays ?? "", minOrders: a.minOrders ?? "", maxOrders: a.maxOrders ?? "", minSpend: a.minSpend ?? "", maxSpend: a.maxSpend ?? "" });
 const C_STATUS = { draft: "", scheduled: "pill-amber", running: "pill-amber", paused: "", done: "pill-green", cancelled: "pill-red", failed: "pill-red" };
 
@@ -629,8 +629,8 @@ function AudienceEditor({ channel, a, setA }) {
         </Field>
         <Field label="Consent" hint={channel === "whatsapp" ? "WhatsApp's rules: only message people who agreed to hear from you" : "Shopify's email-marketing consent"}>
           <select value={a.consent} onChange={set("consent")}>
+            <option value="any">Everyone with a number, except those who replied STOP / unsubscribed (Amazon buyers never)</option>
             <option value="subscribed">Only people subscribed in Shopify</option>
-            <option value="any">Everyone except unsubscribed / opted out</option>
           </select>
         </Field>
         <Field label="Ordered in the last … days"><input type="number" min="0" value={a.lastDays} onChange={set("lastDays")} /></Field>

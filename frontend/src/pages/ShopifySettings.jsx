@@ -2495,6 +2495,7 @@ export function ShopifySettings() {
       <Invoicing store={store} onSaved={saved} />
       <SalesLedgers />
       <InventorySync store={store} onSaved={saved} />
+      {store.connected && <MarketplaceCustomers />}
       <Rules
         key={JSON.stringify(store.rules).length}
         store={store}
@@ -2502,5 +2503,53 @@ export function ShopifySettings() {
       />
       <Couriers carriers={store.carriers} />
     </>
+  );
+}
+
+// Marketplace / manual-order buyers (not Amazon) with a mobile number → Shopify customers, so they can get store
+// credit and sign in on the website with their number. No marketing consent is set.
+function MarketplaceCustomers() {
+  const [d, setD] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const load = () => api.get("/shopify/marketplace-customers").then((r) => setD(r.data)).catch((e) => toast(errMsg(e), "error"));
+  useEffect(() => {
+    load();
+  }, []);
+  const post = async (body) => {
+    setBusy(true);
+    try {
+      const { data } = await api.post("/shopify/marketplace-customers", body);
+      if (data.result) {
+        const r = data.result;
+        toast(`${r.created} customers created in Shopify, ${r.found} already there${r.failed ? `, ${r.failed} failed: ${r.errors.join("; ")}` : ""}`, r.failed ? "error" : "success");
+      }
+      await load();
+    } catch (e) {
+      toast(errMsg(e), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (!d) return null;
+  return (
+    <div className="card form-card" style={{ marginTop: 18 }}>
+      <h3 className="section-title">Marketplace buyers as Shopify customers</h3>
+      <p className="muted small" style={{ marginTop: 0 }}>
+        Buyers of Flipkart, Pepperfry, Urban Ladder, WhatsApp and other orders entered here — not Amazon — who have a mobile number become Shopify customers (found by number first, else created with name, number, address and a channel tag). They can then get store credit and sign in on the website with their number. No marketing consent is set in Shopify.
+      </p>
+      <label className="check">
+        <input type="checkbox" checked={d.on} disabled={busy} onChange={(e) => post({ on: e.target.checked })} /> Make new marketplace buyers Shopify customers
+      </label>
+      {d.on && (
+        <div style={{ marginTop: 10 }}>
+          <span className="small">{d.buyers ? `${d.buyers} earlier buyers (${d.orders} orders) aren't in Shopify yet.` : "All earlier buyers are done."}</span>{" "}
+          {d.buyers > 0 && (
+            <button className="btn btn-sm" disabled={busy} onClick={() => post({ run: true })}>
+              {busy ? "Working…" : `Add the ${d.buyers} earlier buyers`}
+            </button>
+          )}
+        </div>
+      )}
+    </div>
   );
 }

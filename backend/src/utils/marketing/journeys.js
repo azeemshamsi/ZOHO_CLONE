@@ -40,7 +40,8 @@ const valueOf = (k, v) => (String(k || "").startsWith("text:") ? String(k).slice
 const istHour = (now) => new Date(now + 330 * MIN).getUTCHours();
 const quietOk = (j, now) => j?.quiet === false || (istHour(now) >= 9 && istHour(now) < 21);
 const phoneOf = (o) => [o.customer?.phone, o.shippingAddress?.phone, o.billingAddress?.phone].map(last10).find(Boolean) || "";
-const storeChannel = (o) => !["amazon", "flipkart"].includes(o.channel || "shopify");
+// Every buyer with a mobile number, from any channel — except Amazon's (Amazon doesn't allow marketing to its buyers).
+const storeChannel = (o) => (o.channel || "shopify") !== "amazon";
 const stepsOf = (j) => (j?.steps || []).filter((s) => s && s.template && Number(s.afterMin) > 0);
 
 function varsOf(o, run, storeName, now = Date.now()) {
