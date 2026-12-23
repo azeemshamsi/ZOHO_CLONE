@@ -11,7 +11,7 @@ const ShopifyStore = require("../../models/ShopifyStore");
 const ShopifyOrder = require("../../models/ShopifyOrder");
 const { call } = require("./client");
 
-const storeFor = async (acc) => ShopifyStore.findOne({ organization: await require("./orders").storeOrgFor(acc.organization) });
+const storeFor = async (acc) => ShopifyStore.findOne({ organization: await require("./orders").storeOrgFor(acc.processOrg || acc.organization) });
 
 // Flipkart SKU → the Shopify SKU whose stock it follows (Flipkart settings → SKU links); same SKU when not linked.
 const shopSkuOf = (acc, sku) => String((acc.skuMap || {})[sku] || sku).trim();
@@ -98,7 +98,7 @@ async function syncStock(acc, { relist = false } = {}) {
     }
     // SKUs sold on Flipkart (from its orders, with the FSN): listed for sure, even when the listing check misses them.
     const orderSkus = new Map();
-    const storeOrg = await require("./orders").storeOrgFor(acc.organization);
+    const storeOrg = await require("./orders").storeOrgFor(acc.processOrg || acc.organization);
     for (const o of await ShopifyOrder.find({ organization: storeOrg, channel: "flipkart" }, { lines: 1 }).lean())
       for (const l of o.lines || []) {
         const sku = String(l.sku || "").trim();

@@ -113,6 +113,7 @@ function normalise(s, details, acc) {
     lines,
     flipkart: {
       account: acc._id,
+      ...(acc.inventoryOnly ? { inventoryOnly: true, label: acc.label || "Flipkart 2" } : {}),
       shipmentId: s.shipmentId,
       orderId,
       state: stateOf(s),
@@ -199,6 +200,7 @@ async function upsert(acc, storeOrg, s, details, cache = {}) {
     await d.save();
     if (target !== "cancelled" && (!acc.reduceFrom || d.orderDate >= acc.reduceFrom)) await require("./inventory").takeFromShopify(acc, d).catch((e) => console.error(`[flipkart] Shopify stock for ${d.name}: ${e.message}`));
     await require("./invoice").invoiceIfDue(d, acc);
+    await require("./stockOut").stockOutIfDue(d, acc).catch((e) => console.error(`[flipkart] stock out ${d.name}: ${e.message}`));
     return { result: "created", doc: d };
   }
   doc.flipkart = { ...(doc.flipkart || {}), ...n.flipkart, ...(doc.flipkart?.selfShip != null && n.flipkart.selfShip == null ? { selfShip: doc.flipkart.selfShip } : {}) };
@@ -229,6 +231,8 @@ async function upsert(acc, storeOrg, s, details, cache = {}) {
   if (doc.status === "cancelled" && was !== "cancelled" && ["new", "packed", "ready_to_ship"].includes(was)) await require("./inventory").giveBackToShopify(acc, doc).catch((e) => console.error(`[flipkart] Shopify stock back for ${doc.name}: ${e.message}`));
   // Left the warehouse: its invoice (when OrdexaGo invoices Flipkart orders).
   await require("./invoice").invoiceIfDue(doc, acc);
+  // Inventory-only channel (Flipkart 2): left the warehouse → onto the day's stock-out adjustment.
+  await require("./stockOut").stockOutIfDue(doc, acc).catch((e) => console.error(`[flipkart] stock out ${doc.name}: ${e.message}`));
   return { result: "updated", doc };
 }
 
@@ -267,7 +271,7 @@ async function syncAccount(acc, { full = false } = {}) {
   await acc.save();
   const started = new Date();
   try {
-    const storeOrg = await storeOrgFor(acc.organization);
+    const storeOrg = await storeOrgFor(acc.processOrg || acc.organization);
     // No orders from this account yet (first run, or the first run found nothing): go back to "Bring in orders from".
     const none = !(await ShopifyOrder.exists({ organization: storeOrg, channel: "flipkart", "flipkart.account": acc._id }));
     const from = full || none || !acc.lastSyncAt ? acc.syncFrom || new Date(Date.now() - 7 * 86400000) : new Date(Math.min(acc.lastSyncAt.getTime() - 86400000, Date.now() - 3 * 86400000));

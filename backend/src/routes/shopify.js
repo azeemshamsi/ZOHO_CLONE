@@ -428,6 +428,9 @@ const LIST_FIELDS = {
   partBooked: 1,
   awbScannedAt: 1,
   "flipkart.selfShip": 1,
+  "flipkart.inventoryOnly": 1,
+  "flipkart.label": 1,
+  "flipkart.stockOut": 1,
   "flipkart.dispatchBy": 1,
   "flipkart.state": 1,
   returnStatus: 1,
@@ -1736,6 +1739,7 @@ router.post(
           // Flipkart orders: in the company that connected Flipkart, its own INV series (only once they've left).
           const acc = await require("../models/FlipkartAccount").findById(o.flipkart?.account);
           if (!acc) throw new Error("Its Flipkart account isn't connected any more");
+          if (acc.inventoryOnly) throw new Error(`${acc.label || "Flipkart 2"} is an inventory-only channel — its orders aren't invoiced here (stock goes out on the day's adjustment when they leave)`);
           if (!acc.invoiceOrders) throw new Error("Flipkart sales come into the books with the monthly Flipkart import — turn on \"Invoice Flipkart orders when they leave\" in Store → Flipkart to invoice order by order");
           if (String(acc.organization) !== String(req.org)) throw new Error("Flipkart orders are invoiced in the company that connected Flipkart — switch to that company");
           if (!["shipped", "delivered"].includes(o.status)) throw new Error("Flipkart orders are invoiced once they've left (shipped)");

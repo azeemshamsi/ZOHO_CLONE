@@ -1445,7 +1445,7 @@ const AmazonBadge = ({ o }) =>
     </span>
   ) : o.channel === "flipkart" ? (
     <span className="status status-sent" title="Flipkart order">
-      {o.flipkart?.selfShip ? "Flipkart · Self-ship" : "Flipkart"}
+      {o.flipkart?.inventoryOnly ? `${o.flipkart.label || "Flipkart 2"}${o.flipkart?.selfShip ? " · Self-ship" : ""}` : o.flipkart?.selfShip ? "Flipkart · Self-ship" : "Flipkart"}
     </span>
   ) : o.replacement ? (
     <span className={`status ${o.replacement.hold ? "status-overdue" : "status-sent"}`} title={o.replacement.hold ? `On hold: ${o.replacement.hold.reason}` : `Free replacement for ${o.replacement.ofName}`}>
@@ -4195,6 +4195,9 @@ export function ShopifyOrders() {
                   <option value="flipkart_self">Flipkart self-ship</option>
                 </>
               )}
+              {(flipkart?.linked || []).map((x) => (
+                <option key={x.id} value={`flipkart2:${x.label.toLowerCase()}`}>{x.label}</option>
+              ))}
               {otherChannels.length > 0 && (
                 <>
                   <option value="other">Other channels (all)</option>
@@ -4690,6 +4693,10 @@ export function ShopifyOrders() {
                             {o.invoiceNumber}
                           </Link>
                         )
+                      ) : o.flipkart?.inventoryOnly ? (
+                        <span className="muted small" title="Inventory-only channel: not invoiced">
+                          {o.flipkart.stockOut?.number ? `Stock out ${o.flipkart.stockOut.number}${o.flipkart.stockOut.reversedAt ? " (back)" : ""}` : "No invoice"}
+                        </span>
                       ) : o.status !== "cancelled" && canInvoice ? (
                         <button
                           className="btn btn-sm"
