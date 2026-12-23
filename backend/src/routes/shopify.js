@@ -3208,6 +3208,31 @@ router.post(
   }),
 );
 
+// Box slips: a delivery challan per box for orders shipped in several boxes (invoice, box n of N, AWB, contents,
+// the box's share of the value).
+router.post(
+  "/orders/box-slips",
+  ah(async (req, res) => {
+    const d = validate(Joi.object({ ids: idsJoi }), req.body);
+    const orders = await ordersFor(req, d.ids);
+    const cache = new Map();
+    const orgOf = async (o) => {
+      const id = String(o.invoiceOrg || req.org);
+      if (!cache.has(id)) cache.set(id, await Organization.findById(id));
+      return cache.get(id);
+    };
+    let pdf;
+    try {
+      pdf = await require("../utils/shopify/boxSlips").boxSlipsPdf(orders, orgOf);
+    } catch (e) {
+      throw new HttpError(400, e.message);
+    }
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Disposition", `inline; filename="box-slips.pdf"`);
+    res.send(pdf);
+  }),
+);
+
 /* ---------------- items created from Shopify ---------------- */
 router.get(
   "/items/review",
