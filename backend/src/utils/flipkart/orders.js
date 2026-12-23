@@ -218,13 +218,28 @@ async function syncAccount(acc, { full = false } = {}) {
   const started = new Date();
   try {
     const storeOrg = await storeOrgFor(acc.organization);
-    const from = full || !acc.lastSyncAt ? acc.syncFrom || new Date(Date.now() - 7 * 86400000) : new Date(Math.min(acc.lastSyncAt.getTime() - 86400000, Date.now() - 3 * 86400000));
+    // No orders from this account yet (first run, or the first run found nothing): go back to "Bring in orders from".
+    const none = !(await ShopifyOrder.exists({ organization: storeOrg, channel: "flipkart", "flipkart.account": acc._id }));
+    const from = full || none || !acc.lastSyncAt ? acc.syncFrom || new Date(Date.now() - 7 * 86400000) : new Date(Math.min(acc.lastSyncAt.getTime() - 86400000, Date.now() - 3 * 86400000));
     const now = new Date();
-    const shipments = [
-      ...(await filterAll(acc, { type: "preDispatch", states: PRE })),
-      ...(await filterAll(acc, { type: "postDispatch", states: POST, orderDate: { from: day(from), to: day(now) } }).catch((e) => (console.error(`[flipkart] postDispatch: ${e.message}`), []))),
-      ...(await filterAll(acc, { type: "cancelled", states: ["CANCELLED"], cancellationDate: { from: day(from), to: day(now) } }).catch((e) => (console.error(`[flipkart] cancelled: ${e.message}`), []))),
-    ];
+    // Flipkart limits how many days one search covers: shipped / cancelled orders are fetched 15 days at a time.
+    const problems = [];
+    const windows = [];
+    for (let t = from.getTime(); t < now.getTime(); t += 15 * 86400000) windows.push([new Date(t), new Date(Math.min(t + 15 * 86400000, now.getTime()))]);
+    const tryAll = async (label, filter) => {
+      try {
+        return await filterAll(acc, filter);
+      } catch (e) {
+        console.error(`[flipkart] ${label}: ${e.message}`);
+        if (problems.length < 3) problems.push(`${label}: ${e.message}`);
+        return [];
+      }
+    };
+    const shipments = [...(await tryAll("Open orders", { type: "preDispatch", states: PRE }))];
+    for (const [a, b] of windows) {
+      shipments.push(...(await tryAll(`Shipped from ${day(a).slice(0, 10)}`, { type: "postDispatch", states: POST, orderDate: { from: day(a), to: day(b) } })));
+      shipments.push(...(await tryAll(`Cancelled from ${day(a).slice(0, 10)}`, { type: "cancelled", states: ["CANCELLED"], cancellationDate: { from: day(a), to: day(b) } })));
+    }
     const seen = new Set();
     const list = shipments.filter((s) => s.shipmentId && !seen.has(s.shipmentId) && seen.add(s.shipmentId));
     if (!acc.locationId) acc.locationId = list.find((s) => s.locationId)?.locationId || "";
@@ -241,6 +256,7 @@ async function syncAccount(acc, { full = false } = {}) {
     if (list.length) require("../shopify/orderIndex").forget(String(storeOrg));
     acc.lastSyncAt = started;
     acc.connected = true;
+    if (problems.length) acc.sync.error = `Flipkart refused part of the sync — ${problems.join(" · ")}`;
   } catch (e) {
     acc.sync.error = e.message;
     if (/didn't issue a token/i.test(e.message)) acc.connected = false;
