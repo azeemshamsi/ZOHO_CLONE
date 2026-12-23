@@ -180,7 +180,7 @@ async function build(org, channel, a0 = {}, { now = Date.now() } = {}) {
   const excluded = { consent: 0, optedOut: 0 };
   for (const c of contacts) {
     if (!c.to || !matches(c, a, now)) continue;
-    const ok = allowed(c, channel, { consent: a.consent || "subscribed", consents, optOuts });
+    const ok = allowed(c, channel, { consent: a.consent || "any", consents, optOuts });
     if (!ok.ok) {
       if (ok.why === "opted out") excluded.optedOut++;
       else excluded.consent++;

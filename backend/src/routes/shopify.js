@@ -3225,6 +3225,40 @@ router.post(
   }),
 );
 
+// Marketplace / manual-order buyers (not Amazon) with a mobile number → Shopify customers (no marketing consent).
+router.get(
+  "/marketplace-customers",
+  ah(async (req, res) => {
+    const s = await storeOf(req, false);
+    const MC = require("../utils/shopify/marketCustomers");
+    res.send({ on: !!s?.marketplaceCustomers, connected: !!s?.connected, ...(s?.connected ? await MC.backfill(req.storeOrg, { commit: false }) : {}) });
+  }),
+);
+router.post(
+  "/marketplace-customers",
+  ah(async (req, res) => {
+    const d = validate(Joi.object({ on: Joi.boolean(), run: Joi.boolean() }), req.body);
+    ownerOnly(req);
+    const s = await storeOf(req, false);
+    if (!s?.connected) throw new HttpError(400, "Connect the Shopify store first");
+    if (d.on !== undefined) {
+      s.marketplaceCustomers = d.on;
+      await s.save();
+    }
+    let out = null;
+    if (d.run) {
+      if (!s.marketplaceCustomers) throw new HttpError(400, "Turn it on first");
+      try {
+        out = await require("../utils/shopify/marketCustomers").backfill(req.storeOrg, { commit: true });
+      } catch (e) {
+        throw new HttpError(400, e.message);
+      }
+      await audit.log(req, "shopify_marketplace_customers", { meta: { created: out.created, found: out.found, failed: out.failed } });
+    }
+    res.send({ on: !!s.marketplaceCustomers, result: out });
+  }),
+);
+
 /* ---------------- items created from Shopify ---------------- */
 router.get(
   "/items/review",

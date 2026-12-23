@@ -62,6 +62,9 @@ const shopifyStoreSchema = new mongoose.Schema(
       height: { type: Number, default: 10 },
     },
     fulfillInShopify: { type: Boolean, default: false },
+    // Buyers of marketplace / manual orders (not Amazon) with a mobile number become Shopify customers (no marketing
+    // consent set), so they can get store credit and sign in on the website with their number.
+    marketplaceCustomers: { type: Boolean, default: false },
     // Inventory sync (OrdexaGo → Shopify)
     inventorySync: { type: Boolean, default: false },
     locationId: { type: String, default: "" },

@@ -201,6 +201,7 @@ async function upsert(acc, storeOrg, s, details, cache = {}) {
     if (target !== "cancelled" && (!acc.reduceFrom || d.orderDate >= acc.reduceFrom)) await require("./inventory").takeFromShopify(acc, d).catch((e) => console.error(`[flipkart] Shopify stock for ${d.name}: ${e.message}`));
     await require("./invoice").invoiceIfDue(d, acc);
     await require("./stockOut").stockOutIfDue(d, acc).catch((e) => console.error(`[flipkart] stock out ${d.name}: ${e.message}`));
+    require("../shopify/marketCustomers").onOrder(d).catch(() => {});
     return { result: "created", doc: d };
   }
   doc.flipkart = { ...(doc.flipkart || {}), ...n.flipkart, ...(doc.flipkart?.selfShip != null && n.flipkart.selfShip == null ? { selfShip: doc.flipkart.selfShip } : {}) };

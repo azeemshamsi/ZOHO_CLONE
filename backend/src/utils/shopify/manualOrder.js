@@ -125,6 +125,7 @@ async function createManual(store, body, { user } = {}) {
     status: "new",
     statusChangedAt: now,
   });
+  require("./marketCustomers").onOrder(doc).catch(() => {});
   return { order: { id: doc._id, name: doc.name, total, marketplace } };
 }
 
