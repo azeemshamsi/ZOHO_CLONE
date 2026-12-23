@@ -45,6 +45,16 @@ const stateOf = (s) => {
   return st.filter((x) => x !== "CANCELLED").sort((a, b) => (RANK[STATUS[a]] ?? 0) - (RANK[STATUS[b]] ?? 0))[0];
 };
 
+// The seller SKU of an order item: Flipkart's field names differ between shipment types and calls; else the SKU
+// whose listing has this FSN.
+function skuOf(i, details, acc) {
+  const di = (details?.orderItems || details?.subShipments?.flatMap((x) => x.orderItems || []) || []).find((x) => String(x.orderItemId) === String(i.orderItemId)) || {};
+  for (const x of [i, di]) for (const k of ["sku", "sellerSku", "sellerSkuId", "skuId", "listingSku"]) if (x[k]) return String(x[k]).trim();
+  const fsn = i.fsn || di.fsn;
+  if (fsn) for (const [sku, l] of Object.entries(acc?.listings || {})) if (l?.productId === fsn) return sku;
+  return "";
+}
+
 function normalise(s, details, acc) {
   const items = (s.orderItems || []).filter((i) => i.status !== "CANCELLED" || (s.orderItems || []).every((x) => x.status === "CANCELLED"));
   const lines = items.map((i) => {
@@ -57,7 +67,7 @@ function normalise(s, details, acc) {
       productId: i.fsn || "",
       title: i.title || i.productTitle || i.sku || i.fsn || "Flipkart item",
       variantTitle: "",
-      sku: i.sku || "",
+      sku: skuOf(i, details, acc),
       vendor: "",
       tags: [],
       hsn: i.hsn || "",
@@ -119,13 +129,21 @@ function normalise(s, details, acc) {
   };
 }
 
-async function linkItems(doc, orgId, cache) {
-  if (doc.lines.every((l) => l.item || !l.sku)) return;
+// Order lines → the company's products by SKU (Flipkart SKU, else its linked Shopify SKU); the product's picture
+// shows on the order (Flipkart sends none).
+async function linkItems(doc, orgId, cache, acc = null) {
+  if (doc.lines.every((l) => (l.item || !l.sku) && l.image)) return;
+  const Item = require("../../models/Item");
   if (!cache.match) {
-    const Item = require("../../models/Item");
-    cache.match = require("../import/amazonImport").skuMatcher(await Item.find({ organization: orgId, active: { $ne: false } }, { sku: 1, name: 1 }).lean());
+    cache.items = await Item.find({ organization: orgId, active: { $ne: false } }, { sku: 1, name: 1, image: 1, flipkartSkus: 1 }).lean();
+    cache.match = require("../import/amazonImport").skuMatcher(cache.items);
+    cache.byId = new Map(cache.items.map((i) => [String(i._id), i]));
   }
-  for (const l of doc.lines) if (!l.item && l.sku) l.item = cache.match(l.sku)?._id;
+  const map = acc?.skuMap || {};
+  for (const l of doc.lines) {
+    if (!l.item && l.sku) l.item = (cache.match(l.sku) || (map[l.sku] && cache.match(map[l.sku])))?._id;
+    if (!l.image && l.item) l.image = cache.byId.get(String(l.item))?.image || "";
+  }
   doc.markModified("lines");
 }
 
@@ -145,7 +163,7 @@ async function upsert(acc, storeOrg, s, details, cache = {}) {
   if (!doc) {
     const d = new ShopifyOrder({ ...n, organization: storeOrg, shopifyId: id, status: target, statusChangedAt: new Date(), ...(target === "cancelled" ? { cancelledAt: new Date() } : {}) });
     fromCourier(d);
-    await linkItems(d, storeOrg, cache);
+    await linkItems(d, storeOrg, cache, acc);
     await d.save();
     if (target !== "cancelled" && (!acc.reduceFrom || d.orderDate >= acc.reduceFrom)) await require("./inventory").takeFromShopify(acc, d).catch((e) => console.error(`[flipkart] Shopify stock for ${d.name}: ${e.message}`));
     await require("./invoice").invoiceIfDue(d, acc);
@@ -162,7 +180,7 @@ async function upsert(acc, storeOrg, s, details, cache = {}) {
   const linked = new Map(doc.lines.map((l) => [l.lineId, l.item]));
   for (const k of ["lines", "subtotal", "shippingTotal", "total", "prepaidAmount", "codAmount", "outstanding", "paymentMode"]) doc[k] = n[k];
   for (const l of doc.lines) if (linked.get(l.lineId)) l.item = linked.get(l.lineId);
-  await linkItems(doc, storeOrg, cache);
+  await linkItems(doc, storeOrg, cache, acc);
   fromCourier(doc);
   const was = doc.status;
   // Flipkart's state wins, but never moves an order back (e.g. our own Ready to Ship before Flipkart catches up).
@@ -250,7 +268,7 @@ async function syncAccount(acc, { full = false } = {}) {
     if (!acc.locationId) acc.locationId = list.find((s) => s.locationId)?.locationId || "";
     // Addresses only for orders we still have to ship (and new ones).
     const known = new Set((await ShopifyOrder.find({ organization: storeOrg, shopifyId: { $in: list.map((s) => `flipkart:${s.shipmentId}`) } }, { shopifyId: 1, "shippingAddress.address1": 1 }).lean()).filter((o) => o.shippingAddress?.address1).map((o) => o.shopifyId.slice(9)));
-    const details = await detailsFor(acc, list.filter((s) => !known.has(s.shipmentId) && stateOf(s) !== "CANCELLED").map((s) => s.shipmentId));
+    const details = await detailsFor(acc, list.filter((s) => (!known.has(s.shipmentId) || (s.orderItems || []).some((i) => !i.sku)) && stateOf(s) !== "CANCELLED").map((s) => s.shipmentId));
     const cache = {};
     for (const s of list) {
       acc.sync.fetched++;
