@@ -2792,6 +2792,27 @@ function OrderModal({ id, couriers, onClose, onChanged, onShip, readOnly: roIn, 
                   Mark Packed
                 </button>
               )}
+              {o.channel === "other" && ["new", "packed", "ready_to_ship"].includes(o.status) && !sh.awb && (
+                <button
+                  className="btn text-red"
+                  disabled={busy}
+                  onClick={() => {
+                    const reason = window.prompt(`Cancel order ${o.name}? Reason (required)${o.invoiceNumber ? ` — a credit note for invoice ${o.invoiceNumber} is made and the stock comes back` : ""}`);
+                    if (!reason || !reason.trim()) return;
+                    act(
+                      () =>
+                        api.post(`/shopify/orders/${o._id}/cancel-order`, { reason: reason.trim() }).then((r) => {
+                          if (r.data.credit?.creditNote) toast(`Credit note ${r.data.credit.creditNote} made for the invoice`);
+                          else if (r.data.credit?.error) toast(`Cancelled, but no credit note: ${r.data.credit.error}`, "error");
+                          return r;
+                        }),
+                      "Order cancelled",
+                    );
+                  }}
+                >
+                  Cancel Order
+                </button>
+              )}
               {(sh.awb || isEasyShipped) && (
                 <button
                   className="btn"
