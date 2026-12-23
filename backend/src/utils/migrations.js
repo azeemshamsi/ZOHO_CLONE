@@ -1023,6 +1023,17 @@ const MIGRATIONS = [
       console.log(`Voided COD fix: ${list.length} order(s) set to COD (${list.map((o) => o.name).join(", ")})`);
     },
   },
+  {
+    // A company may now have more than one Flipkart connection (its own + inventory-only "Flipkart 2"): the unique
+    // index on flipkartaccounts.organization becomes a plain one. Only the index changes; no data.
+    id: "2026-12-flipkart-accounts-per-company",
+    run: async () => {
+      const col = mongoose.connection.db.collection("flipkartaccounts");
+      const idx = await col.indexes().catch(() => []);
+      for (const i of idx) if (i.unique && i.key && Object.keys(i.key).join() === "organization") await col.dropIndex(i.name);
+      await col.createIndex({ organization: 1 }).catch((e) => console.error(`flipkartaccounts index: ${e.message}`));
+    },
+  },
 ];
 
 async function runMigrations() {
