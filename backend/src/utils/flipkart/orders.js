@@ -226,14 +226,19 @@ async function syncAccount(acc, { full = false } = {}) {
     const problems = [];
     const windows = [];
     for (let t = from.getTime(); t < now.getTime(); t += 15 * 86400000) windows.push([new Date(t), new Date(Math.min(t + 15 * 86400000, now.getTime()))]);
+    // Flipkart returns only its own-logistics (NORMAL) shipments unless asked: self-ship (SELF) ones are asked for
+    // separately (Flipkart wants separate requests for the two after dispatch).
     const tryAll = async (label, filter) => {
-      try {
-        return await filterAll(acc, filter);
-      } catch (e) {
-        console.error(`[flipkart] ${label}: ${e.message}`);
-        if (problems.length < 3) problems.push(`${label}: ${e.message}`);
-        return [];
+      const out = [];
+      for (const t of ["NORMAL", "SELF"]) {
+        try {
+          for (const sh of await filterAll(acc, { ...filter, shipmentTypes: [t] })) out.push({ ...sh, shipmentType: sh.shipmentType || t });
+        } catch (e) {
+          console.error(`[flipkart] ${label} (${t}): ${e.message}`);
+          if (problems.length < 3) problems.push(`${label} (${t === "SELF" ? "self-ship" : "Flipkart logistics"}): ${e.message}`);
+        }
       }
+      return out;
     };
     const shipments = [...(await tryAll("Open orders", { type: "preDispatch", states: PRE }))];
     for (const [a, b] of windows) {
