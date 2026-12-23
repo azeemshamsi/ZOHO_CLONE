@@ -52,6 +52,13 @@ const flipkartAccountSchema = new mongoose.Schema(
     skuMap: { type: mongoose.Schema.Types.Mixed, default: {} },
     // Books: invoice each order (own INV series) when it leaves, for orders placed from invoiceFrom; sales ledger id (blank = "Flipkart Sales" / Store ledgers).
     invoiceOrders: { type: Boolean, default: false },
+    // "Flipkart 2": this account's orders are processed in another company (processOrg) as an inventory-only channel —
+    // no invoices; when an order leaves, that company's stock goes out on one "Damaged goods" adjustment per day, and a
+    // parcel scanned back takes its units off that same adjustment again. Only orders placed from inventoryFrom.
+    processOrg: { type: mongoose.Schema.Types.ObjectId, ref: "Organization" },
+    label: { type: String, default: "" },
+    inventoryOnly: { type: Boolean, default: false },
+    inventoryFrom: { type: Date },
     invoiceFrom: { type: Date },
     ledger: { type: String, default: "" },
     listingsAt: { type: Date },

@@ -34,6 +34,8 @@ const adjustmentSchema = new mongoose.Schema(
     // Returns QC: stock coming back from a customer is valued like a credit note's stock (the cost it last went out
     // at), so the books end exactly as when today's scan returns it on the credit note.
     returnIn: { type: Boolean, default: undefined },
+    // Made and kept up to date by OrdexaGo (e.g. "flipkart2:<account>:<day>" — one per day for an inventory-only channel).
+    autoKey: { type: String, index: true },
   },
   { timestamps: true }
 );

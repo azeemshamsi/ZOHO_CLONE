@@ -229,7 +229,13 @@ export default function FlipkartSettings() {
           ))}
         </div>
 
+        <ProcessIn a={a} onSaved={(x) => fill({ ...a, ...x })} />
+
         <h4 className="section-title">Books</h4>
+        {a?.inventoryOnly ? (
+          <p className="small muted">Inventory-only channel: these orders aren't invoiced (see "Process orders in another company" above).</p>
+        ) : (
+        <>
         <label className="checkbox">
           <input type="checkbox" checked={!!f.invoiceOrders} onChange={set("invoiceOrders")} /> Invoice Flipkart orders when they leave (shipped)
         </label>
@@ -238,6 +244,8 @@ export default function FlipkartSettings() {
             ? <>Each order placed {a?.invoiceFrom ? `from ${new Date(a.invoiceFrom).toLocaleDateString("en-IN")}` : "from today"} gets an invoice in this company's own INV series (party Flipkart SRE) as soon as Flipkart marks it shipped or your courier picks it up — stock goes out on it. A returned or RTO parcel scanned back makes its credit note with the stock. The monthly import in Sales → Flipkart Sales then only adds what's missing: other orders, cash back, and refunds not scanned yet (money only; the stock comes back at the scan).</>
             : "Off: Flipkart's sales go into the books with the monthly import in Sales → Flipkart Sales."}
         </p>
+        </>
+        )}
 
         <div className="form-actions">
           <button className="btn btn-primary" disabled={busy}>
@@ -334,5 +342,56 @@ function SkuLinks({ a, onSaved }) {
         </details>
       )}
     </div>
+  );
+}
+
+// Flipkart 2: this company's Flipkart orders processed in another company, inventory only (no invoices; stock goes
+// out there on one "Damaged goods" adjustment a day; a parcel scanned back is taken off it again).
+function ProcessIn({ a, onSaved }) {
+  const { organization, organizations } = useAuth();
+  const others = (organizations || []).filter((o) => String(o._id) !== String(organization?._id) && o.role === "admin");
+  const [org, setOrg] = useState(a?.inventoryOnly ? String(a.processOrg || "") : "");
+  const [label, setLabel] = useState(a?.label || "Flipkart 2");
+  const [busy, setBusy] = useState(false);
+  if (!a?.connected || (!others.length && !a?.inventoryOnly)) return null;
+  const save = async (processOrg) => {
+    setBusy(true);
+    try {
+      const { data } = await api.put("/flipkart-orders/process-in", { processOrg: processOrg || null, label });
+      onSaved(data);
+      toast(processOrg ? `Orders now go to ${others.find((o) => String(o._id) === String(processOrg))?.name || "that company"} as "${label}" (inventory only)` : "Orders stay in this company");
+    } catch (e) {
+      toast(errMsg(e), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+  const target = others.find((o) => String(o._id) === String(a?.processOrg));
+  return (
+    <>
+      <h4 className="section-title">Process orders in another company (inventory only)</h4>
+      {a?.inventoryOnly ? (
+        <p className="small">
+          On: this account's orders go to <strong>{target?.name || "another company"}</strong> as <strong>{a.label || "Flipkart 2"}</strong> — packed and shipped there, never invoiced. When an order leaves, that company's stock goes out on one <em>Damaged goods</em> adjustment for the day; a parcel scanned back is taken off it again. Orders placed from {a.inventoryFrom ? new Date(a.inventoryFrom).toLocaleDateString("en-IN") : "the day it was turned on"}.{" "}
+          <button className="btn btn-sm" disabled={busy} onClick={() => save(null)}>Turn off</button>
+        </p>
+      ) : (
+        <>
+          <p className="small muted" style={{ marginTop: 0 }}>For a company whose Flipkart orders are packed from another company's stock: they appear in that company's Orders under the name below, are never invoiced, and its stock goes out on one "Damaged goods" adjustment a day.</p>
+          <div className="row" style={{ gap: 8, alignItems: "flex-end", flexWrap: "wrap" }}>
+            <Field label="Company">
+              <select value={org} onChange={(e) => setOrg(e.target.value)}>
+                <option value="">— choose —</option>
+                {others.map((o) => <option key={o._id} value={o._id}>{o.name}</option>)}
+              </select>
+            </Field>
+            <Field label="Channel name there">
+              <input value={label} onChange={(e) => setLabel(e.target.value)} maxLength={40} />
+            </Field>
+            <button className="btn btn-primary" disabled={busy || !org || !label.trim()} onClick={() => save(org)}>Turn on</button>
+          </div>
+        </>
+      )}
+    </>
   );
 }
