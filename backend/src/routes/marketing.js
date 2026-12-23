@@ -563,7 +563,7 @@ const audienceJoi = Joi.object({
   minSpend: Joi.number().min(0).allow(null),
   maxSpend: Joi.number().min(0).allow(null),
   tags: Joi.array().items(Joi.string()).max(30),
-  consent: Joi.string().valid("subscribed", "any").default("subscribed"),
+  consent: Joi.string().valid("subscribed", "any").default("any"), // owner (23 Dec 2026): everyone not opted out
   rfm: Joi.array().items(Joi.string().valid(...Object.keys(require("../utils/marketing/audience").RFM_GROUPS))).max(8),
   segment: Joi.string().hex().length(24).allow(""),
 });
