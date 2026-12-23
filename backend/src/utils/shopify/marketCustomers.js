@@ -1,6 +1,7 @@
 /**
  * Marketplace / manual-order buyers → Shopify customers (owner, 23 Dec 2026): every order that isn't a Shopify order
- * or an Amazon order (Amazon doesn't allow it) and has a mobile number gets its buyer as a Shopify customer — found by
+ * and has a mobile number (Amazon buyers only once they gave WhatsApp consent themselves — Amazon doesn't allow it
+ * otherwise) gets its buyer as a Shopify customer — found by
  * phone first, else created with name, phone, address and a channel tag. No marketing consent is set (only the buyer
  * can give that); they can get store credit and sign in on the website with their number.
  */
@@ -8,7 +9,12 @@ const ShopifyOrder = require("../../models/ShopifyOrder");
 const ShopifyStore = require("../../models/ShopifyStore");
 const { last10 } = require("../marketing/phone");
 
-const eligible = (o) => o && !["shopify", "amazon"].includes(o.channel || "shopify") && o.status !== "cancelled" && !o.shopifyCustomerId;
+const eligible = (o) => o && (o.channel || "shopify") !== "shopify" && o.status !== "cancelled" && !o.shopifyCustomerId;
+async function amazonOk(o) {
+  if (o.channel !== "amazon") return true;
+  const p = phoneOf(o);
+  return !!p && (await require("../marketing/contacts").consentOf(o.organization, "whatsapp", p))?.state === "granted";
+}
 const phoneOf = (o) => [o.customer?.phone, o.shippingAddress?.phone, o.billingAddress?.phone].map(last10).find(Boolean) || "";
 const channelTag = (o) => (o.channel === "flipkart" ? (o.flipkart?.label || "Flipkart") : o.channel === "other" ? o.marketplace || "Other" : o.channel);
 // Flipkart and some marketplaces hand out relay addresses, not the buyer's own email.
@@ -56,7 +62,7 @@ async function ensureCustomer(store, order) {
 
 // After an order comes in or is created (switch on): best effort, never blocks the order.
 async function onOrder(order) {
-  if (!eligible(order)) return null;
+  if (!eligible(order) || !(await amazonOk(order))) return null;
   const store = await ShopifyStore.findOne({ organization: order.organization, connected: true });
   if (!store?.marketplaceCustomers) return null;
   return ensureCustomer(store, order).catch((e) => console.error(`[shopify] customer for ${order.name}: ${e.message}`));
@@ -66,7 +72,11 @@ async function onOrder(order) {
 async function backfill(org, { commit = false, limit = 5000 } = {}) {
   const store = await ShopifyStore.findOne({ organization: org, connected: true });
   if (!store) throw new Error("Connect the Shopify store first");
-  const list = (await ShopifyOrder.find({ organization: org, channel: { $nin: ["shopify", "amazon", null] }, status: { $ne: "cancelled" }, shopifyCustomerId: { $in: [null, ""] } }, { name: 1, channel: 1, marketplace: 1, status: 1, customer: 1, shippingAddress: 1, billingAddress: 1, flipkart: 1, organization: 1 }).sort({ orderDate: -1 }).limit(limit).lean()).filter((o) => phoneOf(o));
+  const list = (await ShopifyOrder.find({ organization: org, channel: { $nin: ["shopify", null] }, status: { $ne: "cancelled" }, shopifyCustomerId: { $in: [null, ""] } }, { name: 1, channel: 1, marketplace: 1, status: 1, customer: 1, shippingAddress: 1, billingAddress: 1, flipkart: 1, organization: 1 }).sort({ orderDate: -1 }).limit(limit).lean()).filter((o) => phoneOf(o));
+  const okAmazon = await require("../marketing/audience").amazonConsented(org);
+  const usable = list.filter((o) => o.channel !== "amazon" || okAmazon.has(phoneOf(o)));
+  list.length = 0;
+  list.push(...usable);
   const seen = new Map();
   for (const o of list) if (!seen.has(phoneOf(o))) seen.set(phoneOf(o), o);
   const out = { orders: list.length, buyers: seen.size, created: 0, found: 0, failed: 0, errors: [] };

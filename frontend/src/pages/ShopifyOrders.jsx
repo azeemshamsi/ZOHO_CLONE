@@ -1839,6 +1839,41 @@ function B2bBox({ o, onSaved }) {
   );
 }
 
+// Amazon buyer's own agreement to WhatsApp offers (asked by staff, e.g. on the delivery call). Without it an Amazon
+// buyer gets no campaign, journey or Shopify customer record (Amazon doesn't allow marketing to its buyers otherwise).
+function WhatsAppConsent({ o }) {
+  const [d, setD] = useState(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    api.get(`/shopify/orders/${o._id}/whatsapp-consent`).then((r) => setD(r.data)).catch(() => setD({ phone: "" }));
+  }, [o._id]);
+  if (!d?.phone) return null;
+  const save = async (agreed) => {
+    setBusy(true);
+    try {
+      const { data } = await api.post(`/shopify/orders/${o._id}/whatsapp-consent`, { agreed });
+      setD({ ...d, state: data.state, source: "staff", at: new Date().toISOString() });
+      toast(agreed ? "Consent recorded — the buyer now gets WhatsApp offers" : "Recorded: no WhatsApp offers");
+    } catch (e) {
+      toast(errMsg(e), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div style={{ marginTop: 8 }}>
+      <div className="label-sm">WhatsApp offers</div>
+      <div className="small">
+        {d.state === "granted" ? <strong style={{ color: "#15803d" }}>Agreed</strong> : d.state === "revoked" ? <strong>Not agreed / STOP</strong> : "Not asked yet"}
+        {d.at ? <span className="muted"> · {new Date(d.at).toLocaleDateString("en-IN")}</span> : null}{" "}
+        {d.state !== "granted" && <button className="btn btn-sm" disabled={busy} onClick={() => save(true)}>Buyer agreed</button>}{" "}
+        {d.state !== "revoked" && <button className="btn btn-sm" disabled={busy} onClick={() => save(false)}>Said no</button>}
+        <div className="muted">Ask the buyer (e.g. on the delivery call) before marking "agreed". Amazon buyers get offers only after this.</div>
+      </div>
+    </div>
+  );
+}
+
 // COD order with an advance paid by UPI / bank: note it, so the courier collects only the rest.
 // Staff incentive on this order: who converted it (abandoned cart / chat → bank payment) and where the claim stands.
 function IncentiveBox({ o, user, onSaved }) {
@@ -3153,6 +3188,7 @@ function OrderModal({ id, couriers, onClose, onChanged, onShip, readOnly: roIn, 
             {(!o.channel || o.channel === "shopify") && (
               <IncentiveBox o={o} user={user} onSaved={() => (load(), onChanged())} />
             )}
+            {o.channel === "amazon" && <WhatsAppConsent o={o} />}
             {o.createdByName && (
               <div className="muted small">
                 Created in OrdexaGo by {o.createdByName}

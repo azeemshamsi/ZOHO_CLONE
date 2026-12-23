@@ -1,7 +1,7 @@
 /**
  * Campaign audiences from store orders (and/or Customers): one contact per WhatsApp number (last 10 digits) or
  * email, with their order history, filtered and checked against consent and the opt-out list.
- * Amazon orders are never used (Amazon doesn't allow marketing to its buyers).
+ * Amazon orders only for buyers who gave WhatsApp consent themselves (Amazon doesn't allow marketing otherwise).
  *
  * a: { source: orders|customers|both, lastDays, notSinceDays, states[], cities[], skus[], products[], payment,
  *      minOrders, maxOrders, minSpend, maxSpend, tags[], consent: subscribed|any }
@@ -16,10 +16,13 @@ const { storeOrgFor } = require("./match");
 const ORDER_FIELDS = { channel: 1, status: 1, orderDate: 1, total: 1, paymentMode: 1, tags: 1, customer: 1, "shippingAddress.phone": 1, "shippingAddress.state": 1, "shippingAddress.city": 1, "shippingAddress.name": 1, "lines.sku": 1, "lines.title": 1 };
 
 // Orders → contacts keyed by "w:<10 digits>" (WhatsApp) or "e:<email>".
-function contactsFromOrders(orders, channel) {
+// Amazon buyers only when they agreed to WhatsApp offers themselves (consent recorded by staff or a START/HI reply):
+// Amazon doesn't allow marketing to its buyers otherwise. amazonOk = phones (last 10) with WhatsApp consent granted.
+function contactsFromOrders(orders, channel, amazonOk = new Set()) {
   const map = new Map();
   for (const o of orders) {
-    if (o.channel === "amazon" || o.status === "cancelled") continue;
+    if (o.status === "cancelled") continue;
+    if (o.channel === "amazon" && (channel !== "whatsapp" || !amazonOk.has(last10(o.customer?.phone) || last10(o.shippingAddress?.phone)))) continue;
     const key = channel === "whatsapp" ? last10(o.customer?.phone) || last10(o.shippingAddress?.phone) : cleanEmail(o.customer?.email);
     if (!key) continue;
     let c = map.get(key);
@@ -131,6 +134,12 @@ function allowed(c, channel, { consent = "subscribed", consents, optOuts }) {
   return { ok: true };
 }
 
+// Phones (last 10) whose WhatsApp consent is granted — the only Amazon buyers marketing may reach.
+async function amazonConsented(storeOrg) {
+  const MarketingContact = require("../../models/MarketingContact");
+  return new Set((await MarketingContact.find({ organization: storeOrg, "consent.whatsapp.state": "granted" }, { phone: 1 }).lean()).map((c) => c.phone));
+}
+
 async function consentMaps(storeOrg) {
   const all = await MarketingConsent.find({ organization: storeOrg }, { email: 1, phone10: 1, emailState: 1, smsState: 1 }).lean();
   return { byEmail: new Map(all.filter((x) => x.email).map((x) => [x.email, x])), byPhone: new Map(all.filter((x) => x.phone10).map((x) => [x.phone10, x])), count: all.length };
@@ -155,7 +164,7 @@ async function build(org, channel, a0 = {}, { now = Date.now() } = {}) {
   let contacts = [];
   if ((a.source || "orders") !== "customers") {
     const orders = await ShopifyOrder.find({ organization: storeOrg }, ORDER_FIELDS).lean();
-    contacts = contactsFromOrders(orders, channel);
+    contacts = contactsFromOrders(orders, channel, await amazonConsented(storeOrg));
   }
   if (a.source === "customers" || a.source === "both") {
     const have = new Set(contacts.map((c) => c.key));
@@ -231,4 +240,5 @@ async function syncAllConsent() {
   }
 }
 
-module.exports = { RFM_GROUPS, rfmGroup, quintile, addRfm, build, contactsFromOrders, matches, allowed, consentMaps, syncConsent, syncAllConsent };
+module.exports = {
+  amazonConsented, RFM_GROUPS, rfmGroup, quintile, addRfm, build, contactsFromOrders, matches, allowed, consentMaps, syncConsent, syncAllConsent };
