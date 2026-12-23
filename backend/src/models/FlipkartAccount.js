@@ -2,10 +2,11 @@ const mongoose = require("mongoose");
 
 // A company's Flipkart seller account, connected through Flipkart's Seller API with a self-access application
 // (Seller Hub → Manage Profile → Developer Access): App ID + App secret. Orders come into Store → Orders
-// (channel "flipkart"); Flipkart's stock follows the Shopify stock of the same SKU. One per company.
+// (channel "flipkart"); Flipkart's stock follows the Shopify stock of the same SKU. A company has its own account and
+// may add inventory-only ones ("Flipkart 2": another seller account's orders packed from this company's stock).
 const flipkartAccountSchema = new mongoose.Schema(
   {
-    organization: { type: mongoose.Schema.Types.ObjectId, ref: "Organization", required: true, unique: true },
+    organization: { type: mongoose.Schema.Types.ObjectId, ref: "Organization", required: true, index: true },
     name: { type: String, default: "Flipkart" },
     appId: { type: String, default: "" },
     appSecret: { type: String, default: "" },
