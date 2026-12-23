@@ -4270,7 +4270,6 @@ export function ShopifyOrders() {
               )}
               {flipkart?.connected && (
                 <>
-                  <option value="flipkart">Flipkart (all)</option>
                   <option value="flipkart_ekart">Flipkart logistics</option>
                   <option value="flipkart_self">Flipkart self-ship</option>
                 </>
