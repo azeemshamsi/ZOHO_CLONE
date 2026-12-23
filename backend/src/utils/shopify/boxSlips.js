@@ -50,7 +50,8 @@ async function boxSlipsPdf(orders, orgOf) {
       doc.font("b").fontSize(8).fillColor("#6b7280").text("DELIVER TO", L, top);
       doc.font("b").fontSize(10).fillColor("#111827").text(a.name || order.customer?.name || "", L, doc.y + 1, { width: W * 0.55 });
       doc.font("r").fontSize(8.5);
-      for (const x of [a.address1, a.address2, [a.city, a.state, a.zip].filter(Boolean).join(", "), a.phone || order.customer?.phone].filter(Boolean)) doc.text(x, L, doc.y, { width: W * 0.55 });
+      const state = /^\d{1,2}$/.test(String(a.state || "").trim()) ? P.stateName(String(a.state).trim().padStart(2, "0")) : a.state;
+      for (const x of [a.address1, a.address2, [a.city, state, a.zip].filter(Boolean).join(", "), a.phone || order.customer?.phone].filter(Boolean)) doc.text(x, L, doc.y, { width: W * 0.55 });
       const leftEnd = doc.y;
       const facts = [
         ["Invoice", inv ? `${inv.invoiceNumber} · ${P.fmtDate(inv.date)}` : "To be issued"],
@@ -81,8 +82,14 @@ async function boxSlipsPdf(orders, orgOf) {
       }
       doc.moveTo(L, doc.y).lineTo(L + W, doc.y).strokeColor("#e5e7eb").stroke();
       doc.y += 8;
+      // Cash to collect, highlighted for the delivery person
+      const cod = Number(sh.codAmount) || 0;
+      const by = doc.y;
+      doc.rect(L, by, W, 30).fill(cod > 0 ? "#fde047" : "#dcfce7");
+      doc.fillColor("#111827").font("b").fontSize(15).text(cod > 0 ? `COD TO COLLECT: ${P.money(cod)}` : "PREPAID — NOTHING TO COLLECT", L, by + 8, { width: W, align: "center" });
+      doc.y = by + 40;
       doc.font("b").fontSize(10).text(`Value of this box: ${P.money(values[b.index - 1])}`, L, doc.y, { width: W });
-      doc.font("r").fontSize(8.5).fillColor("#6b7280").text(`${inv ? `Invoice ${inv.invoiceNumber}` : `Order ${order.name}`} total ${P.money(total)} (GST included) — goods sent in ${b.of} boxes; this challan goes with box ${b.index}.${sh.codAmount ? ` Cash to collect for this box: ${P.money(sh.codAmount)}.` : ""}`, L, doc.y + 2, { width: W });
+      doc.font("r").fontSize(8.5).fillColor("#6b7280").text(`${inv ? `Invoice ${inv.invoiceNumber}` : `Order ${order.name}`} total ${P.money(total)} (GST included) — goods sent in ${b.of} boxes; this challan goes with box ${b.index}.`, L, doc.y + 2, { width: W });
       doc.fillColor("#111827");
       doc.y += 26;
       doc.font("r").fontSize(8.5).text(`For ${org.name}`, L, doc.y, { width: W, align: "right" });
