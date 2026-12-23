@@ -4581,12 +4581,12 @@ export function ShopifyOrders() {
                         )}
                         <div>
                           {items.slice(0, 2).map((l, i) => (
-                            <div key={i} className="ellipsis">
-                              {l.quantity} × {l.title}
-                              {l.variantTitle ? ` (${l.variantTitle})` : ""}
-                              {l.sku && (
-                                <span className="muted"> · {l.sku}</span>
-                              )}
+                            <div key={i}>
+                              <div className="ellipsis">
+                                {l.quantity} × {l.title}
+                                {l.variantTitle ? ` (${l.variantTitle})` : ""}
+                              </div>
+                              {l.sku && <div className="muted small">SKU {l.sku}</div>}
                             </div>
                           ))}
                         </div>
