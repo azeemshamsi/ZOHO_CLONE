@@ -2535,7 +2535,7 @@ function MarketplaceCustomers() {
     <div className="card form-card" style={{ marginTop: 18 }}>
       <h3 className="section-title">Marketplace buyers as Shopify customers</h3>
       <p className="muted small" style={{ marginTop: 0 }}>
-        Buyers of Flipkart, Pepperfry, Urban Ladder, WhatsApp and other orders entered here — not Amazon — who have a mobile number become Shopify customers (found by number first, else created with name, number, address and a channel tag). They can then get store credit and sign in on the website with their number. No marketing consent is set in Shopify.
+        Buyers of Flipkart, Pepperfry, Urban Ladder, WhatsApp and other orders entered here (Amazon buyers once they agreed to WhatsApp offers) who have a mobile number become Shopify customers (found by number first, else created with name, number, address and a channel tag). They can then get store credit and sign in on the website with their number. No marketing consent is set in Shopify.
       </p>
       <label className="check">
         <input type="checkbox" checked={d.on} disabled={busy} onChange={(e) => post({ on: e.target.checked })} /> Make new marketplace buyers Shopify customers
