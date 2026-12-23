@@ -544,4 +544,4 @@ ${terms ? `<hr class="d"><div class="b sm">Terms &amp; Conditions</div><div clas
 </body></html>`;
 }
 
-module.exports = { thermalHtml, thermalPdf, documentPdf, receiptPdf, inWords, money, fmtDate };
+module.exports = { thermalHtml, thermalPdf, documentPdf, receiptPdf, inWords, money, fmtDate, setup, header, toBuffer, addrLines };

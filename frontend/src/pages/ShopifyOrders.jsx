@@ -2837,6 +2837,15 @@ function OrderModal({ id, couriers, onClose, onChanged, onShip, readOnly: roIn, 
                   OrdexaGo label
                 </button>
               )}
+              {sh.awb && (o.extraShipments || []).length > 0 && (
+                <button
+                  className="btn"
+                  title="A delivery challan for each box: the invoice, box n of N, its AWB, contents and the box's value"
+                  onClick={() => openPdf("/shopify/orders/box-slips", { ids: [o._id] })}
+                >
+                  Box slips
+                </button>
+              )}
               {sh.awb &&
                 (sh.account || isEasyShipped) &&
                 !["delivered", "rto", "cancelled"].includes(o.status) && (
