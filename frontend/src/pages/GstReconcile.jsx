@@ -26,11 +26,13 @@ const isoDay = (d) => {
   const x = new Date(d);
   return isNaN(x) ? "" : new Date(x.getTime() + 5.5 * 3600000).toISOString().slice(0, 10);
 };
+// A supplier's credit note in 2B is a vendor credit in the books; invoices and debit notes are bills.
+const isCreditNote = (r) => r.portal?.type === "Credit Note";
 function recordBillLink(r) {
   const p = r.portal;
   const q = new URLSearchParams({ number: p.number || "" });
   if (r.vendorId) q.set("vendor", r.vendorId);
-  if (p.type && p.type !== "Invoice") return `/bills/new?${q}`;
+  const base = isCreditNote(r) ? "/vendor-credits/new" : "/bills/new";
   const d = isoDay(p.date);
   if (d) q.set("date", d);
   const txval = Math.abs(Number(p.txval) || 0);
@@ -40,7 +42,7 @@ function recordBillLink(r) {
     if (Number(p.value)) q.set("value", String(Math.abs(Number(p.value))));
     q.set("from2b", "1");
   }
-  return `/bills/new?${q}`;
+  return `${base}?${q}`;
 }
 const STATUS = [
   ["matched", "Matched", "pill-green", "In GSTR-2B and in your books with the same figures."],
@@ -210,7 +212,7 @@ export function GstReconcile() {
                           </>
                         ) : canEdit && r.portal ? (
                           <Link className="btn btn-sm" to={recordBillLink(r)}>
-                            Record bill
+                            {isCreditNote(r) ? "Record vendor credit" : "Record bill"}
                           </Link>
                         ) : (
                           <span className="muted">—</span>

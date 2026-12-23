@@ -592,7 +592,7 @@ export function DocForm({ kind, recurring = false }) {
     };
     // From GSTR-2B reconciliation ("Record bill"): the supplier's date, taxable value, GST rate (from the tax) and
     // total. One line; pick the item / ledger and split it into lines if the bill has more than one rate.
-    if (kind.key === "bill" && params.get("from2b")) {
+    if ((kind.key === "bill" || kind.key === "vendorCredit") && params.get("from2b")) {
       const taxable = Number(params.get("taxable")) || 0;
       const taxAmt = Number(params.get("tax")) || 0;
       const value = Number(params.get("value")) || 0;
@@ -602,7 +602,7 @@ export function DocForm({ kind, recurring = false }) {
       base.date = d;
       if (second?.terms) base.second = addDays(d, terms);
       else if (second?.defaultDays) base.second = addDays(d, second.defaultDays);
-      base.lineItems = [{ ...blankLine(), name: "As per supplier's bill", description: `GSTR-2B: taxable ₹${taxable}, GST ₹${taxAmt}${Math.abs(raw - rate) > 0.5 ? " (more than one GST rate — split into lines)" : ""}`, rate: taxable, taxRate: rate }];
+      base.lineItems = [{ ...blankLine(), name: kind.key === "vendorCredit" ? "As per supplier's credit note" : "As per supplier's bill", description: `GSTR-2B: taxable ₹${taxable}, GST ₹${taxAmt}${Math.abs(raw - rate) > 0.5 ? " (more than one GST rate — split into lines)" : ""}`, rate: taxable, taxRate: rate }];
       const diff = value ? Math.round((value - taxable - taxAmt) * 100) / 100 : 0;
       if (Math.abs(diff) > 0 && Math.abs(diff) <= 5) base.adjustment = diff;
       base.customerNotes = `Recorded from GSTR-2B (${params.get("number") || ""})`;
