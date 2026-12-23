@@ -271,6 +271,7 @@ router.get(
     ]);
     res.send({
       ...bill.toJSON(),
+      lineItems: await require("../utils/lineSkus").withSkus(bill.lineItems),
       credits: credits.map((c) => ({
         _id: c._id,
         number: c.number,
