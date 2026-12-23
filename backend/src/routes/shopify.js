@@ -1687,6 +1687,39 @@ router.post(
   }),
 );
 
+// Cancel an order that lives only in OrdexaGo (WhatsApp, phone, dealer… — not in Shopify or a marketplace): before
+// it leaves. Invoiced → a credit note for the whole invoice (stock back; COD invoice closed, prepaid keeps the credit
+// for the refund). Full Store: Orders access only.
+router.post(
+  "/orders/:id/cancel-order",
+  ah(async (req, res) => {
+    if ((req.perms?.store_orders || "none") !== "full" && req.user?.role !== "admin") throw new HttpError(403, "Only an admin or staff with full Store: Orders access can cancel orders");
+    const d = validate(Joi.object({ reason: Joi.string().trim().min(2).max(300).required() }), req.body);
+    const o = await ShopifyOrder.findOne({ _id: req.params.id, organization: req.storeOrg });
+    if (!o) throw new HttpError(404, "Order not found");
+    if (o.channel !== "other") throw new HttpError(400, o.channel === "flipkart" ? "Cancel Flipkart orders in Seller Hub — the next sync marks them cancelled here" : o.channel === "amazon" ? "Cancel Amazon orders in Seller Central" : "Cancel Shopify orders in Shopify admin — the sync marks them cancelled here");
+    if (o.status === "cancelled") throw new HttpError(400, "Already cancelled");
+    if (!["new", "packed", "ready_to_ship"].includes(o.status)) throw new HttpError(400, "It has already left — close it as a return when it comes back");
+    if ([o.shipment, ...(o.extraShipments || [])].some((x) => x?.awb)) throw new HttpError(400, "Cancel its shipment first (Cancel Shipment), then cancel the order");
+    o.status = "cancelled";
+    o.cancelledAt = new Date();
+    o.statusChangedAt = new Date();
+    o.cancelReason = d.reason;
+    o.note = [o.note, `Cancelled in OrdexaGo by ${req.user?.name || "staff"}: ${d.reason}`].filter(Boolean).join("\n");
+    await o.save();
+    let credit = null;
+    if (o.invoice) {
+      try {
+        credit = await require("../utils/shopify/cancelCredit").creditForCancelled(o, { force: true });
+      } catch (e) {
+        credit = { error: e.message };
+      }
+    }
+    await audit.log(req, "store_order_cancelled", { target: o.name, meta: { reason: d.reason, credit: credit?.creditNote || credit?.error || "" } });
+    res.send({ ok: true, credit });
+  }),
+);
+
 router.post(
   "/orders/invoice",
   ah(async (req, res) => {
