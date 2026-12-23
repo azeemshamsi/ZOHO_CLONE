@@ -72,7 +72,11 @@ async function onOrder(order) {
 async function backfill(org, { commit = false, limit = 5000 } = {}) {
   const store = await ShopifyStore.findOne({ organization: org, connected: true });
   if (!store) throw new Error("Connect the Shopify store first");
-  const list = (await ShopifyOrder.find({ organization: org, channel: { $nin: ["shopify", null] }, status: { $ne: "cancelled" }, shopifyCustomerId: { $in: [null, ""] } }, { name: 1, channel: 1, marketplace: 1, status: 1, customer: 1, shippingAddress: 1, billingAddress: 1, flipkart: 1, organization: 1 }).sort({ orderDate: -1 }).limit(limit).lean()).filter((o) => phoneOf(o));
+  // (filtered here, not in the query: Oracle's Mongo API doesn't match a missing field with $in [null])
+  const list = (await ShopifyOrder.find({ organization: org, channel: { $in: ["flipkart", "other", "amazon"] } }, { name: 1, channel: 1, marketplace: 1, status: 1, customer: 1, shippingAddress: 1, billingAddress: 1, flipkart: 1, organization: 1, shopifyCustomerId: 1, orderDate: 1 }).lean())
+    .filter((o) => o.status !== "cancelled" && !o.shopifyCustomerId && phoneOf(o))
+    .sort((a, b) => new Date(b.orderDate || 0) - new Date(a.orderDate || 0))
+    .slice(0, limit);
   const okAmazon = await require("../marketing/audience").amazonConsented(org);
   const usable = list.filter((o) => o.channel !== "amazon" || okAmazon.has(phoneOf(o)));
   list.length = 0;
