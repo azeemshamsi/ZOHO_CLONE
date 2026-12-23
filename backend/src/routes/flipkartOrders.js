@@ -11,44 +11,36 @@ const { tokenFor } = require("../utils/flipkart/client");
 const FO = require("../utils/flipkart/orders");
 const FI = require("../utils/flipkart/inventory");
 const fail = (e) => (e instanceof HttpError ? e : new HttpError(400, e.message));
+// The account a request is about: ?account= / body.account (an inventory-only "Flipkart 2"), else the company's own.
+async function accountOf(req) {
+  const id = req.query.account || req.body?.account;
+  if (id) return FlipkartAccount.findOne({ _id: id, organization: req.org });
+  return FlipkartAccount.findOne({ organization: req.org, inventoryOnly: { $ne: true } });
+}
 
 router.get(
   "/account",
   ah(async (req, res) => {
-    const a = await FlipkartAccount.findOne({ organization: req.org });
+    const a = await accountOf(req);
     // other companies' Flipkart accounts processed here as inventory-only channels (Flipkart 2)
-    const linked = (await FlipkartAccount.find({ processOrg: req.org, inventoryOnly: true, connected: true }, { label: 1, organization: 1 }).lean()).map((x) => ({ id: x._id, label: x.label || "Flipkart 2" }));
+    const linked = (await FlipkartAccount.find({ inventoryOnly: true, $or: [{ organization: req.org }, { processOrg: req.org }] }, { label: 1, organization: 1, connected: 1 }).lean()).map((x) => ({ id: x._id, label: x.label || "Flipkart 2", connected: !!x.connected, here: String(x.organization) === String(req.org) }));
     res.send(a ? { ...a.toJSON(), linked } : linked.length ? { linked } : null);
   })
 );
 
-// "Process this Flipkart account's orders in another company, inventory only" (Flipkart 2): the orders appear in that
-// company's Orders under the label, are never invoiced, and that company's stock goes out on one "Damaged goods"
-// adjustment per day (taken off again when a parcel is scanned back). Only orders placed from today. An admin of both
-// companies only. { processOrg: id | null, label }
-router.put(
-  "/process-in",
+// Add an inventory-only Flipkart connection ("Flipkart 2"): another Flipkart seller account whose orders are packed
+// from this company's stock — never invoiced; when an order leaves, the stock goes out on one "Damaged goods"
+// adjustment per day, and a parcel scanned back is taken off it again. Only orders placed from today. Admins only.
+router.post(
+  "/accounts",
   ah(async (req, res) => {
-    const d = validate(Joi.object({ processOrg: Joi.string().allow(null, ""), label: Joi.string().trim().max(40).allow("") }), req.body);
-    const a = await FlipkartAccount.findOne({ organization: req.org });
-    if (!a) throw new HttpError(404, "Connect Flipkart first");
-    const Membership = require("../models/Membership");
-    const admin = async (org) => req.user?.superadmin || (await Membership.exists({ user: req.user._id, organization: org, role: "admin", status: "active" }));
-    if (!(await admin(req.org))) throw new HttpError(403, "Only an admin can change this");
-    if (d.processOrg && String(d.processOrg) !== String(req.org)) {
-      if (!(await admin(d.processOrg))) throw new HttpError(403, "You can only choose a company where you're an admin");
-      if (!a.inventoryOnly || String(a.processOrg) !== String(d.processOrg)) a.inventoryFrom = new Date(Date.parse(`${new Date(Date.now() + 5.5 * 3600000).toISOString().slice(0, 10)}T00:00:00Z`) - 5.5 * 3600000);
-      a.processOrg = d.processOrg;
-      a.inventoryOnly = true;
-      a.label = d.label || "Flipkart 2";
-      a.invoiceOrders = false;
-    } else {
-      a.processOrg = undefined;
-      a.inventoryOnly = false;
-    }
-    await a.save();
-    require("../utils/shopify/orderIndex").forget(String(d.processOrg || req.org));
-    res.send(a.toJSON());
+    const d = validate(Joi.object({ label: Joi.string().trim().min(1).max(40).required() }), req.body);
+    if (req.user?.role !== "admin" && !req.user?.superadmin) throw new HttpError(403, "Only an admin can add a Flipkart connection");
+    const taken = await FlipkartAccount.exists({ organization: req.org, inventoryOnly: true, label: d.label });
+    if (taken) throw new HttpError(400, `There's already a "${d.label}"`);
+    const today = new Date(Date.parse(`${new Date(Date.now() + 5.5 * 3600000).toISOString().slice(0, 10)}T00:00:00Z`) - 5.5 * 3600000);
+    const a = await FlipkartAccount.create({ organization: req.org, processOrg: req.org, inventoryOnly: true, label: d.label, name: d.label, inventoryFrom: today, syncFrom: today, reduceFrom: today });
+    res.status(201).send(a.toJSON());
   })
 );
 
@@ -57,7 +49,7 @@ router.put(
   "/sku-links",
   ah(async (req, res) => {
     const d = validate(Joi.object({ links: Joi.object().pattern(Joi.string().trim().max(120), Joi.string().trim().max(120).allow("")).required() }), req.body);
-    const a = await FlipkartAccount.findOne({ organization: req.org });
+    const a = await accountOf(req);
     if (!a) throw new HttpError(404, "Connect Flipkart first");
     const map = { ...(a.skuMap || {}) };
     for (const [fk, shop] of Object.entries(d.links)) {
@@ -97,11 +89,13 @@ router.put(
       }),
       req.body
     );
-    let a = await FlipkartAccount.findOne({ organization: req.org });
+    let a = await accountOf(req);
+    if (!a && (req.query.account || req.body?.account)) throw new HttpError(404, "That Flipkart connection isn't here any more");
     if (!a) a = new FlipkartAccount({ organization: req.org });
     const credsChanged = (d.appId && d.appId !== a.appId) || !!d.appSecret;
     for (const k of ["name", "appId", "locationId", "autoSync", "stockSync", "stockBuffer", "reduceShopify", "selfShipPartners"]) if (d[k] !== undefined) a[k] = d[k];
     if (d.appSecret) a.appSecret = d.appSecret;
+    if (a.inventoryOnly) delete d.invoiceOrders; // never invoiced
     if (d.invoiceOrders !== undefined) {
       // Turned on: orders placed from today (or the date given) are invoiced when they leave; older ones stay with the monthly import.
       if (d.invoiceOrders && !a.invoiceOrders) a.invoiceFrom = d.invoiceFrom || a.invoiceFrom || new Date(Date.parse(`${new Date(Date.now() + 5.5 * 3600000).toISOString().slice(0, 10)}T00:00:00Z`) - 5.5 * 3600000);
@@ -134,7 +128,8 @@ router.put(
 router.delete(
   "/account",
   ah(async (req, res) => {
-    await FlipkartAccount.deleteOne({ organization: req.org });
+    const a = await accountOf(req);
+    if (a) await FlipkartAccount.deleteOne({ _id: a._id });
     res.send({ ok: true });
   })
 );
@@ -142,7 +137,7 @@ router.delete(
 router.post(
   "/sync",
   ah(async (req, res) => {
-    const a = await FlipkartAccount.findOne({ organization: req.org });
+    const a = await accountOf(req);
     if (!a?.connected) throw new HttpError(400, "Connect Flipkart first (Store → Flipkart)");
     if (a.sync?.running && a.sync.startedAt > new Date(Date.now() - 30 * 60000)) return res.send({ running: true });
     FO.syncAccount(a, { full: !!req.body?.full }).catch((e) => console.error("Flipkart sync failed:", e.message));
@@ -153,7 +148,7 @@ router.post(
 router.post(
   "/stock-sync",
   ah(async (req, res) => {
-    const a = await FlipkartAccount.findOne({ organization: req.org });
+    const a = await accountOf(req);
     if (!a?.connected) throw new HttpError(400, "Connect Flipkart first (Store → Flipkart)");
     if (a.stock?.running && a.stock.startedAt > new Date(Date.now() - 60 * 60000)) return res.send({ running: true });
     FI.syncStock(a, { relist: !!req.body?.relist }).catch((e) => console.error("Flipkart stock sync failed:", e.message));
@@ -164,7 +159,7 @@ router.post(
 router.get(
   "/self-ship-vendors",
   ah(async (req, res) => {
-    const a = await FlipkartAccount.findOne({ organization: req.org });
+    const a = await accountOf(req);
     if (!a?.connected) throw new HttpError(400, "Connect Flipkart first");
     try {
       res.send(await FO.selfShipVendors(a));
@@ -236,7 +231,7 @@ router.moduleOf = function (req) {
   const p = req.path;
   if (p === "/account") return req.method === "GET" ? ["store_settings", "store_orders", "store_shipping"] : "store_settings";
   if (p === "/sync") return "store_orders";
-  if (p === "/stock-sync" || p === "/self-ship-vendors" || p === "/sku-links" || p === "/process-in") return "store_settings";
+  if (p === "/stock-sync" || p === "/self-ship-vendors" || p === "/sku-links" || p === "/accounts") return "store_settings";
   return "store_shipping";
 };
 module.exports = router;

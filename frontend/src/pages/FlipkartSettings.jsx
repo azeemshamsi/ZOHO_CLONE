@@ -43,7 +43,11 @@ function Guide() {
 }
 
 export default function FlipkartSettings() {
-  const { organization } = useAuth();
+  const { organization, user } = useAuth();
+  // which connection: "" = the company's own Flipkart, else an inventory-only one ("Flipkart 2")
+  const [accId, setAccId] = useState(() => new URLSearchParams(window.location.search).get("account") || "");
+  const q = accId ? `?account=${accId}` : "";
+  const [linked, setLinked] = useState([]);
   const [a, setA] = useState(undefined);
   const [f, setF] = useState(null);
   const [vendors, setVendors] = useState(null);
@@ -65,15 +69,34 @@ export default function FlipkartSettings() {
       invoiceOrders: !!x?.invoiceOrders,
     });
   };
-  const load = () => api.get("/flipkart-orders/account").then((r) => (fill(r.data), r.data));
+  const load = () =>
+    api.get(`/flipkart-orders/account${q}`).then((r) => {
+      setLinked((r.data?.linked || []).filter((x) => x.here));
+      const x = r.data && (r.data.appId !== undefined || r.data._id) ? r.data : null;
+      fill(x);
+      return x;
+    });
   useEffect(() => {
+    setA(undefined);
+    setVendors(null);
     load().catch((e) => toast(errMsg(e), "error"));
     return () => clearTimeout(poll.current);
-  }, []);
+  }, [accId]);
+  const addSecond = async () => {
+    const label = window.prompt("Name of the new inventory-only Flipkart channel", linked.length ? `Flipkart ${linked.length + 2}` : "Flipkart 2");
+    if (!label || !label.trim()) return;
+    try {
+      const { data } = await api.post("/flipkart-orders/accounts", { label: label.trim() });
+      setAccId(String(data._id));
+      toast(`${data.label} added — enter its Seller Hub API key and secret`);
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+  };
   useEffect(() => {
     if (a?.connected && vendors === null)
       api
-        .get("/flipkart-orders/self-ship-vendors")
+        .get(`/flipkart-orders/self-ship-vendors${q}`)
         .then((r) => setVendors(r.data))
         .catch(() => setVendors([]));
   }, [a?.connected]);
@@ -96,7 +119,7 @@ export default function FlipkartSettings() {
     e.preventDefault();
     setBusy(true);
     try {
-      const { data } = await api.put("/flipkart-orders/account", { ...f, syncFrom: f.syncFrom || null, stockBuffer: Number(f.stockBuffer) || 0 });
+      const { data } = await api.put(`/flipkart-orders/account${q}`, { ...f, syncFrom: f.syncFrom || null, stockBuffer: Number(f.stockBuffer) || 0 });
       const first = data.connected && !a?.connected;
       fill(data);
       toast(data.connected ? "Flipkart connected" : "Saved");
@@ -108,7 +131,7 @@ export default function FlipkartSettings() {
   };
   const run = async (what, body) => {
     try {
-      await api.post(what === "stock" ? "/flipkart-orders/stock-sync" : "/flipkart-orders/sync", body);
+      await api.post(`${what === "stock" ? "/flipkart-orders/stock-sync" : "/flipkart-orders/sync"}${q}`, body);
       setA({ ...a, [what === "stock" ? "stock" : "sync"]: { ...((what === "stock" ? a.stock : a.sync) || {}), running: true } });
       watch(what);
     } catch (err) {
@@ -120,13 +143,27 @@ export default function FlipkartSettings() {
   const st = a?.stock || {};
   return (
     <>
-      <PageHeader title="Flipkart" subtitle={`Flipkart orders and stock of ${organization?.name || "this company"}`}>
+      <PageHeader title={a?.inventoryOnly ? a.label || "Flipkart 2" : "Flipkart"} subtitle={a?.inventoryOnly ? `Inventory-only Flipkart channel of ${organization?.name || "this company"} — orders packed from its stock, never invoiced` : `Flipkart orders and stock of ${organization?.name || "this company"}`}>
         {a?.connected && (
           <button className="btn btn-primary" disabled={s.running} onClick={() => run("sync", {})}>
             {s.running ? `Syncing… ${s.fetched || 0}` : "Sync Orders"}
           </button>
         )}
       </PageHeader>
+      <div className="tabs" style={{ marginBottom: 14 }}>
+        <button className={`tab${!accId ? " active" : ""}`} onClick={() => setAccId("")}>Flipkart</button>
+        {linked.map((x) => (
+          <button key={x.id} className={`tab${String(accId) === String(x.id) ? " active" : ""}`} onClick={() => setAccId(String(x.id))}>
+            {x.label}{x.connected ? "" : " (not connected)"}
+          </button>
+        ))}
+        {(user?.role === "admin" || user?.superadmin) && <button className="tab" onClick={addSecond}>+ Add inventory-only Flipkart</button>}
+      </div>
+      {a?.inventoryOnly && (
+        <p className="alert alert-info small">
+          <strong>{a.label}</strong>: orders placed from {a.inventoryFrom ? new Date(a.inventoryFrom).toLocaleDateString("en-IN") : "the day it was added"} come into Store → Orders as "{a.label}". They're packed and shipped from this company's stock and <strong>never invoiced</strong>. When an order leaves, its stock goes out on one <em>Damaged goods</em> adjustment for the day; a parcel scanned back is taken off that same adjustment.
+        </p>
+      )}
       {!a?.connected && <Guide />}
       {a?.connected && (
         <div className="card" style={{ marginBottom: 18 }}>
@@ -147,7 +184,7 @@ export default function FlipkartSettings() {
             </button>
           </div>
           {st.finishedAt && !st.running && <div className="muted small">{st.checked || 0} Shopify SKUs checked against your Flipkart listings.</div>}
-          <SkuLinks a={a} onSaved={setA} />
+          <SkuLinks a={a} q={q} onSaved={setA} />
           {st.error && <div className="text-red small">Stock sync failed: {st.error}</div>}
           {st.errors?.length > 0 && (
             <details className="small">
@@ -229,8 +266,6 @@ export default function FlipkartSettings() {
           ))}
         </div>
 
-        <ProcessIn a={a} onSaved={(x) => fill({ ...a, ...x })} />
-
         <h4 className="section-title">Books</h4>
         {a?.inventoryOnly ? (
           <p className="small muted">Inventory-only channel: these orders aren't invoiced (see "Process orders in another company" above).</p>
@@ -257,7 +292,7 @@ export default function FlipkartSettings() {
               className="btn btn-ghost"
               onClick={async () => {
                 if (!window.confirm("Disconnect Flipkart? Orders already in OrdexaGo stay.")) return;
-                await api.delete("/flipkart-orders/account");
+                await api.delete(`/flipkart-orders/account${q}`);
                 load();
               }}
             >
@@ -271,7 +306,7 @@ export default function FlipkartSettings() {
 }
 
 // Flipkart SKU → Shopify SKU links, for listings whose SKU differs from Shopify's (AFR3930A on Flipkart, AFR3930 in Shopify).
-function SkuLinks({ a, onSaved }) {
+function SkuLinks({ a, q = "", onSaved }) {
   const st = a?.stock || {};
   const map = a?.skuMap || {};
   const sug = st.suggestions || {};
@@ -284,7 +319,7 @@ function SkuLinks({ a, onSaved }) {
   const save = async (links) => {
     setBusy(true);
     try {
-      const { data } = await api.put("/flipkart-orders/sku-links", { links });
+      const { data } = await api.put(`/flipkart-orders/sku-links${q}`, { links });
       onSaved(data);
       toast("SKU links saved — Flipkart stock follows them from the next stock send");
     } catch (e) {
@@ -345,53 +380,3 @@ function SkuLinks({ a, onSaved }) {
   );
 }
 
-// Flipkart 2: this company's Flipkart orders processed in another company, inventory only (no invoices; stock goes
-// out there on one "Damaged goods" adjustment a day; a parcel scanned back is taken off it again).
-function ProcessIn({ a, onSaved }) {
-  const { organization, organizations } = useAuth();
-  const others = (organizations || []).filter((o) => String(o._id) !== String(organization?._id) && o.role === "admin");
-  const [org, setOrg] = useState(a?.inventoryOnly ? String(a.processOrg || "") : "");
-  const [label, setLabel] = useState(a?.label || "Flipkart 2");
-  const [busy, setBusy] = useState(false);
-  if (!a?.connected || (!others.length && !a?.inventoryOnly)) return null;
-  const save = async (processOrg) => {
-    setBusy(true);
-    try {
-      const { data } = await api.put("/flipkart-orders/process-in", { processOrg: processOrg || null, label });
-      onSaved(data);
-      toast(processOrg ? `Orders now go to ${others.find((o) => String(o._id) === String(processOrg))?.name || "that company"} as "${label}" (inventory only)` : "Orders stay in this company");
-    } catch (e) {
-      toast(errMsg(e), "error");
-    } finally {
-      setBusy(false);
-    }
-  };
-  const target = others.find((o) => String(o._id) === String(a?.processOrg));
-  return (
-    <>
-      <h4 className="section-title">Process orders in another company (inventory only)</h4>
-      {a?.inventoryOnly ? (
-        <p className="small">
-          On: this account's orders go to <strong>{target?.name || "another company"}</strong> as <strong>{a.label || "Flipkart 2"}</strong> — packed and shipped there, never invoiced. When an order leaves, that company's stock goes out on one <em>Damaged goods</em> adjustment for the day; a parcel scanned back is taken off it again. Orders placed from {a.inventoryFrom ? new Date(a.inventoryFrom).toLocaleDateString("en-IN") : "the day it was turned on"}.{" "}
-          <button className="btn btn-sm" disabled={busy} onClick={() => save(null)}>Turn off</button>
-        </p>
-      ) : (
-        <>
-          <p className="small muted" style={{ marginTop: 0 }}>For a company whose Flipkart orders are packed from another company's stock: they appear in that company's Orders under the name below, are never invoiced, and its stock goes out on one "Damaged goods" adjustment a day.</p>
-          <div className="row" style={{ gap: 8, alignItems: "flex-end", flexWrap: "wrap" }}>
-            <Field label="Company">
-              <select value={org} onChange={(e) => setOrg(e.target.value)}>
-                <option value="">— choose —</option>
-                {others.map((o) => <option key={o._id} value={o._id}>{o.name}</option>)}
-              </select>
-            </Field>
-            <Field label="Channel name there">
-              <input value={label} onChange={(e) => setLabel(e.target.value)} maxLength={40} />
-            </Field>
-            <button className="btn btn-primary" disabled={busy || !org || !label.trim()} onClick={() => save(org)}>Turn on</button>
-          </div>
-        </>
-      )}
-    </>
-  );
-}
