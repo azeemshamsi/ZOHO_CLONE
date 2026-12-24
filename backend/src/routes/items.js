@@ -86,6 +86,22 @@ router.get(
     res.send(await require("../utils/mergeItems").suggestions(req.org));
   })
 );
+// Codes linked to another item but still showing (e.g. made from a Shopify listing again later): GET lists them,
+// POST hides them (inactive, "Linked to …"; open orders move over). Items with stock of their own are only listed.
+router.get(
+  "/linked-duplicates",
+  ah(async (req, res) => res.send(await require("../utils/retireLinked").retireLinked(req.org, { dryRun: true })))
+);
+router.post(
+  "/linked-duplicates",
+  ah(async (req, res) => {
+    if (!(req.user?.superadmin || req.user?.role === "admin")) throw new HttpError(403, "Only an admin can do this");
+    const r = await require("../utils/retireLinked").retireLinked(req.org);
+    await require("../utils/audit").log(req, "items_linked_hidden", { meta: { hidden: r.retired.length, names: r.retired.slice(0, 50).map((x) => x.sku || x.name) } }).catch(() => {});
+    res.send(r);
+  })
+);
+
 router.post(
   "/merge",
   ah(async (req, res) => {

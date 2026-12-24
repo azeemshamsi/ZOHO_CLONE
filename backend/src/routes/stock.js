@@ -281,6 +281,9 @@ router.put(
     it.shopifyLinks = links;
     if (!it.image && links[0]?.image) it.image = links[0].image;
     await it.save();
+    // also items that only share a linked listing's SKU (no variant): hidden behind this item too
+    const more = await require("../utils/retireLinked").retireLinked(req.org).catch(() => ({ retired: [] }));
+    for (const r of more.retired) moved.push({ name: r.name, orders: r.orders || 0 });
     res.send({ item: it, retired: moved });
   })
 );
