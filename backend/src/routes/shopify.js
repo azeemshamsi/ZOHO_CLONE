@@ -1669,6 +1669,11 @@ router.post(
         results.push({ id: o._id, name: o.name, error: `On hold: ${o.replacement.hold.reason} — cancel this replacement order in Shopify` });
         continue;
       }
+      // Flipkart logistics: "packed" means packed ON Flipkart (box size → Flipkart's label) — not just here.
+      if (d.status === "packed" && o.channel === "flipkart" && !o.flipkart?.selfShip && !o.flipkart?.packedAt) {
+        results.push({ id: o._id, name: o.name, error: "Flipkart order — open it and use 'Pack & get label' (Flipkart needs the box size to make its label)" });
+        continue;
+      }
       if (d.status === "ready_to_ship" && !o.shipment?.awb) {
         results.push({
           id: o._id,
