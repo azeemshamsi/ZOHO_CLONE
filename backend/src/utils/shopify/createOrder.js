@@ -163,6 +163,15 @@ async function createOrder(store, body, { user } = {}) {
     countryCode: "IN",
     phone: phoneOf(a.phone || c.phone) || null,
   };
+  // Bill-to different from the delivery address
+  let billAddr = addr;
+  if (body.billing?.address1) {
+    const b = body.billing;
+    const [bf, ...br] = String(b.name || "").trim().split(/\s+/);
+    const bp = provinceOf(b.state);
+    if (!bp) throw new Error("Choose the state of the billing address");
+    billAddr = { firstName: bf || "", lastName: br.join(" ") || ".", company: b.company || null, address1: b.address1, address2: b.address2 || null, city: b.city, provinceCode: bp, zip: String(b.zip || "").replace(/\s/g, ""), countryCode: "IN", phone: phoneOf(b.phone || c.phone) || null };
+  }
   const lines = (body.lines || []).filter(
     (l) => l.variantId && Number(l.quantity) > 0,
   );
@@ -179,7 +188,7 @@ async function createOrder(store, body, { user } = {}) {
     email: c.email || null,
     phone: phoneOf(c.phone) || null,
     shippingAddress: addr,
-    billingAddress: addr,
+    billingAddress: billAddr,
     note: [
       body.note,
       user?.name

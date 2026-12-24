@@ -90,6 +90,14 @@ async function createManual(store, body, { user } = {}) {
   const st = stateCode(a.state) || "";
   if (!st) throw Object.assign(new Error("Choose the state of the delivery address"), { status: 400 });
   const addr = { name: a.name || c.name || "", company: a.company || "", address1: a.address1 || "", address2: a.address2 || "", city: a.city || "", province: a.stateName || (require("../states").STATES.find(([c]) => c === st) || [])[1] || a.state || "", state: st, zip: String(a.zip || "").replace(/\s/g, ""), country: "India", phone: a.phone || c.phone || "" };
+  // Bill-to different from the delivery address
+  let billAddr = addr;
+  if (body.billing?.address1) {
+    const b = body.billing;
+    const bs = stateCode(b.state) || "";
+    if (!bs) throw Object.assign(new Error("Choose the state of the billing address"), { status: 400 });
+    billAddr = { name: b.name || "", company: b.company || "", address1: b.address1 || "", address2: b.address2 || "", city: b.city || "", province: (require("../states").STATES.find(([x]) => x === bs) || [])[1] || b.state || "", state: bs, zip: String(b.zip || "").replace(/\s/g, ""), country: "India", phone: b.phone || c.phone || "" };
+  }
   const advance = body.payment === "advance" ? Math.min(total, Number(body.advance) || 0) : 0;
   const pay =
     body.payment === "cod"
@@ -109,7 +117,7 @@ async function createManual(store, body, { user } = {}) {
     shopifyUpdatedAt: now,
     customer: { name: c.name || addr.name, email: c.email || "", phone: c.phone || addr.phone },
     shippingAddress: addr,
-    billingAddress: addr,
+    billingAddress: billAddr,
     ...pay,
     fulfillmentStatus: "UNFULFILLED",
     gateways: [],
