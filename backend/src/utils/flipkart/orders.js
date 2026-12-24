@@ -384,7 +384,14 @@ async function pack(order, pkg) {
 // Flipkart's label + invoice PDF (ready a few seconds after Pack).
 async function label(order) {
   const acc = await accountOf(order);
-  const buf = await call(acc, "GET", `${SH}/${order.flipkart.shipmentId}/labels`, { binary: true });
+  let buf;
+  try {
+    buf = await call(acc, "GET", `${SH}/${order.flipkart.shipmentId}/labels`, { binary: true });
+  } catch (e) {
+    // Flipkart makes the label only for shipments packed on Flipkart
+    if (/invalid shipment|not.*packed|INVALID_SHIPMENT/i.test(e.message)) throw new Error("Not packed on Flipkart yet — open the order and use 'Pack & get label' (box size and weight); the label comes a few seconds later");
+    throw e;
+  }
   if (!buf.length || buf.slice(0, 4).toString() !== "%PDF") throw new Error("Flipkart's label isn't ready yet — try again in a minute");
   return buf;
 }

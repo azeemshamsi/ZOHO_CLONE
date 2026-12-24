@@ -2679,7 +2679,7 @@ function OrderModal({ id, couriers, onClose, onChanged, onShip, readOnly: roIn, 
                     disabled={busy}
                     onClick={() => openPdf(`/shopify/orders/${o._id}/label`)}
                   >
-                    Flipkart label & invoice
+                    Flipkart label (4×6)
                   </button>
                 )}
               {fk && !fk.selfShip && o.status === "packed" && (
@@ -2809,7 +2809,7 @@ function OrderModal({ id, couriers, onClose, onChanged, onShip, readOnly: roIn, 
                   Confirm on Amazon
                 </button>
               )}
-              {o.status === "new" && (
+              {o.status === "new" && !(fk && !fk.selfShip) && (
                 <button
                   className="btn"
                   disabled={busy}
