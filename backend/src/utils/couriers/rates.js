@@ -448,7 +448,24 @@ const QUOTES = {
 const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error("The courier didn't answer in time")), ms))]);
 
 // One courier: live check, then the rate card for the charge if the API had none.
+// Same courier, same route, same parcel within 20 minutes: the answer it gave (opening an order again is instant).
+const quoteCache = new Map();
 async function quoteAccount(acc, s) {
+  const key = JSON.stringify([String(acc._id), String(acc.updatedAt || ""), acc.pickup?.pincode || "", s.consignee?.pincode, s.weight, s.length, s.breadth, s.height, !!s.cod, Math.round(s.codAmount || 0), Math.round(s.value || 0), s.packages?.length || 0, !!s.reverse]);
+  const hit = quoteCache.get(key);
+  if (hit && Date.now() - hit.at < 20 * 60000) return { ...hit.out };
+  const t0 = Date.now();
+  const out = await quoteAccountLive(acc, s);
+  const ms = Date.now() - t0;
+  if (ms > 5000) console.log(`[rates] ${acc.name} took ${(ms / 1000).toFixed(1)}s${out.checkFailed ? ` (${out.note})` : ""}`);
+  if (!out.checkFailed) {
+    quoteCache.set(key, { at: Date.now(), out });
+    if (quoteCache.size > 5000) quoteCache.delete(quoteCache.keys().next().value);
+  }
+  return out;
+}
+
+async function quoteAccountLive(acc, s) {
   const p = acc.pickup || {};
   const q = { from: p.pincode || "", to: s.consignee.pincode, weight: s.weight, length: s.length, breadth: s.breadth, height: s.height, cod: s.cod, codAmount: s.codAmount, value: s.value, fromCity: p.city || "", fromState: p.state || "", toCity: s.consignee.city || "", toState: s.consignee.stateName || "", packages: s.packages, reverse: !!s.reverse };
   // Chargeable weight with this courier's volumetric divisor, rounded up to a whole kg.
@@ -459,7 +476,7 @@ async function quoteAccount(acc, s) {
   if (s.cod && acc.options?.codEnabled === false) return { ...out, serviceable: false, note: `${acc.name} is set up for prepaid only` };
   if (!s.cod && acc.options?.codOnly) return { ...out, serviceable: false, note: `${acc.name} is set up for COD only` };
   try {
-    const r = await withTimeout(QUOTES[acc.carrier](acc, q), 15000);
+    const r = await withTimeout(QUOTES[acc.carrier](acc, q), 10000);
     // Courier APIs can answer with objects where text is expected: only text reaches the page.
     const t = (v) => (v == null ? "" : typeof v === "object" ? JSON.stringify(v).slice(0, 200) : String(v));
     const opts = Array.isArray(r.options)

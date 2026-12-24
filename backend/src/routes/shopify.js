@@ -1810,10 +1810,18 @@ router.post(
       }),
       Organization.findById(req.org),
     ]);
-    // Log in once up front, so parallel checks share the session.
-    for (const a of accs)
-      if (CARRIERS[a.carrier].token)
-        await CARRIERS[a.carrier].token(a).catch(() => {});
+    // Log in once up front, so parallel checks share the session — all couriers at once, at most 6 seconds (a
+    // courier that's slow or refusing its login no longer holds up the others one after another).
+    await Promise.all(
+      accs
+        .filter((a) => CARRIERS[a.carrier].token)
+        .map((a) =>
+          Promise.race([
+            CARRIERS[a.carrier].token(a).catch(() => {}),
+            new Promise((r) => setTimeout(r, 6000)),
+          ]),
+        ),
+    );
     const allItems = new Map(
       (
         await Item.find({
