@@ -184,6 +184,10 @@ export default function NewStoreOrder() {
   const [done, setDone] = useState(null);
 
   const setA = (k) => (e) => setAddr({ ...addr, [k]: e.target.value });
+  // Bill-to different from ship-to (e.g. a company paying for delivery at home)
+  const [billDiff, setBillDiff] = useState(false);
+  const [bill, setBill] = useState(EMPTY_ADDR);
+  const setB = (k) => (e) => setBill({ ...bill, [k]: e.target.value });
   const setC = (k) => (e) => setCustomer({ ...customer, [k]: e.target.value });
   const pickCustomer = (c) => {
     setCustomerId(c.id);
@@ -250,6 +254,7 @@ export default function NewStoreOrder() {
         customerId,
         customer: { ...customer, name: customer.name || addr.name },
         address: { ...addr, phone: addr.phone || customer.phone },
+        ...(billDiff ? { billing: { ...bill, phone: bill.phone || customer.phone } } : {}),
         lines: lines.map((l) => ({
           variantId: l.variantId,
           quantity: Number(l.quantity),
@@ -640,6 +645,51 @@ export default function NewStoreOrder() {
               </Field>
             </div>
           </div>
+          <label className="check" style={{ marginTop: 12 }}>
+            <input type="checkbox" checked={billDiff} onChange={(e) => setBillDiff(e.target.checked)} /> Billing address is different (bill to someone else)
+          </label>
+          {billDiff && (
+            <>
+              <h4 className="section-title">Billing address (bill to)</h4>
+              <div className="form-grid">
+                <div className="row-2">
+                  <Field label="Name" required>
+                    <input value={bill.name} onChange={setB("name")} required />
+                  </Field>
+                  <Field label="Company">
+                    <input value={bill.company} onChange={setB("company")} />
+                  </Field>
+                </div>
+                <Field label="Address line 1" required>
+                  <input value={bill.address1} onChange={setB("address1")} required />
+                </Field>
+                <Field label="Address line 2 / landmark">
+                  <input value={bill.address2} onChange={setB("address2")} />
+                </Field>
+                <div className="row-2">
+                  <Field label="City" required>
+                    <input value={bill.city} onChange={setB("city")} required />
+                  </Field>
+                  <Field label="Pincode" required>
+                    <input value={bill.zip} onChange={setB("zip")} inputMode="numeric" pattern="\d{6}" maxLength={6} required />
+                  </Field>
+                </div>
+                <div className="row-2">
+                  <Field label="State" required>
+                    <select value={bill.state} onChange={setB("state")} required>
+                      <option value="">Choose…</option>
+                      {STATES.filter(([c]) => c !== "97").map(([c, n]) => (
+                        <option key={c} value={c}>{n}</option>
+                      ))}
+                    </select>
+                  </Field>
+                  <Field label="Phone" hint="Leave blank to use the customer's phone">
+                    <input value={bill.phone} onChange={setB("phone")} inputMode="tel" />
+                  </Field>
+                </div>
+              </div>
+            </>
+          )}
         </div>
 
         <div className="card" style={{ marginBottom: 16 }}>
