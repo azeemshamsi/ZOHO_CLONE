@@ -39,6 +39,22 @@ export function ItemList() {
   const { user } = useAuth();
   const [merging, setMerging] = useState(false);
   const [v, setV] = useState(0);
+  // Codes linked to another item that still show (they should be hidden behind the item they're linked to)
+  const [linkedDup, setLinkedDup] = useState(null);
+  useEffect(() => {
+    if (user?.superadmin || user?.role === "admin") api.get("/items/linked-duplicates").then((r) => setLinkedDup(r.data)).catch(() => {});
+  }, [v]);
+  const hideLinked = async () => {
+    const n = linkedDup?.retired?.length || 0;
+    if (!window.confirm(`Hide ${n} code${n > 1 ? "s" : ""} already linked to another item?\n\n${linkedDup.retired.slice(0, 15).map((x) => `${x.sku || x.name} → ${x.into}`).join("\n")}${n > 15 ? "\n…" : ""}\n\nThey become inactive ("Linked to …"); their open orders move to the linked item. Nothing is deleted.`)) return;
+    try {
+      const { data } = await api.post("/items/linked-duplicates");
+      toast(`${data.retired.length} linked code${data.retired.length === 1 ? "" : "s"} hidden`);
+      setV((x) => x + 1);
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+  };
 
   useEffect(() => {
     api.get("/items", { params: { q: dq, status, source } }).then((r) => setRows(r.data));
@@ -72,6 +88,11 @@ export function ItemList() {
         {(user?.superadmin || user?.role === "admin") && (
           <button className="btn" onClick={() => setMerging(true)} title="Merge duplicates, e.g. a Tally item named AFR1449 into the Shopify SKU AFR1449">
             Merge duplicates
+          </button>
+        )}
+        {linkedDup?.retired?.length > 0 && (
+          <button className="btn" onClick={hideLinked} title="Codes already linked to another item that still show in the list">
+            Hide linked codes ({linkedDup.retired.length})
           </button>
         )}
         <CopyFromCompany what="items" className="btn" onDone={() => setV((x) => x + 1)} />

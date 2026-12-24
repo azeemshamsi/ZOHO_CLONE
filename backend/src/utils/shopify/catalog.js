@@ -111,8 +111,13 @@ async function itemFor(orgId, line, store, cache = new Map()) {
       await Item.updateOne({ _id: item._id }, { sku });
     }
   }
-  // Exact match first (reliable on every database), then ignoring case.
-  if (!item && sku) item = (await Item.findOne({ organization: orgId, sku })) || (await Item.findOne({ organization: orgId, sku: new RegExp(`^${esc(sku)}$`, "i") }));
+  // A listing SKU linked to an OrdexaGo item (Items → link listings) belongs to that item, even without the variant.
+  if (!item && sku) item = (await Item.findOne({ organization: orgId, active: { $ne: false }, "shopifyLinks.sku": sku })) || null;
+  // Exact match first (reliable on every database), then ignoring case — an active item before a retired one.
+  if (!item && sku) {
+    const same = (await Item.find({ organization: orgId, sku })).concat(await Item.find({ organization: orgId, sku: new RegExp(`^${esc(sku)}$`, "i") }));
+    item = same.find((x) => x.active !== false) || same[0] || null;
+  }
   // By name only for an item no Shopify product has claimed yet (e.g. from Tally): no SKU, no listing.
   if (!item) {
     const nm = itemName(line);
