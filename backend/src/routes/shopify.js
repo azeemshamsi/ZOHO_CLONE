@@ -1029,6 +1029,7 @@ const newOrderSchema = Joi.object({
     phone: Joi.string().allow("").default(""),
   }).default({}),
   address: addrSchema.required(),
+  billing: addrSchema.allow(null), // bill-to, when different from the delivery address
   lines: Joi.array()
     .items(
       Joi.object({
