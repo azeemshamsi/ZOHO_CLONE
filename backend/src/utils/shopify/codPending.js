@@ -14,7 +14,7 @@ const START = new Date("2026-04-01T00:00:00+05:30");
 const ymd = (d) => (d ? new Date(new Date(d).getTime() + 5.5 * 3600000).toISOString().slice(0, 10) : "");
 const up = (s) => String(s || "").trim().toUpperCase();
 
-const FIELDS = { shopifyId: 1, financialStatus: 1, returnStatus: 1, tags: 1, name: 1, orderNumber: 1, orderDate: 1, status: 1, paymentMode: 1, codAmount: 1, outstanding: 1, total: 1, prepaidAmount: 1, deliveredAt: 1, statusChangedAt: 1, "shipment.awb": 1, "shipment.account": 1, "shipment.carrier": 1, "shipment.courierName": 1, "shipment.trackStatus": 1, "extraShipments.awb": 1, "extraShipments.trackStatus": 1, codRemit: 1, customerName: 1, "shippingAddress.name": 1, "shippingAddress.city": 1 };
+const FIELDS = { shopifyId: 1, financialStatus: 1, returnStatus: 1, tags: 1, name: 1, orderNumber: 1, orderDate: 1, status: 1, paymentMode: 1, codAmount: 1, outstanding: 1, total: 1, prepaidAmount: 1, deliveredAt: 1, statusChangedAt: 1, "shipment.awb": 1, "shipment.account": 1, "shipment.carrier": 1, "shipment.courierName": 1, "shipment.trackingUrl": 1, "shipment.trackStatus": 1, "extraShipments.awb": 1, "extraShipments.trackStatus": 1, codRemit: 1, customerName: 1, "shippingAddress.name": 1, "shippingAddress.city": 1 };
 
 // Not money the courier owes: RTO, a return / RTO in Shopify (return requested, in progress or received — apps
 // often record RTOs as returns), an "RTO" tag, or courier tracking that says RTO.
@@ -36,13 +36,35 @@ const amountOf = (o) => round2(o.codAmount > 0 ? o.codAmount : o.paymentMode ===
 const paidInShopify = (o) => /^(PAID|PARTIALLY_REFUNDED|REFUNDED)$/i.test(String(o.financialStatus || "").trim());
 const awbsOf = (o) => [o.shipment?.awb, ...(o.extraShipments || []).map((s) => s?.awb)].filter(Boolean).map(up);
 
-// The courier an order went with, by name — whichever account or software booked it (OrdexaGo, Shopify, an
-// earlier tool). All of a courier's accounts count together: "Shadowfax 2 kg", "Shadowfax 5 kg" → Shadowfax.
+// Who owes the COD, by name (owner, 25 Dec 2026):
+//  - Booked through an aggregator (Shiprocket, Velocity, Bigship, GatiVia, Shipway…) → the aggregator's name, even
+//    if the parcel went with DTDC or Shadowfax, so it never mixes with the direct courier account.
+//  - Otherwise the courier's name, whichever account or software booked it (OrdexaGo, Shopify, an earlier tool):
+//    all of a courier's direct accounts together ("Shadowfax 2 kg", "Shadowfax 5 kg" → Shadowfax).
+const AGGREGATORS = [
+  [/shiprocket.*cargo|cargo.*shiprocket/i, "Shiprocket Cargo"],
+  [/shiprocket/i, "Shiprocket"],
+  [/velocity/i, "Velocity"],
+  [/big\s*ship/i, "Bigship"],
+  [/gati\s*via/i, "GatiVia"],
+  [/ship\s*way/i, "Shipway"],
+  [/ithink/i, "iThink Logistics"],
+  [/nimbus\s*post/i, "NimbusPost"],
+  [/pickrr/i, "Pickrr"],
+  [/ship\s*yaari/i, "Shipyaari"],
+  [/click\s*post/i, "ClickPost"],
+  [/e\s*shipz/i, "eShipz"],
+  [/shyplite|shypmax/i, "Shyplite"],
+  [/ship\s*delight/i, "ShipDelight"],
+];
+// OrdexaGo's courier integrations that are aggregators (a new aggregator integration is added here).
+const AGG_CARRIERS = { shiprocket: "Shiprocket", shiprocket_cargo: "Shiprocket Cargo", velocity: "Velocity", bigship: "Bigship", gativia: "GatiVia" };
 const BRANDS = [
   [/shadow\s*fax/i, "Shadowfax"],
   [/blue\s*dart/i, "Blue Dart"],
   [/delhivery/i, "Delhivery"],
   [/dtdc/i, "DTDC"],
+  [/safe\s*e?x\s*press/i, "Safexpress"],
   [/xpress\s*bees/i, "Xpressbees"],
   [/ecom\s*express/i, "Ecom Express"],
   [/ekart/i, "Ekart"],
@@ -55,13 +77,12 @@ const BRANDS = [
   [/fed\s*ex/i, "FedEx"],
   [/\bgati\b|gati[\s-]*kwe/i, "Gati"],
   [/shree\s*maruti/i, "Shree Maruti"],
-  [/shiprocket/i, "Shiprocket"],
-  [/velocity/i, "Velocity"],
-  [/big\s*ship/i, "Bigship"],
 ];
 const NOT_A_COURIER = /^(shopify|other|manual|custom|none|n\/a|-|—|manual awb.*)$/i;
-function courierOf(courierName, accountName, carrier, awb) {
+function courierOf(courierName, accountName, carrier, awb, trackingUrl) {
   const names = [courierName, accountName, carrier].map((x) => String(x || "").replace(/_/g, " ").trim()).filter(Boolean);
+  if (AGG_CARRIERS[carrier]) return AGG_CARRIERS[carrier];
+  for (const n of [...names, String(trackingUrl || "")]) for (const [re, name] of AGGREGATORS) if (re.test(n)) return name;
   for (const n of names) for (const [re, brand] of BRANDS) if (re.test(n)) return brand;
   const named = names.find((n) => !NOT_A_COURIER.test(n));
   if (named) return named.replace(/\b\w/g, (c) => c.toUpperCase());
@@ -98,7 +119,7 @@ async function loadAll(org) {
       customer: o.shippingAddress?.name || o.customerName || "",
       city: o.shippingAddress?.city || "",
       account: (o.shipment?.account && names.get(String(o.shipment.account))) || o.shipment?.carrier || "",
-      courier: courierOf(o.shipment?.courierName, o.shipment?.account && names.get(String(o.shipment.account)), o.shipment?.carrier, o.shipment?.awb),
+      courier: courierOf(o.shipment?.courierName, o.shipment?.account && names.get(String(o.shipment.account)), o.shipment?.carrier, o.shipment?.awb, o.shipment?.trackingUrl),
       awb: o.shipment?.awb || "",
       awbs: awbsOf(o),
       remit: o.codRemit || (paidInShopify(o) ? { via: "shopify", ref: "Paid in Shopify", amount } : null),
