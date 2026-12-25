@@ -3064,11 +3064,13 @@ function OrderModal({ id, couriers, onClose, onChanged, onShip, readOnly: roIn, 
             <PayBadge o={o} />{" "}
             <span className="muted small">
               {FIN[o.financialStatus] || o.financialStatus}
-              {o.paymentMode === "partial"
-                ? ` · ${money(o.prepaidAmount)} paid online, ${money(o.codAmount)} to collect on delivery`
-                : o.paymentMode === "cod"
-                  ? ` · collect ${money(o.codAmount || o.total)}`
-                  : ""}
+              {/* COD settled: marked paid in Shopify, or the courier's remittance marked received in COD Pending */}
+              {(() => {
+                const settled = /^(PAID|PARTIALLY_REFUNDED|REFUNDED)$/i.test(o.financialStatus || "") || !!o.codRemit;
+                if (o.paymentMode === "partial") return ` · ${money(o.prepaidAmount)} paid online, ${money(o.codAmount)} ${settled ? "COD received" : "to collect on delivery"}`;
+                if (o.paymentMode === "cod") return settled ? ` · COD ${money(o.codAmount || o.total)} received` : ` · collect ${money(o.codAmount || o.total)}`;
+                return "";
+              })()}
             </span>
           </div>
           <div className="muted small">
