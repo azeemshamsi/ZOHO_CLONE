@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
+import SearchSelect from "../components/SearchSelect";
 import api, { errMsg } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { money } from "../lib/format";
@@ -415,7 +416,57 @@ async function uploadPhoto(file) {
   return r.data.id;
 }
 // QC of one received return: per line good / damaged / missing, rack for the good units, note, photos.
-function QcPanel({ id, onDone, onBack }) {
+// The order ID and products of a marketplace parcel that was only scanned (entered at QC; stock is held for it).
+function MarketDetails({ id, market, onSaved }) {
+  const [items, setItems] = useState(null);
+  const [orderId, setOrderId] = useState(market?.orderId || "");
+  const [rows, setRows] = useState([{ item: "", quantity: 1 }]);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    api.get("/app-requests/stock-items").then((r) => setItems(r.data)).catch((e) => toast(errMsg(e), "error"));
+  }, []);
+  const options = (items || []).map((i) => ({ value: i._id, label: i.name, sub: i.sku || "", search: `${i.sku} ${i.other}` }));
+  const save = async () => {
+    const lines = rows.filter((r) => r.item).map((r) => ({ item: r.item, quantity: Number(r.quantity) || 1 }));
+    if (!orderId.trim()) return toast("Enter the order ID printed on the parcel's label", "error");
+    setBusy(true);
+    try {
+      await api.put(`/app-requests/returns/${id}/market-details`, { orderId: orderId.trim(), lines });
+      onSaved();
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+    setBusy(false);
+  };
+  return (
+    <div className="card" style={{ marginBottom: 8, background: "#fffbeb" }}>
+      <b>{market?.label || "Marketplace"} parcel {market?.code}</b>
+      <div className="muted small">Not an OrdexaGo order. Open the parcel: enter the order ID on its label and the product that came back. (Amazon / Flipkart orders from the daily upload only need the order ID.)</div>
+      <Field label="Order ID (on the label)">
+        <input value={orderId} onChange={(e) => setOrderId(e.target.value)} placeholder="e.g. 408-1424572-7127528 / OD…" />
+      </Field>
+      {!items ? (
+        <Spinner />
+      ) : (
+        rows.map((r, i) => (
+          <div key={i} style={{ display: "flex", gap: 6, marginBottom: 6, alignItems: "center" }}>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <SearchSelect value={r.item} options={options} onChange={(v) => setRows(rows.map((x, j) => (j === i ? { ...x, item: v } : x)))} placeholder="Product name or SKU…" />
+            </div>
+            <input type="number" min="1" value={r.quantity} onChange={(e) => setRows(rows.map((x, j) => (j === i ? { ...x, quantity: e.target.value } : x)))} style={{ width: 70 }} aria-label="Quantity" />
+          </div>
+        ))
+      )}
+      <div style={{ display: "flex", gap: 8 }}>
+        <button className="btn btn-sm" onClick={() => setRows([...rows, { item: "", quantity: 1 }])}>+ Another product</button>
+        <button className="btn btn-sm btn-primary" disabled={busy} onClick={save}>{busy ? "Saving…" : "Next: check the products"}</button>
+      </div>
+    </div>
+  );
+}
+
+// Quality check: per product Good / Bad; Bad → Claim (with photos; also "not in the parcel") or No claim.
+export function QcPanel({ id, onDone, onBack }) {
   const [d, setD] = useState(null);
   const [lines, setLines] = useState([]);
   const [busy, setBusy] = useState("");
@@ -424,20 +475,32 @@ function QcPanel({ id, onDone, onBack }) {
       .get(`/app-requests/returns/${id}/qc`)
       .then((r) => {
         setD(r.data);
-        setLines(r.data.lines.map((l) => ({ ...l, rack: l.rack || r.data.hints?.lines?.find((h) => h.lineId === l.lineId)?.suggested || "" })));
+        setLines(
+          r.data.lines.map((l) => ({
+            ...l,
+            bad: (l.damaged || 0) + (l.missing || 0),
+            claimed: !!l.claim || (l.missing || 0) > 0,
+            notThere: (l.missing || 0) > 0,
+            rack: l.rack || r.data.hints?.lines?.find((h) => h.lineId === l.lineId)?.suggested || "",
+          })),
+        );
       })
       .catch((e) => toast(errMsg(e), "error"));
   useEffect(() => {
     load();
   }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!d) return <Spinner />;
-  const set = (i, k, v) => setLines(lines.map((l, j) => (j === i ? { ...l, [k]: v } : l)));
   const num = (v) => Math.max(0, parseInt(v, 10) || 0);
+  const set = (i, patch) => setLines(lines.map((l, j) => (j === i ? { ...l, ...patch } : l)));
+  const toApi = (l) => {
+    const bad = num(l.bad);
+    const missing = bad && l.claimed && l.notThere ? bad : 0;
+    return { lineId: l.lineId, good: num(l.good), damaged: bad - missing, missing, claim: !!(bad && l.claimed && !l.notThere), rack: l.rack || "", note: l.note || "", photos: l.photos || [] };
+  };
   const save = async (complete) => {
     setBusy(complete ? "complete" : "save");
     try {
-      const body = { complete, lines: lines.map((l) => ({ lineId: l.lineId, good: num(l.good), damaged: num(l.damaged), missing: num(l.missing), rack: l.rack || "", note: l.note || "", photos: l.photos || [] })) };
-      const r = await api.put(`/app-requests/returns/${id}/qc`, body);
+      const r = await api.put(`/app-requests/returns/${id}/qc`, { complete, lines: lines.map(toApi) });
       toast(complete ? `QC done — ${r.data.stageLabel || r.data.stage?.replace(/_/g, " ")}` : "Saved");
       if (complete) onDone(r.data);
       else load();
@@ -451,16 +514,26 @@ function QcPanel({ id, onDone, onBack }) {
     try {
       const ids = [];
       for (const f of files) ids.push(await uploadPhoto(f));
-      set(i, "photos", [...(lines[i].photos || []), ...ids].slice(0, 10));
+      set(i, { photos: [...(lines[i].photos || []), ...ids].slice(0, 10) });
     } catch (e) {
       toast(errMsg(e), "error");
     }
     setBusy("");
   };
   const done = d.state === "done";
+  if (d.market?.needsDetails && !done)
+    return (
+      <div className="card" style={{ marginTop: 8 }}>
+        <h4 style={{ marginTop: 0 }}>Quality check — {d.number}</h4>
+        <MarketDetails id={id} market={d.market} onSaved={load} />
+        <button className="btn" onClick={onBack}>Back</button>
+      </div>
+    );
   return (
     <div className="card" style={{ marginTop: 8 }}>
-      <h4 style={{ marginTop: 0 }}>Quality check — {d.number}</h4>
+      <h4 style={{ marginTop: 0 }}>
+        Quality check — {d.number} <span className="muted small">{d.orderName}</span>
+      </h4>
       {d.state === "error" && <p className="text-red small">Last try stopped: {d.message}. What was done is kept — complete it again.</p>}
       {d.media?.length > 0 && (
         <div className="small" style={{ marginBottom: 8 }}>
@@ -470,21 +543,44 @@ function QcPanel({ id, onDone, onBack }) {
       )}
       {lines.map((l, i) => {
         const h = d.hints?.lines?.find((x) => x.lineId === l.lineId) || {};
-        const total = num(l.good) + num(l.damaged) + num(l.missing);
+        const total = num(l.good) + num(l.bad);
+        const bad = num(l.bad);
         return (
           <div key={l.lineId} className="card" style={{ marginBottom: 8, background: "#fafafa" }}>
             <strong>
               {l.sku} — {l.title}
             </strong>{" "}
-            <span className="muted small">expected {l.expected}{h.item ? ` · OrdexaGo item: ${h.item}` : " · no OrdexaGo item for this SKU"}{h.item && !h.tracked ? " (doesn't track stock)" : ""}</span>
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 6, alignItems: "end" }}>
-              {[["good", "Good"], ["damaged", "Damaged"], ["missing", "Missing"]].map(([k, lab]) => (
-                <Field key={k} label={lab}>
-                  <input type="number" min="0" style={{ width: 80 }} disabled={done} value={l[k]} onChange={(e) => set(i, k, e.target.value)} />
+            <span className="muted small">
+              {l.expected} {l.expected === 1 ? "piece" : "pieces"}
+              {h.item ? "" : " · no OrdexaGo item for this SKU"}
+              {h.item && !h.tracked ? " (doesn't track stock)" : ""}
+            </span>
+            {!done && (
+              <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
+                <button className={`btn btn-sm${num(l.good) === l.expected ? " btn-primary" : ""}`} onClick={() => set(i, { good: l.expected, bad: 0 })}>
+                  Good
+                </button>
+                <button className={`btn btn-sm${bad === l.expected ? " btn-danger" : ""}`} onClick={() => set(i, { good: 0, bad: l.expected })}>
+                  Bad
+                </button>
+              </div>
+            )}
+            {l.expected > 1 && (
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 6, alignItems: "end" }}>
+                <Field label="Good">
+                  <input type="number" min="0" style={{ width: 70 }} disabled={done} value={l.good} onChange={(e) => set(i, { good: e.target.value })} />
                 </Field>
-              ))}
-              <Field label="Rack for the good units">
-                <select value={l.rack} disabled={done || !num(l.good)} onChange={(e) => set(i, "rack", e.target.value)}>
+                <Field label="Bad">
+                  <input type="number" min="0" style={{ width: 70 }} disabled={done} value={l.bad} onChange={(e) => set(i, { bad: e.target.value })} />
+                </Field>
+                <span className={`small ${total === l.expected ? "muted" : "text-red"}`}>
+                  {total} of {l.expected}
+                </span>
+              </div>
+            )}
+            {num(l.good) > 0 && (
+              <Field label="Put the good piece(s) back on rack">
+                <select value={l.rack} disabled={done} onChange={(e) => set(i, { rack: e.target.value })}>
                   <option value="">Unassigned</option>
                   {(h.racks || []).map((x) => (
                     <option key={x.id} value={x.id}>
@@ -500,18 +596,36 @@ function QcPanel({ id, onDone, onBack }) {
                     ))}
                 </select>
               </Field>
-              <span className={`small ${total === l.expected ? "muted" : "text-red"}`}>
-                {total} of {l.expected}
-              </span>
-            </div>
-            <Field label={num(l.damaged) || num(l.missing) ? "Note (needed: what is damaged / missing)" : "Note"}>
-              <input value={l.note} disabled={done} onChange={(e) => set(i, "note", e.target.value)} />
+            )}
+            {bad > 0 && (
+              <div style={{ marginTop: 6 }}>
+                <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                  <span className="small">Bad →</span>
+                  <button className={`btn btn-sm${l.claimed ? " btn-primary" : ""}`} disabled={done} onClick={() => set(i, { claimed: true })}>
+                    Claim
+                  </button>
+                  <button className={`btn btn-sm${!l.claimed ? " btn-primary" : ""}`} disabled={done} onClick={() => set(i, { claimed: false, notThere: false })}>
+                    No claim
+                  </button>
+                  {l.claimed && (
+                    <label className="small">
+                      <input type="checkbox" disabled={done} checked={!!l.notThere} onChange={(e) => set(i, { notThere: e.target.checked })} /> product not in the parcel (missing)
+                    </label>
+                  )}
+                </div>
+                <div className="muted small">
+                  {l.claimed ? (l.notThere ? "Goes to Claims (missing). Add a photo of the opened parcel." : "Goes to Damaged stock and to Claims. Add photos of the damage.") : "Goes to Damaged stock (no claim)."}
+                </div>
+              </div>
+            )}
+            <Field label={bad ? "Note (what is wrong)" : "Note"}>
+              <input value={l.note} disabled={done} onChange={(e) => set(i, { note: e.target.value })} />
             </Field>
             <div className="small" style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
               {(l.photos || []).length > 0 && <Media list={l.photos.map((x) => ({ id: x, kind: "image" }))} />}
               {!done && (
                 <label className="btn btn-sm">
-                  {busy === `photo${i}` ? "Uploading…" : "Add photo"}
+                  {busy === `photo${i}` ? "Uploading…" : bad && l.claimed ? "Add photo (needed for the claim)" : "Add photo"}
                   <input type="file" accept="image/*" capture="environment" multiple hidden onChange={(e) => e.target.files?.length && addPhoto(i, [...e.target.files])} />
                 </label>
               )}
@@ -524,7 +638,7 @@ function QcPanel({ id, onDone, onBack }) {
       ) : (
         <>
           <p className="small muted">
-            Completing puts the good units back for sale (on the rack chosen), the damaged ones into “Damaged stock”, makes a claim for anything missing and — for a refund return — the credit note for the received units. It can't be undone.
+            Completing puts the good pieces back for sale (on the rack chosen), bad ones into Damaged stock, makes a claim where you chose Claim and — for a refund return of an OrdexaGo order — the credit note. It can't be undone.
           </p>
           <div style={{ display: "flex", gap: 8 }}>
             <button className="btn btn-primary" disabled={!!busy} onClick={() => save(true)}>
@@ -879,11 +993,12 @@ function Claims() {
       toast(errMsg(e), "error");
     }
   };
-  const NEXT = { open: [["filed", "Filed with the courier"], ["rejected", "Rejected"]], filed: [["settled", "Settled"], ["rejected", "Rejected"], ["open", "Back to open"]], rejected: [["open", "Reopen"]], settled: [] };
+  const NEXT = { open: [["filed", "Claim sent"], ["rejected", "Rejected"]], filed: [["settled", "Received — completed"], ["rejected", "Rejected"], ["open", "Back to to send"]], rejected: [["open", "Reopen"]], settled: [] };
+  const LABEL = { open: "To send", filed: "Claim sent — processing", settled: "Completed (received)", rejected: "Rejected" };
   return (
     <div className="card">
       <div style={{ display: "flex", gap: 6, marginBottom: 10 }}>
-        {[["", "All"], ["open", "Open"], ["filed", "Filed"], ["settled", "Settled"], ["rejected", "Rejected"]].map(([k, l]) => (
+        {[["", "All"], ["open", "To send"], ["filed", "Sent"], ["settled", "Completed"], ["rejected", "Rejected"]].map(([k, l]) => (
           <button key={k} className={`btn btn-sm${status === k ? " btn-primary" : ""}`} onClick={() => setStatus(k)}>
             {l}
           </button>
@@ -894,8 +1009,8 @@ function Claims() {
           <tr>
             <th>Claim</th>
             <th>Return / order</th>
-            <th>Courier · AWB</th>
-            <th>Missing</th>
+            <th>Claim with · AWB</th>
+            <th>What</th>
             <th className="num">Value</th>
             <th>Status</th>
             <th />
@@ -914,10 +1029,14 @@ function Claims() {
               <td>
                 {c.courier || "—"} {c.awb}
               </td>
-              <td>{c.lines.map((l) => `${l.quantity} × ${l.sku}`).join(", ")}</td>
+              <td>
+                {c.lines.map((l) => `${l.quantity} × ${l.sku}${l.kind ? ` (${l.kind})` : ""}`).join(", ")}
+                {c.note && <div className="muted">{c.note}</div>}
+                {(c.photos || []).length > 0 && <Media list={c.photos.map((x) => ({ id: x, kind: "image" }))} />}
+              </td>
               <td className="num">{money(c.amount)}</td>
               <td>
-                {c.status}
+                {LABEL[c.status] || c.status}
                 {c.ref ? ` (${c.ref})` : ""}
                 {c.status === "settled" ? ` ${money(c.settledAmount)}` : ""}
               </td>
@@ -939,16 +1058,16 @@ function Claims() {
           )}
         </tbody>
       </table>
-      <Modal open={!!act} title={act ? `${act.c.number}: ${act.status}` : ""} onClose={() => setAct(null)}>
+      <Modal open={!!act} title={act ? `${act.c.number}: ${LABEL[act.status] || act.status}` : ""} onClose={() => setAct(null)}>
         {act && (
           <div className="form">
             {act.status === "filed" && (
-              <Field label="Courier's claim / ticket number">
+              <Field label="Claim / ticket number from the courier or marketplace">
                 <input value={act.ref} onChange={(e) => setAct({ ...act, ref: e.target.value })} />
               </Field>
             )}
             {act.status === "settled" && (
-              <Field label="Amount the courier paid (₹)">
+              <Field label="Amount received for the claim (₹)">
                 <input type="number" min="0" value={act.settledAmount} onChange={(e) => setAct({ ...act, settledAmount: e.target.value })} />
               </Field>
             )}
@@ -2877,7 +2996,7 @@ export default function CustomerApp() {
     ["requests", "Return requests", main],
     ["inward", "Inwarding & QC", has("app_requests.inward")],
     ["damaged", "Damaged stock", has("app_requests.damaged")],
-    ["claims", "Missing claims", has("app_requests.claims")],
+    ["claims", "Claims", has("app_requests.claims")],
     ["cancels", "Cancellations", main || has("app_requests.refunds")],
     ["reviews", "Reviews", has("app_requests.reviews")],
     ["analytics", "Analytics", has("app_requests.analytics")],

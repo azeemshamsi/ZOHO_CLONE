@@ -6,6 +6,7 @@ import { PageHeader, Confirm, toast } from "../components/ui";
 import { useAuth } from "../lib/auth";
 import { MarketplaceSelect, ScanHistory } from "./AwbScan";
 import SearchSelect from "../components/SearchSelect";
+import { QcPanel } from "./CustomerApp";
 
 // Short beep: high for success, low for a problem.
 export function beep(ok) {
@@ -161,7 +162,120 @@ export function Camera({ onCodes, onClose, last, busy }) {
   );
 }
 
+// Scan Returns has two tabs (owner, 25 Dec 2026): "Scan returns" — scan every parcel that comes in (returns close;
+// marketplace parcels are recorded) — and "QC" — later, open a parcel, scan it again and check it (Good / Bad →
+// Claim / No claim). The same QC as Customer App → Inwarding & QC.
 export function ReturnScan() {
+  const [mode, setMode] = useState(() => {
+    try {
+      return localStorage.getItem("returnScanMode") || "scan";
+    } catch {
+      return "scan";
+    }
+  });
+  const pickMode = (m) => {
+    setMode(m);
+    try {
+      localStorage.setItem("returnScanMode", m);
+    } catch {}
+  };
+  return (
+    <>
+      <div style={{ display: "flex", gap: 8, marginBottom: 10 }}>
+        <button className={`btn${mode === "scan" ? " btn-primary" : ""}`} onClick={() => pickMode("scan")}>
+          Scan returns
+        </button>
+        <button className={`btn${mode === "qc" ? " btn-primary" : ""}`} onClick={() => pickMode("qc")}>
+          QC
+        </button>
+      </div>
+      {mode === "qc" ? <QcScan /> : <ScanReturnsTab />}
+    </>
+  );
+}
+
+function QcScan() {
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [found, setFound] = useState(null);
+  const [msg, setMsg] = useState("");
+  const [camera, setCamera] = useState(false);
+  const [doneList, setDoneList] = useState([]);
+  const input = useRef();
+  const focus = () => setTimeout(() => input.current?.focus(), 50);
+  useEffect(() => {
+    focus();
+  }, []);
+  const find = async (value) => {
+    const c = String(value ?? code).trim();
+    if (!c || busy) return;
+    setBusy(true);
+    setMsg("");
+    try {
+      const { data } = await api.get("/app-requests/qc-find", { params: { code: c } });
+      setCode("");
+      setCamera(false);
+      if (data.ready) setFound(data);
+      else setMsg(`${data.number} (${data.orderName}) is ${String(data.stageLabel || data.stage).toLowerCase()} — nothing to check`);
+    } catch (e) {
+      setMsg(errMsg(e));
+    }
+    setBusy(false);
+    if (!found) focus();
+  };
+  return (
+    <div className="scan-page">
+      <PageHeader title="QC" subtitle="Open a returned parcel, scan it again and check each product: Good (back on its rack) or Bad (Claim / No claim)." />
+      {!found && (
+        <form
+          className="scan-box card"
+          onSubmit={(e) => {
+            e.preventDefault();
+            find();
+          }}
+        >
+          <input ref={input} className="scan-input" value={code} onChange={(e) => setCode(e.target.value)} placeholder="Scan the parcel: AWB / order no. / return no." autoComplete="off" autoCapitalize="characters" enterKeyHint="go" />
+          <div className="scan-actions">
+            <button className="btn btn-primary" disabled={busy || !code.trim()}>
+              {busy ? "Finding…" : "Check this parcel"}
+            </button>
+            <button type="button" className="btn" onClick={() => setCamera(!camera)}>
+              {camera ? "Stop camera" : "📷 Scan with camera"}
+            </button>
+          </div>
+          {msg && <p className="small text-amber">{msg}</p>}
+        </form>
+      )}
+      {camera && !found && <Camera onCodes={(list) => find(list[0])} onClose={() => setCamera(false)} last={null} busy={busy} />}
+      {found && (
+        <QcPanel
+          id={found.id}
+          onBack={() => (setFound(null), focus())}
+          onDone={() => {
+            setDoneList((l) => [`${found.number} (${found.orderName}) checked`, ...l].slice(0, 30));
+            setFound(null);
+            focus();
+          }}
+        />
+      )}
+      {doneList.length > 0 && (
+        <div className="scan-log">
+          <div className="label-sm">This session: {doneList.length} checked</div>
+          {doneList.map((x, i) => (
+            <div key={i} className="scan-result ok">
+              <strong>{x}</strong>
+            </div>
+          ))}
+        </div>
+      )}
+      <p className="muted small" style={{ marginTop: 16 }}>
+        Claims go to Customer App → Claims, with the photos, for the office to send to the courier or marketplace.
+      </p>
+    </div>
+  );
+}
+
+function ScanReturnsTab() {
   const [code, setCode] = useState("");
   // Returned parcels that aren't orders in OrdexaGo (Pepperfry, Amazon, Flipkart, Urban Ladder…) are recorded under this.
   const [channel, setChannel] = useState(() => {
@@ -233,7 +347,7 @@ export function ReturnScan() {
   const recorded = log.filter((x) => x.kind === "ok" && x.unmatched).length;
   return (
     <div className="scan-page">
-      <PageHeader title="Close Returns" subtitle="Scan the AWB or order number on each returned parcel (RTO or customer return)." />
+      <PageHeader title="Scan Returns" subtitle="Scan the AWB or order number on each returned parcel (RTO or customer return). Check them later in the QC tab." />
       <form
         className="scan-box card"
         onSubmit={(e) => {
