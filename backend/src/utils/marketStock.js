@@ -610,8 +610,11 @@ async function manualBack(org, { source, orderId, code = "", lines, user }) {
   const src = ALL[source] ? source : "other";
   const oid = String(orderId || "").trim().toUpperCase().replace(/^(\d{3}-\d{7}-\d{7})$/i, "$1");
   if (!oid) throw new Error("Enter the order ID from the parcel's label");
-  const have = await Line.find({ organization: org, orderId: oid }, { state: 1 }).lean();
-  if (have.some((l) => l.state === "back")) throw new Error(`The stock for ${oid} is already back`);
+  const have = await Line.find({ organization: org, orderId: oid }, { state: 1, name: 1, quantity: 1, back: 1 }).lean();
+  // Already back (refunded within a day of shipping, an earlier scan, or entered before): nothing more to do — the
+  // scan is done, not an error.
+  const back = have.filter((l) => l.state === "back");
+  if (back.length && !have.some((l) => ["out", "awaiting_scan"].includes(l.state))) return { done: [], via: "already", already: back.map((l) => ({ name: l.name, quantity: l.quantity, at: l.back?.at || null, how: l.back?.how || "", number: l.back?.number || "", by: l.back?.by || "" })) };
   if (have.some((l) => ["out", "awaiting_scan"].includes(l.state))) {
     const done = await putBack([org], { orderId: oid }, { how: "scan", code, user });
     if (done.length) return { done, via: "known" };
