@@ -48,12 +48,14 @@ async function list(org, { tab = "requested", q = "", type = "", source = "", li
   if (s) {
     const needle = s.replace(/^#/, "").toLowerCase();
     const digits = s.replace(/\D/g, "");
-    const orders = new Map((await ShopifyOrder.find({ _id: { $in: [...new Set(all.map((r) => String(r.order)))] } }, { "customer.name": 1, "shipment.awb": 1, name: 1 }).lean()).map((o) => [String(o._id), o]));
+    const orders = new Map((await ShopifyOrder.find({ _id: { $in: [...new Set(all.filter((r) => r.order).map((r) => String(r.order)))] } }, { "customer.name": 1, "shipment.awb": 1, name: 1 }).lean()).map((o) => [String(o._id), o]));
     all = all.filter((r) => {
       const o = orders.get(String(r.order)) || {};
       return (
         String(r.number || "").toLowerCase().includes(needle) ||
         String(r.orderName || "").toLowerCase().replace(/^#/, "").includes(needle) ||
+        String(r.market?.orderId || "").toLowerCase() === needle ||
+        String(r.market?.code || "").toLowerCase() === s.toLowerCase() ||
         String(r.pickup?.awb || "").toLowerCase() === s.toLowerCase() ||
         String(o.shipment?.awb || "").toLowerCase() === s.toLowerCase() ||
         String(o.customer?.name || "").toLowerCase().includes(needle) ||
