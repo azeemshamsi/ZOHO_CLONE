@@ -173,7 +173,11 @@ async function onChange(doc, change) {
   if (!eventsFor(change, doc, { shippedOn: "booked" }).length && !eventsFor(change, doc, { shippedOn: "picked" }).length) return;
   // "Shipped" timing: the store company's setting.
   const cfg = await peekConfig(doc.organization);
-  for (const event of eventsFor(change, doc, { shippedOn: cfg?.shippedOn || "picked" })) await dispatch(doc, event).catch((e) => console.error(`[order updates] ${doc.name} ${event}: ${e.message}`));
+  for (const event of eventsFor(change, doc, { shippedOn: cfg?.shippedOn || "picked" })) {
+    await dispatch(doc, event).catch((e) => console.error(`[order updates] ${doc.name} ${event}: ${e.message}`));
+    // Customer-app push (its own switch), alongside the WhatsApp update.
+    await require("./orderPush").send(doc, event).catch((e) => console.error(`[order push] ${doc.name} ${event}: ${e.message}`));
+  }
 }
 
 let started = false;

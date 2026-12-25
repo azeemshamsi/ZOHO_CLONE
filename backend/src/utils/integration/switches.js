@@ -7,17 +7,19 @@
  *                  Off: a scanned return closes the order, makes the credit note and puts stock back, as today.
  *   eventMarketing — app events may start messages (journeys, Milestone 2). Off: events are only stored.
  *   storeCredit  — M5 store credit rules may give credit (Marketing → Store credit). Off: no rule gives credit.
+ *   orderPush    — app push to the buyer's phone when an order is placed, shipped, out for delivery, delivered.
  * On the test copy (SANDBOX=1) a switch that was never set counts as on, so everything can be tried there.
  */
 const sandbox = require("../../config/sandbox");
 
-const NAMES = ["api", "orderChanges", "newReturns", "eventMarketing", "storeCredit"];
+const NAMES = ["api", "orderChanges", "newReturns", "eventMarketing", "storeCredit", "orderPush"];
 const LABELS = {
   api: "Customer app can connect (API keys work)",
   orderChanges: "Customer app can cancel orders and change addresses",
   newReturns: "New returns process (requests, steps, quality check)",
   eventMarketing: "App events can start messages (journeys)",
   storeCredit: "Store credit rules can give credit (Marketing → Store credit)",
+  orderPush: "App push for order updates (placed, shipped, out for delivery, delivered)",
 };
 const cache = new Map(); // org → { at, value }
 const TTL = 30000;

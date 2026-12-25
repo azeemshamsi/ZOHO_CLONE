@@ -192,6 +192,7 @@ const AppPolicy = mongoose.model(
         newReturns: Boolean,
         eventMarketing: Boolean,
         storeCredit: Boolean,
+        orderPush: Boolean,
         changedAt: Date,
         changedBy: String,
       },
