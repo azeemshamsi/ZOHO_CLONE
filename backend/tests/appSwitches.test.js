@@ -14,7 +14,7 @@ test("live: a switch never set is OFF; the test copy treats it as ON", async () 
   const was = sandbox.on;
   sandbox.on = false;
   SW.forget(org);
-  assert.deepEqual(await SW.all(org), { api: false, orderChanges: false, newReturns: false, eventMarketing: false, storeCredit: false, orderPush: false });
+  assert.deepEqual(await SW.all(org), { api: false, orderChanges: false, newReturns: false, eventMarketing: false, storeCredit: false, orderPush: false, marketReturns: false });
   sandbox.on = true;
   SW.forget(org);
   assert.equal(await SW.isOn(org, "newReturns"), true);

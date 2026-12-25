@@ -53,6 +53,9 @@ async function findReturn(org, ref) {
   if (/^RR-\d+$/i.test(s)) return AppReturn.findOne({ organization: org, number: U });
   const byAwb = await AppReturn.findOne({ organization: org, "pickup.awb": { $in: [s, U] } }).sort({ createdAt: -1 });
   if (byAwb) return byAwb;
+  // a marketplace return: its parcel AWB or the marketplace order ID
+  const mk = await AppReturn.findOne({ organization: org, source: "marketplace", $or: [{ "market.code": { $in: [s, U] } }, { "market.orderId": { $in: [s, U] } }] }).sort({ createdAt: -1 });
+  if (mk) return mk;
   const name = s.startsWith("#") ? s : `#${s}`;
   const list = await AppReturn.find({ organization: org, orderName: { $in: [s, name] }, stage: { $in: E.OPEN_STAGES } }).sort({ createdAt: -1 });
   return list.find((r) => ["pickup_scheduled", "picked_up", "in_transit", "rto_in_transit", "accepted", "received"].includes(E.stageOf(r))) || list[0] || null;
@@ -103,9 +106,9 @@ function qcLines(r) {
 
 // Racks for each line's item, in the company that holds the stock: [{ lineId, item, tracked, racks: [{ id, code, qty }], suggested }]
 async function rackHints(r) {
-  const order = await ShopifyOrder.findById(r.order, { invoiceOrg: 1, organization: 1 }).lean();
-  if (!order) return { racks: [], lines: [] };
-  const org = stockOrgOf(order);
+  const order = r.order ? await ShopifyOrder.findById(r.order, { invoiceOrg: 1, organization: 1 }).lean() : null;
+  if (!order && !r.market) return { racks: [], lines: [] };
+  const org = order ? stockOrgOf(order) : r.market.stockOrg || r.organization;
   const Rack = require("../../models/Rack");
   const Warehouse = require("../../models/Warehouse");
   const damagedWh = new Set((await Warehouse.find({ organization: org, damaged: true }, { _id: 1 }).lean()).map((w) => String(w._id)));
@@ -203,6 +206,22 @@ async function completeQc(r0, { by }) {
   const res = { ...(r.qc.results || {}) };
   const warnings = [];
   try {
+    // A marketplace return (no OrdexaGo order): stock, put-away and claim only — no credit note.
+    if (r.source === "marketplace" && !r.order) {
+      const { call } = require("../import/commit");
+      const adj = (org, list, reason, warehouse, reference, description) =>
+        list.length
+          ? call(require("../../routes/inventoryAdjustments"), "POST", "/", { org, user: null }, { mode: "quantity", date: iso(), reason, reference, description, account: "cogs", status: "adjusted", ...(warehouse ? { warehouse: String(warehouse) } : {}), lines: list })
+          : null;
+      await require("./market").completeQc(r, r.qc.lines, res, warnings, { by, adj, damagedWarehouse, setResults, nextNum, AppClaim });
+      res.warnings = warnings;
+      const fresh = await AppReturn.findById(r._id);
+      fresh.qc = { ...fresh.qc, state: "done", doneAt: new Date(), results: res, message: "" };
+      fresh.markModified("qc");
+      await RS.move(fresh, "qc_completed", { by, note: [`QC: ${r.qc.lines.map((l) => `${l.sku} ${l.good} good${l.damaged ? ` / ${l.damaged} damaged` : ""}${l.missing ? ` / ${l.missing} missing` : ""}`).join("; ")}`, res.claim ? `claim ${res.claim.number}` : ""].filter(Boolean).join(" · ") });
+      await RS.move(fresh, "completed", { by, silent: true });
+      return fresh;
+    }
     const order = await ShopifyOrder.findById(r.order).lean();
     if (!order) throw new Error("The order of this return isn't in OrdexaGo");
     const org = stockOrgOf(order);
@@ -294,7 +313,9 @@ async function completeQc(r0, { by }) {
       await setResults(r._id, res);
     }
     // 4. a refund return: credit note for the received units (good + damaged)
-    if (["return", "refund_only"].includes(r.type) && !res.creditNote && !r.credit?.id) {
+    // (Amazon orders: no credit note — Amazon's refund comes with the Amazon upload / month-end import.)
+    if (["return", "refund_only"].includes(r.type) && !res.creditNote && !r.credit?.id && order.channel === "amazon") warnings.push("Amazon order — no credit note from OrdexaGo (Amazon's refund comes with the Amazon upload)");
+    else if (["return", "refund_only"].includes(r.type) && !res.creditNote && !r.credit?.id) {
       const got = new Map();
       for (const l of lines) if (l.good + l.damaged) got.set(up(l.sku), (got.get(up(l.sku)) || 0) + l.good + l.damaged);
       if (got.size) {
@@ -422,6 +443,7 @@ async function updateClaim(c, { status, ref, settledAmount, note, by }) {
 const KINDS = ["good", "damaged", "missing"];
 async function correctQc(r0, { lineId, from, to, qty, note, by }) {
   if (r0.qc?.state !== "done") throw err(409, "qc_not_done", `QC of ${r0.number} isn't completed — change the check itself`);
+  if (r0.source === "marketplace" && !r0.order) throw err(409, "marketplace", `${r0.number} is a marketplace return — correct its stock with an inventory adjustment`);
   if (!KINDS.includes(from) || !KINDS.includes(to) || from === to) throw err(400, "bad_move", "Pick what to move from and to");
   if (!Number.isInteger(qty) || qty < 1) throw err(400, "bad_qty", "Enter how many");
   if (!String(note || "").trim()) throw err(400, "note_required", "Say why the check is corrected");
