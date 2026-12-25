@@ -185,7 +185,7 @@ async function move(r, stage, { by, note = "", reopen = false, set = {}, silent 
         .onStage(r, from, stage)
         .catch(() => {}),
     );
-  if (!silent && r.status !== oldStatus && r.source !== "import") {
+  if (!silent && r.status !== oldStatus && !["import", "marketplace"].includes(r.source)) {
     const Ev = require("../integration/events");
     const ev = { approved: "return.approved", rejected: "return.rejected", pickup_booked: "return.pickup_booked", picked_up: "return.picked_up", closed: "return.closed", cancelled: "return.cancelled", requested: "return.requested" }[r.status];
     if (ev) await Ev.returnEvent(r, ev).catch(() => {});

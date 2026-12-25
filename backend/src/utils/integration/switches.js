@@ -7,12 +7,14 @@
  *                  Off: a scanned return closes the order, makes the credit note and puts stock back, as today.
  *   eventMarketing — app events may start messages (journeys, Milestone 2). Off: events are only stored.
  *   storeCredit  — M5 store credit rules may give credit (Marketing → Store credit). Off: no rule gives credit.
+ *   marketReturns — marketplace returns (Amazon / Flipkart / Pepperfry / Urban Ladder… not OrdexaGo orders) scanned at
+ *                  Scan Returns become return requests; their stock comes back at the quality check, not the scan.
  *   orderPush    — app push to the buyer's phone when an order is placed, shipped, out for delivery, delivered.
  * On the test copy (SANDBOX=1) a switch that was never set counts as on, so everything can be tried there.
  */
 const sandbox = require("../../config/sandbox");
 
-const NAMES = ["api", "orderChanges", "newReturns", "eventMarketing", "storeCredit", "orderPush"];
+const NAMES = ["api", "orderChanges", "newReturns", "eventMarketing", "storeCredit", "orderPush", "marketReturns"];
 const LABELS = {
   api: "Customer app can connect (API keys work)",
   orderChanges: "Customer app can cancel orders and change addresses",
@@ -20,6 +22,7 @@ const LABELS = {
   eventMarketing: "App events can start messages (journeys)",
   storeCredit: "Store credit rules can give credit (Marketing → Store credit)",
   orderPush: "App push for order updates (placed, shipped, out for delivery, delivered)",
+  marketReturns: "Marketplace returns go through Customer App QC (Amazon, Flipkart, Pepperfry, Urban Ladder…)",
 };
 const cache = new Map(); // org → { at, value }
 const TTL = 30000;

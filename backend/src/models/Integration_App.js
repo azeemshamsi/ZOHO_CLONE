@@ -193,6 +193,7 @@ const AppPolicy = mongoose.model(
         eventMarketing: Boolean,
         storeCredit: Boolean,
         orderPush: Boolean,
+        marketReturns: Boolean,
         changedAt: Date,
         changedBy: String,
       },
@@ -232,9 +233,13 @@ const AppReturn = mongoose.model(
     {
       organization: { type: ObjectId, ref: "Organization", required: true, index: true },
       number: { type: String, required: true }, // RR-0001
-      order: { type: ObjectId, ref: "ShopifyOrder", required: true, index: true },
+      // A marketplace return (source "marketplace") has no OrdexaGo order: market says which one it is.
+      order: { type: ObjectId, ref: "ShopifyOrder", required: function () { return this.source !== "marketplace"; }, index: true },
       orderName: String,
       shopifyId: String,
+      // { source: amazon|flipkart|pepperfry|urbanladder|other, label, orderId, code (AWB scanned), stockOrg,
+      //   lines: [{ id (MarketStockLine), item, sku, name, quantity, stockBack (stock was already back before QC) }] }
+      market: { type: mongoose.Schema.Types.Mixed, default: undefined },
       phoneNorm: { type: String, default: "" },
       type: { type: String, enum: ["return", "replacement", "exchange", "refund_only"], required: true },
       reason: { type: String, required: true },

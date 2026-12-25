@@ -708,6 +708,23 @@ router.put(
   })
 );
 
+// Marketplace returns put back in the last 2 days (before "Marketplace returns go through Customer App QC" was on):
+// a return request each, stock already back, so the QC only corrects damaged / missing. Admins; switch must be on.
+router.post(
+  "/market-returns/backfill",
+  adminOnly,
+  ah(async (req, res) => {
+    const MR = require("../utils/returns/market");
+    if (!(await MR.on(storeOrg(req)))) throw new HttpError(400, "Turn on \"Marketplace returns go through Customer App QC\" first");
+    const ShopifyStore = require("../models/ShopifyStore");
+    const st = await ShopifyStore.findOne({ organization: storeOrg(req) }, { sharedWith: 1 }).lean();
+    const orgs = [storeOrg(req), ...((st && st.sharedWith) || [])];
+    const r = await MR.backfill(storeOrg(req), orgs, { days: 2, by: req.user?.name || "staff" });
+    audit.log(req, "market_returns_backfill", { organization: storeOrg(req), meta: { made: r.made.length } });
+    res.send(r);
+  })
+);
+
 // Go-live: the returns OrdexaGo already has get a return record (dry run first). No credit notes, stock or Shopify.
 router.post(
   "/move-old-returns",

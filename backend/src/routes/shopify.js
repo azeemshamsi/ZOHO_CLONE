@@ -2343,6 +2343,20 @@ router.post(
       req.body,
     );
     let r;
+    // Marketplace returns through Customer App: a return request for QC instead of stock back now.
+    const MR = require("../utils/returns/market");
+    if (await MR.on(req.storeOrg)) {
+      let k;
+      try {
+        k = await MR.fromEntry(req.storeOrg, req.org, { source: d.channel, orderId: d.orderId, code: d.code, lines: d.lines, by: req.user.name || "staff" });
+      } catch (e) {
+        throw new HttpError(400, e.message);
+      }
+      const rec = k.record;
+      if (d.code) await require("../models/ReturnScan").updateOne({ organization: req.storeOrg, code: String(d.code).toUpperCase() }, { $set: { note: rec.number } }).catch(() => {});
+      await audit.log(req, "marketplace_return_to_qc", { target: d.orderId, meta: { channel: d.channel, number: rec.number } }).catch(() => {});
+      return res.send({ done: [], returnNumber: rec.number, message: k.already ? `${d.orderId}: return ${rec.number} is already waiting for QC` : `${d.orderId} → ${rec.number}: ${(rec.items || []).map((i) => `${i.quantity} × ${i.title}`).join(", ")} — do the quality check in Customer App → Inwarding & QC; stock comes back there` });
+    }
     try {
       r = await require("../utils/marketStock").manualBack(req.org, { source: d.channel, orderId: d.orderId, code: d.code, lines: d.lines, user: req.user });
     } catch (e) {
@@ -2400,6 +2414,18 @@ router.post(
           const ShopifyStore = require("../models/ShopifyStore");
           const st = await ShopifyStore.findOne({ organization: req.storeOrg }, { sharedWith: 1 }).lean().catch(() => null);
           const orgs = [req.storeOrg, ...((st && st.sharedWith) || [])];
+          // Marketplace returns through Customer App: a return request waits for QC (stock comes back there).
+          const MR = require("../utils/returns/market");
+          if (await MR.on(req.storeOrg)) {
+            const k = await MR.fromKnownLines(req.storeOrg, orgs, MS.orderIdsIn(codes), { code: codes[0], by: req.user.name || "staff" });
+            if (k?.record) {
+              const now = new Date();
+              if (!k.already) await ReturnScan.create({ organization: req.storeOrg, code: k.orderId, at: now, by: req.user._id, byName: req.user.name || "", channel: k.record.market?.source || "", matched: false, note: k.record.number }).catch(() => {});
+              const items = (k.record.items || []).map((i) => `${i.quantity} × ${i.title || i.sku}`).join(", ");
+              return res.send({ recorded: true, unmatched: true, already: !!k.already, scannedAt: now, returnNumber: k.record.number, message: k.already ? `${k.label} ${k.orderId}: return ${k.record.number} is already waiting for QC` : `${k.label} ${k.orderId} return → ${k.record.number} (${items}) — do its quality check in Customer App → Inwarding & QC; stock comes back there` });
+            }
+            if (k?.noLines) return res.send({ already: true, unmatched: true, message: `${k.label} ${k.orderId}: stock is already back — nothing more to do` });
+          }
           const r = await MS.backOnScan(orgs, codes, req.user).catch((e) => {
             throw new HttpError(400, `${MS.orderIdsIn(codes)[0]}: ${e.message}`);
           });
@@ -2421,12 +2447,14 @@ router.post(
       const guess = MSx.orderIdsIn(codes)[0] || "";
       // Stock not back yet for this parcel: ask for the product (Amazon / Flipkart / Pepperfry / other returns).
       const stockBack = async (oid) => !!oid && !!(await require("../models/MarketStockLine").exists({ orderId: oid, state: "back", organization: req.org }));
-      if (prev) return res.send({ already: true, unmatched: true, scannedAt: prev.at, message: `${code} return already recorded on ${fmtAt(prev.at)}${prev.channel ? ` (${prev.channel})` : ""}`, ...(prev.channel && !(await stockBack(guess)) ? { needsItems: true, orderId: guess, channel: prev.channel } : {}) });
+      const qcFlow = await require("../utils/returns/market").on(req.storeOrg);
+      if (prev && prev.note && /^RR-/.test(prev.note)) return res.send({ already: true, unmatched: true, scannedAt: prev.at, message: `${code} return already recorded on ${fmtAt(prev.at)} — ${prev.note} (Customer App)` });
+      if (prev) return res.send({ already: true, unmatched: true, scannedAt: prev.at, qc: qcFlow, message: `${code} return already recorded on ${fmtAt(prev.at)}${prev.channel ? ` (${prev.channel})` : ""}`, ...(prev.channel && !(await stockBack(guess)) ? { needsItems: true, orderId: guess, channel: prev.channel } : {}) });
       if (!d.channel) throw new HttpError(404, `No order with AWB or order number "${codes.join('" / "')}" — if it's a Pepperfry / Amazon / Flipkart / other marketplace return, pick the marketplace above and scan again`);
       const now = new Date();
       await ReturnScan.create({ organization: req.storeOrg, code, at: now, by: req.user._id, byName: req.user.name || "", channel: d.channel, matched: false });
       const label = d.channel[0].toUpperCase() + d.channel.slice(1);
-      return res.send({ recorded: true, unmatched: true, scannedAt: now, needsItems: true, orderId: guess, channel: d.channel, message: `${code} return recorded · ${label} (not an order in OrdexaGo) — enter the product below to put it back in stock` });
+      return res.send({ recorded: true, unmatched: true, scannedAt: now, needsItems: true, qc: qcFlow, orderId: guess, channel: d.channel, message: `${code} return recorded · ${label} (not an order in OrdexaGo) — enter the product below ${qcFlow ? "to send it to the quality check" : "to put it back in stock"}` });
     }
     const summary = {
       _id: o._id,

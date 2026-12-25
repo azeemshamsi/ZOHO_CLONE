@@ -2803,6 +2803,19 @@ function OrderModal({ id, couriers, onClose, onChanged, onShip, readOnly: roIn, 
                   Box slips
                 </button>
               )}
+              {["ready_to_ship", "shipped", "delivered"].includes(o.status) && (sh.awb || o.status !== "ready_to_ship") && !readOnly && (
+                <button
+                  className="btn btn-ghost"
+                  disabled={busy}
+                  title="The courier is bringing it back but tracking didn't update OrdexaGo: mark it RTO by hand"
+                  onClick={() =>
+                    window.confirm(`Mark ${o.name} as RTO (returning to us)?\n\nUse this when the courier is returning the parcel but OrdexaGo didn't get it from tracking. Shopify gets an RTO note too. When the parcel arrives, scan it at Scan Returns.`) &&
+                    act(() => api.post("/shopify/orders/status", { ids: [o._id], status: "rto" }), "Marked RTO")
+                  }
+                >
+                  Mark RTO
+                </button>
+              )}
               {sh.awb &&
                 (sh.account || isEasyShipped) &&
                 !["delivered", "rto", "cancelled"].includes(o.status) && (
