@@ -217,6 +217,21 @@ const NOT_FULFILLED = ["UNFULFILLED", "OPEN", "PENDING_FULFILLMENT", "ON_HOLD", 
 // The Shopify fulfilment was cancelled after the order was marked shipped (wasFulfilled: Shopify had a fulfilment).
 // From Shopify only → back to New. Booked in OrdexaGo → back to Ready to Ship while the courier hasn't picked it
 // up (so the shipment can be cancelled or kept), with a note either way.
+// A single-parcel order booked in OrdexaGo whose one tracking number in Shopify was later changed there by hand
+// (well after the booking, so it isn't OrdexaGo's own push still on its way).
+function shopifyRetracked(o, n) {
+  const sh = o.shipment || {};
+  const f = n.shopifyFulfillments || [];
+  if (!sh.awb || !sh.account || f.length !== 1 || !f[0].number || f[0].number === sh.awb) return false;
+  if ((o.extraShipments || []).some((x) => x?.awb)) return false;
+  // Shopify still showing an earlier (cancelled / pre-reship) AWB of this order isn't a correction.
+  const earlier = [...(o.cancelledShipments || []), ...(o.pastShipments || [])].map((x) => x?.awb).filter(Boolean);
+  if (earlier.includes(f[0].number)) return false;
+  if (!["ready_to_ship", "shipped", "delivered"].includes(o.status)) return false;
+  const settled = Math.max(+new Date(o.bookingAt || 0), +new Date(sh.bookedAt || 0), +new Date(o.reshipAt || 0)) + 15 * 60000;
+  return +new Date(n.shopifyUpdatedAt || 0) > settled;
+}
+
 function undoCancelledFulfilment(o, wasFulfilled) {
   if (!wasFulfilled || !NOT_FULFILLED.includes(o.fulfillmentStatus) || !["shipped", "ready_to_ship"].includes(o.status)) return false;
   const sh = o.shipment || {};
@@ -328,6 +343,13 @@ async function upsert(orgId, n, toClose = []) {
     // Fulfilled again in Shopify with a new tracking number.
     const f = n.shopifyFulfillments[0];
     existing.shipment = { ...existing.shipment.toObject?.() || existing.shipment, courierName: f.company, awb: f.number, trackingUrl: f.url };
+  } else if (shopifyRetracked(existing, n)) {
+    // Booked in OrdexaGo, then staff corrected the tracking number in Shopify: OrdexaGo follows (courier account kept).
+    const f = n.shopifyFulfillments[0];
+    const sh = existing.shipment.toObject?.() || existing.shipment;
+    const when = new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" });
+    existing.remarks = [existing.remarks, `${when}: tracking changed in Shopify ${sh.awb} → ${f.number}`].filter(Boolean).join("\n");
+    existing.shipment = { ...sh, awb: f.number, courierName: f.company || sh.courierName, trackingUrl: f.url || (sh.trackingUrl && String(sh.trackingUrl).includes(sh.awb) ? String(sh.trackingUrl).split(sh.awb).join(f.number) : sh.trackingUrl) };
   }
   applyDelivery(existing, n.shopifyDelivery);
   await existing.save();
