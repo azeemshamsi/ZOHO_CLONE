@@ -2824,6 +2824,26 @@ router.post(
   }),
 );
 
+// Correct the courier / tracking number (Shopify updated too, the customer isn't notified again).
+router.post(
+  "/orders/:id/edit-tracking",
+  ah(async (req, res) => {
+    const d = validate(Joi.object({ courierName: Joi.string().allow("").max(60).default(""), awb: Joi.string().trim().max(60).required() }), req.body);
+    const o = await ShopifyOrder.findOne({ _id: req.params.id, organization: req.storeOrg });
+    if (!o) throw new HttpError(404, "Order not found");
+    if (!o.shipment?.awb) throw new HttpError(400, "This order has no shipment yet");
+    const old = `${o.shipment.courierName || ""} ${o.shipment.awb}`.trim();
+    let r;
+    try {
+      r = await require("../utils/shopify/ship").editTracking(o, d);
+    } catch (e) {
+      throw new HttpError(400, e.message);
+    }
+    if (r.changed) await audit.log(req, "tracking_edited", { target: o.name, meta: { from: old, to: `${d.courierName} ${d.awb}`.trim(), shopify: r.shopify } });
+    res.send({ ...o.toObject(), shopifyNote: r.shopify || "" });
+  }),
+);
+
 router.put(
   "/orders/:id/remarks",
   ah(async (req, res) => {
@@ -4075,7 +4095,7 @@ router.moduleOf = function (req) {
   )
     return "store_returns";
   if (
-    /^\/orders\/(ship|track|labels)$|^\/orders\/[^/]+\/(label|cancel-shipment|pickup)$/.test(
+    /^\/orders\/(ship|track|labels)$|^\/orders\/[^/]+\/(label|cancel-shipment|edit-tracking|pickup)$/.test(
       p,
     )
   )

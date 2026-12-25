@@ -3000,6 +3000,28 @@ function OrderModal({ id, couriers, onClose, onChanged, onShip, readOnly: roIn, 
                   Mark Return Closed
                 </button>
               )}
+              {sh.awb && ["ready_to_ship", "shipped", "delivered"].includes(o.status) && !(o.extraShipments || []).some((x) => x?.awb) && !isEasyShipped && !readOnly && (
+                <button
+                  className="btn btn-ghost"
+                  disabled={busy}
+                  title="Correct the courier name or tracking number, here and in Shopify. The customer isn't notified again."
+                  onClick={() => {
+                    const awb = window.prompt(`Tracking number (now ${sh.awb}):`, sh.awb);
+                    if (awb === null || !awb.trim()) return;
+                    const courierName = window.prompt("Courier name:", sh.courierName || "");
+                    if (courierName === null) return;
+                    if (awb.trim() === sh.awb && courierName.trim() === (sh.courierName || "")) return;
+                    act(async () => {
+                      const r = await api.post(`/shopify/orders/${o._id}/edit-tracking`, { awb: awb.trim(), courierName: courierName.trim() });
+                      const note = r.data?.shopifyNote || "";
+                      toast(`Tracking updated${note ? ` · ${note}` : ""}`, /not updated/.test(note) ? "error" : undefined);
+                      return r;
+                    });
+                  }}
+                >
+                  Edit tracking
+                </button>
+              )}
               {sh.awb &&
                 (["ready_to_ship", "packed", "new"].includes(o.status) ||
                   (o.status === "shipped" && !sh.account && sh.carrier !== "amazon_easyship")) &&
