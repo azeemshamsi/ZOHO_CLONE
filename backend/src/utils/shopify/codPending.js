@@ -36,6 +36,39 @@ const amountOf = (o) => round2(o.codAmount > 0 ? o.codAmount : o.paymentMode ===
 const paidInShopify = (o) => /^(PAID|PARTIALLY_REFUNDED|REFUNDED)$/i.test(String(o.financialStatus || "").trim());
 const awbsOf = (o) => [o.shipment?.awb, ...(o.extraShipments || []).map((s) => s?.awb)].filter(Boolean).map(up);
 
+// The courier an order went with, by name — whichever account or software booked it (OrdexaGo, Shopify, an
+// earlier tool). All of a courier's accounts count together: "Shadowfax 2 kg", "Shadowfax 5 kg" → Shadowfax.
+const BRANDS = [
+  [/shadow\s*fax/i, "Shadowfax"],
+  [/blue\s*dart/i, "Blue Dart"],
+  [/delhivery/i, "Delhivery"],
+  [/dtdc/i, "DTDC"],
+  [/xpress\s*bees/i, "Xpressbees"],
+  [/ecom\s*express/i, "Ecom Express"],
+  [/ekart/i, "Ekart"],
+  [/india\s*post|speed\s*post/i, "India Post"],
+  [/amazon|easy\s*ship/i, "Amazon Shipping"],
+  [/professional/i, "Professional Couriers"],
+  [/trackon/i, "Trackon"],
+  [/smartr/i, "Smartr"],
+  [/\bdhl\b/i, "DHL"],
+  [/fed\s*ex/i, "FedEx"],
+  [/\bgati\b|gati[\s-]*kwe/i, "Gati"],
+  [/shree\s*maruti/i, "Shree Maruti"],
+  [/shiprocket/i, "Shiprocket"],
+  [/velocity/i, "Velocity"],
+  [/big\s*ship/i, "Bigship"],
+];
+const NOT_A_COURIER = /^(shopify|other|manual|custom|none|n\/a|-|—|manual awb.*)$/i;
+function courierOf(courierName, accountName, carrier, awb) {
+  const names = [courierName, accountName, carrier].map((x) => String(x || "").replace(/_/g, " ").trim()).filter(Boolean);
+  for (const n of names) for (const [re, brand] of BRANDS) if (re.test(n)) return brand;
+  const named = names.find((n) => !NOT_A_COURIER.test(n));
+  if (named) return named.replace(/\b\w/g, (c) => c.toUpperCase());
+  if (/^SF\d{8,}/i.test(String(awb || ""))) return "Shadowfax";
+  return "Courier not known";
+}
+
 let accCache = { at: 0, org: "", map: new Map() };
 async function accountNames(org) {
   if (accCache.org === String(org) && Date.now() - accCache.at < 60000) return accCache.map;
@@ -64,8 +97,8 @@ async function loadAll(org) {
       total: o.total,
       customer: o.shippingAddress?.name || o.customerName || "",
       city: o.shippingAddress?.city || "",
-      courier: o.shipment?.courierName || o.shipment?.carrier || "",
-      account: (o.shipment?.account && names.get(String(o.shipment.account))) || o.shipment?.carrier || "—",
+      account: (o.shipment?.account && names.get(String(o.shipment.account))) || o.shipment?.carrier || "",
+      courier: courierOf(o.shipment?.courierName, o.shipment?.account && names.get(String(o.shipment.account)), o.shipment?.carrier, o.shipment?.awb),
       awb: o.shipment?.awb || "",
       awbs: awbsOf(o),
       remit: o.codRemit || (paidInShopify(o) ? { via: "shopify", ref: "Paid in Shopify", amount } : null),
@@ -84,7 +117,6 @@ function applyFilters(rows, q) {
     const received = !!r.remit;
     if ((q.remit || "pending") === "pending" && received) return false;
     if (q.remit === "received" && !received) return false;
-    if (q.account && r.account !== q.account) return false;
     if (q.courier && r.courier !== q.courier) return false;
     const d = ymd(r[by]);
     if (from && (!d || d < from)) return false;
@@ -97,7 +129,7 @@ function applyFilters(rows, q) {
 function summarize(rows) {
   const by = {};
   for (const r of rows) {
-    const s = (by[r.account] = by[r.account] || { account: r.account, delivered: 0, deliveredCount: 0, inTransit: 0, inTransitCount: 0, received: 0, receivedCount: 0 });
+    const s = (by[r.courier] = by[r.courier] || { courier: r.courier, delivered: 0, deliveredCount: 0, inTransit: 0, inTransitCount: 0, received: 0, receivedCount: 0 });
     if (r.remit) {
       s.received = round2(s.received + (r.remit.amount ?? r.amount));
       s.receivedCount++;
@@ -114,7 +146,7 @@ function summarize(rows) {
     (t, s) => ({ delivered: round2(t.delivered + s.delivered), deliveredCount: t.deliveredCount + s.deliveredCount, inTransit: round2(t.inTransit + s.inTransit), inTransitCount: t.inTransitCount + s.inTransitCount, received: round2(t.received + s.received), receivedCount: t.receivedCount + s.receivedCount }),
     { delivered: 0, deliveredCount: 0, inTransit: 0, inTransitCount: 0, received: 0, receivedCount: 0 },
   );
-  return { byAccount: list, total };
+  return { byCourier: list, total };
 }
 
 async function report(org, q) {
@@ -125,8 +157,7 @@ async function report(org, q) {
   return {
     rows,
     summary: summarize(forSummary),
-    accounts: [...new Set(all.map((r) => r.account))].sort(),
-    couriers: [...new Set(all.map((r) => r.courier).filter(Boolean))].sort(),
+    couriers: [...new Set(all.map((r) => r.courier))].sort(),
     since: "2026-04-01",
   };
 }
@@ -222,15 +253,15 @@ async function importRemittance(org, user, buffer, fileName) {
 }
 
 function toExcel(rep, q) {
-  const head = ["Order", "Order date", "Delivered on", "Status", "Payment", "Courier account", "Courier", "AWB", "Customer", "City", "Order total", "COD / balance due", "Received on", "Reference", "Received amount"];
+  const head = ["Order", "Order date", "Delivered on", "Status", "Payment", "Courier", "Booked on (account)", "AWB", "Customer", "City", "Order total", "COD / balance due", "Received on", "Reference", "Received amount"];
   const body = rep.rows.map((r) => [
     r.name,
     ymd(r.orderDate),
     ymd(r.deliveredAt),
     r.stage === "delivered" ? (r.status === "delivered" ? "Delivered" : "Delivered, then returned") : "In transit",
     r.paymentMode === "partial" ? "Part-paid" : "COD",
-    r.account,
     r.courier,
+    r.account,
     r.awbs.join(", "),
     r.customer,
     r.city,
@@ -245,11 +276,11 @@ function toExcel(rep, q) {
   ws["!cols"] = head.map((h, i) => ({ wch: [12, 11, 12, 18, 9, 18, 18, 16, 20, 14, 11, 14, 11, 18, 12][i] }));
   XLSX.utils.book_append_sheet(wb, ws, "Orders");
   const s = rep.summary;
-  const sum = [["Courier account", "Delivered, pending (₹)", "Orders", "In transit (₹)", "Orders", "Received (₹)", "Orders"], ...s.byAccount.map((a) => [a.account, a.delivered, a.deliveredCount, a.inTransit, a.inTransitCount, a.received, a.receivedCount]), ["Total", s.total.delivered, s.total.deliveredCount, s.total.inTransit, s.total.inTransitCount, s.total.received, s.total.receivedCount]];
+  const sum = [["Courier", "Delivered, pending (₹)", "Orders", "In transit (₹)", "Orders", "Received (₹)", "Orders"], ...s.byCourier.map((a) => [a.courier, a.delivered, a.deliveredCount, a.inTransit, a.inTransitCount, a.received, a.receivedCount]), ["Total", s.total.delivered, s.total.deliveredCount, s.total.inTransit, s.total.inTransitCount, s.total.received, s.total.receivedCount]];
   const ws2 = XLSX.utils.aoa_to_sheet(sum);
   ws2["!cols"] = [{ wch: 22 }, { wch: 20 }, { wch: 8 }, { wch: 16 }, { wch: 8 }, { wch: 14 }, { wch: 8 }];
   XLSX.utils.book_append_sheet(wb, ws2, "By courier");
   return XLSX.write(wb, { type: "buffer", bookType: "xlsx" });
 }
 
-module.exports = { report, markReceived, importRemittance, toExcel, START };
+module.exports = { courierOf, report, markReceived, importRemittance, toExcel, START };

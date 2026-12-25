@@ -13,7 +13,7 @@ const todayIst = () => new Date(Date.now() + 5.5 * 3600000).toISOString().slice(
 export function CodPending() {
   const { user } = useAuth();
   const canEdit = can(user, "store_cod", "full");
-  const [f, setF] = useState({ stage: "delivered", remit: "pending", account: "", courier: "", dateBy: "delivered", from: "", to: "", q: "" });
+  const [f, setF] = useState({ stage: "delivered", remit: "pending", courier: "", dateBy: "delivered", from: "", to: "", q: "" });
   const [d, setD] = useState(null);
   const [sel, setSel] = useState(new Set());
   const [busy, setBusy] = useState(false);
@@ -128,22 +128,22 @@ export function CodPending() {
         </div>
       )}
 
-      {d?.summary?.byAccount?.length > 0 && (
+      {d?.summary?.byCourier?.length > 0 && (
         <div className="card" style={{ padding: 0, marginBottom: 16, overflowX: "auto" }}>
           <table className="table">
             <thead>
               <tr>
-                <th>Courier account</th>
+                <th>Courier</th>
                 <th className="num">Delivered, pending</th>
                 <th className="num">In transit</th>
                 <th className="num">Received</th>
               </tr>
             </thead>
             <tbody>
-              {d.summary.byAccount.map((a) => (
-                <tr key={a.account} style={{ cursor: "pointer" }} onClick={() => setF((x) => ({ ...x, account: x.account === a.account ? "" : a.account }))} title="Show only this courier account">
+              {d.summary.byCourier.map((a) => (
+                <tr key={a.courier} style={{ cursor: "pointer" }} onClick={() => setF((x) => ({ ...x, courier: x.courier === a.courier ? "" : a.courier }))} title="Show only this courier">
                   <td>
-                    <strong>{a.account}</strong> {f.account === a.account && <span className="muted small">(filtered)</span>}
+                    <strong>{a.courier}</strong> {f.courier === a.courier && <span className="muted small">(filtered)</span>}
                   </td>
                   <td className="num text-overdue">
                     {money(a.delivered)} <span className="muted small">· {a.deliveredCount}</span>
@@ -172,12 +172,6 @@ export function CodPending() {
           <option value="received">Received</option>
           <option value="all">Pending + received</option>
         </select>
-        <select value={f.account} onChange={set("account")}>
-          <option value="">All courier accounts</option>
-          {(d?.accounts || []).map((a) => (
-            <option key={a}>{a}</option>
-          ))}
-        </select>
         <select value={f.courier} onChange={set("courier")}>
           <option value="">All couriers</option>
           {(d?.couriers || []).map((a) => (
@@ -192,8 +186,8 @@ export function CodPending() {
         <span className="muted">to</span>
         <input type="date" value={f.to} min="2026-04-01" onChange={set("to")} />
         <input value={f.q} onChange={set("q")} placeholder="Order no. / AWB / customer" style={{ width: 190 }} />
-        {(f.from || f.to || f.account || f.courier || f.q) && (
-          <button className="link-btn" onClick={() => setF((x) => ({ ...x, from: "", to: "", account: "", courier: "", q: "" }))}>
+        {(f.from || f.to || f.courier || f.q) && (
+          <button className="link-btn" onClick={() => setF((x) => ({ ...x, from: "", to: "", courier: "", q: "" }))}>
             Clear
           </button>
         )}
@@ -304,8 +298,8 @@ export function CodPending() {
                   <td className="nowrap small">{fmt(r.orderDate)}</td>
                   <td className="nowrap small">{r.stage === "delivered" ? fmt(r.deliveredAt) : <span className="muted">In transit</span>}</td>
                   <td className="small">
-                    {r.account}
-                    {r.courier && r.courier !== r.account && <div className="muted">{r.courier}</div>}
+                    {r.courier}
+                    {r.account && r.account.toLowerCase() !== r.courier.toLowerCase() && <div className="muted">{r.account}</div>}
                   </td>
                   <td className="mono small">{r.awbs.join(", ")}</td>
                   <td className="small">
