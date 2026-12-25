@@ -1747,6 +1747,7 @@ const SWITCH_HELP = {
   api: "Off: the app's keys don't work at all; OrdexaGo is untouched.",
   orderChanges: "Off: the app shows orders but can't cancel them or change an address.",
   newReturns: "Off: returns work exactly as today — scanning a returned parcel makes the credit note and puts stock back. On: return records with steps; the credit note and stock follow the quality check.",
+  orderPush: "On: a customer with the app gets a push on their phone when their order is placed, shipped, out for delivery and delivered (tap opens the order). Only phones signed in to the app get it, once per order and step. Off: no order push.",
   eventMarketing: "Off: app events (app opened, product viewed, added to cart…) are only recorded. On: they can start the Journey builder journeys you've switched on that begin with an app event. Classic journeys don't use them.",
 };
 // Go-live step: returns already in OrdexaGo get a return record (check first, then move). Books untouched.
