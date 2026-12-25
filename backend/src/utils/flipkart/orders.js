@@ -351,9 +351,12 @@ const locOf = (acc, order) => {
   if (!l) throw new Error("Flipkart location not known yet — sync orders first, or enter the location ID in Store → Flipkart");
   return l;
 };
+// Flipkart answers 200 even when a shipment failed: the outcome is per shipment, under "status" or "processingStatus".
 const result = (r, what) => {
-  const x = (r.shipments || [])[0] || {};
-  if (x.processingStatus && x.processingStatus !== "SUCCESS") throw new Error(`Flipkart didn't ${what}: ${x.errorMessage || x.errorCode || x.processingStatus}`);
+  const x = (r?.shipments || [])[0] || {};
+  const st = String(x.processingStatus || x.status || "").toUpperCase();
+  const err = x.errorMessage || x.errorCode || (x.errors || []).map((e) => e.message || e.description || e.code).join("; ") || r?.errorMessage || r?.message;
+  if ((st && st !== "SUCCESS") || (!st && err)) throw new Error(`Flipkart didn't ${what}: ${err || st}`);
   return x;
 };
 
@@ -386,7 +389,17 @@ async function pack(order, pkg) {
       ],
     },
   });
+  console.log(`[flipkart] pack ${order.name}: ${JSON.stringify(r).slice(0, 600)}`);
   result(r, "pack the shipment");
+  // Packing is done by Flipkart a few seconds later: wait for it (up to ~20 s) so a refusal shows here, not later.
+  let st = "";
+  for (let i = 0; i < 5; i++) {
+    await new Promise((ok) => setTimeout(ok, 4000));
+    const d = (await detailsFor(acc, [order.flipkart.shipmentId])).get(order.flipkart.shipmentId) || {};
+    st = String(d.shipmentStatus || d.status || (d.orderItems || [])[0]?.status || "").toUpperCase();
+    if (st && !["APPROVED", "PACKING_IN_PROGRESS"].includes(st)) break;
+  }
+  if (["APPROVED", "FORM_FAILED", "PACKING_FAILED"].includes(st)) throw new Error(`Flipkart didn't pack it (status on Flipkart: ${st}) — check the box size / weight, or click "Generate label" for this order in Seller Hub once`);
   order.status = RANK[order.status] < RANK.packed ? "packed" : order.status;
   order.flipkart = { ...order.flipkart, packedAt: new Date(), pkg };
   order.markModified("flipkart");
