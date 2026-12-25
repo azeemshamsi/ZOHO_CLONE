@@ -123,7 +123,7 @@ function normalise(s, details, acc) {
       locationId: s.locationId || d.locationId || acc.locationId || "",
       selfShip,
       payment: payType,
-      subShipments: (s.subShipments || []).map((x) => ({ id: x.subShipmentId || x.id, packages: x.packages || [] })),
+      subShipments: (s.subShipments?.length ? s.subShipments : d.subShipments || []).map((x) => ({ id: x.subShipmentId || x.id, packages: x.packages || [] })),
       items: (s.orderItems || []).map((i) => ({ orderItemId: i.orderItemId, orderId: i.orderId, sku: i.sku || "", fsn: i.fsn || "", quantity: num(i.quantity), status: i.status, hsn: i.hsn || "" })),
       courier: { name: courier.deliveryDetails?.vendorName || courier.pickupDetails?.vendorName || "", tracking: courier.deliveryDetails?.trackingId || courier.pickupDetails?.trackingId || "" },
     },
@@ -204,7 +204,13 @@ async function upsert(acc, storeOrg, s, details, cache = {}) {
     require("../shopify/marketCustomers").onOrder(d).catch(() => {});
     return { result: "created", doc: d };
   }
-  doc.flipkart = { ...(doc.flipkart || {}), ...n.flipkart, ...(doc.flipkart?.selfShip != null && n.flipkart.selfShip == null ? { selfShip: doc.flipkart.selfShip } : {}) };
+  doc.flipkart = {
+    ...(doc.flipkart || {}),
+    ...n.flipkart,
+    ...(doc.flipkart?.selfShip != null && n.flipkart.selfShip == null ? { selfShip: doc.flipkart.selfShip } : {}),
+    // keep the sub-shipment ids we already have when this search didn't include them
+    ...(!(n.flipkart.subShipments || []).some((x) => x.id) && (doc.flipkart?.subShipments || []).some((x) => x.id) ? { subShipments: doc.flipkart.subShipments } : {}),
+  };
   doc.markModified("flipkart");
   for (const k of ["shopifyUpdatedAt", "financialStatus", "tags", "gateways"]) doc[k] = n[k];
   if (n.shippingAddress.address1) {
@@ -358,7 +364,15 @@ async function pack(order, pkg) {
   const items = new Map((await Item.find({ _id: { $in: order.lines.map((l) => l.item).filter(Boolean) } }, { taxRate: 1 }).lean()).map((i) => [String(i._id), i]));
   const rateOf = new Map(order.lines.map((l) => [l.lineId, Number(items.get(String(l.item))?.taxRate ?? 0)]));
   const live = (order.flipkart.items || []).filter((i) => i.status !== "CANCELLED");
-  const subs = order.flipkart.subShipments?.length ? order.flipkart.subShipments : [{ id: "" }];
+  // Flipkart packs by sub-shipment: its id comes from the shipment details when the order search left it out
+  // (packing with a blank id is "accepted" but nothing gets packed, so the label never comes).
+  let subs = (order.flipkart.subShipments || []).filter((x) => x.id);
+  if (!subs.length) {
+    const d = (await detailsFor(acc, [order.flipkart.shipmentId])).get(order.flipkart.shipmentId) || {};
+    subs = (d.subShipments || []).map((x) => ({ id: x.subShipmentId || x.id, packages: x.packages || [] })).filter((x) => x.id);
+    if (subs.length) order.flipkart = { ...order.flipkart, subShipments: subs };
+  }
+  if (!subs.length) throw new Error("Flipkart didn't give the sub-shipment of this order — refresh it (Sync Orders) and try again, or pack it in Seller Hub");
   const r = await call(acc, "POST", `${SH}/labels`, {
     body: {
       shipments: [
@@ -389,7 +403,13 @@ async function label(order) {
     buf = await call(acc, "GET", `${SH}/${order.flipkart.shipmentId}/labels`, { binary: true });
   } catch (e) {
     // Flipkart makes the label only for shipments packed on Flipkart
-    if (/invalid shipment|not.*packed|INVALID_SHIPMENT/i.test(e.message)) throw new Error("Not packed on Flipkart yet — open the order and use 'Pack & get label' (box size and weight); the label comes a few seconds later");
+    if (/invalid shipment|not.*packed|INVALID_SHIPMENT/i.test(e.message)) {
+      if (!order.flipkart?.packedAt) throw new Error("Not packed on Flipkart yet — open the order and use 'Pack & get label' (box size and weight); the label comes a few seconds later");
+      // packed from here: say where Flipkart is with it
+      const d = (await detailsFor(acc, [order.flipkart.shipmentId])).get(order.flipkart.shipmentId) || {};
+      const st = d.shipmentStatus || d.status || (d.orderItems || [])[0]?.status || "";
+      throw new Error(`Flipkart hasn't made the label yet${st ? ` (status on Flipkart: ${st})` : ""} — try again in a minute; if it stays like this, pack it again or check the order in Seller Hub`);
+    }
     throw e;
   }
   if (!buf.length || buf.slice(0, 4).toString() !== "%PDF") throw new Error("Flipkart's label isn't ready yet — try again in a minute");
