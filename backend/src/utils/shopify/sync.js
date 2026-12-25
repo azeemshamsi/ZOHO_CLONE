@@ -288,6 +288,59 @@ async function reconcileReturns(store, toClose = []) {
   return reverted;
 }
 
+/**
+ * Return requests made in Shopify (customer or staff). Shopify doesn't mark the order as updated when a return is
+ * requested, so the normal sync (orders updated since the last run) misses them: the orders with an open return are
+ * read directly. Each: shipped / delivered here → Returns (return created); with the new returns process on, every
+ * requested / open Shopify return of the last 45 days gets its return record in Customer App (once).
+ */
+async function sweepReturnRequests(store) {
+  const out = { orders: 0, records: 0 };
+  const since = Date.now() - 45 * 86400000;
+  const seen = [];
+  let after = null;
+  for (let page = 0; page < 10; page++) {
+    const data = await gql(
+      store,
+      `query($after: String) { orders(first: 50, after: $after, sortKey: UPDATED_AT, reverse: true, query: "return_status:return_requested OR return_status:in_progress") { nodes { id returnStatus returns(first: 10) { nodes { id status createdAt } } } pageInfo { hasNextPage endCursor } } }`,
+      { after },
+    );
+    seen.push(...(data.orders?.nodes || []));
+    if (!data.orders?.pageInfo?.hasNextPage) break;
+    after = data.orders.pageInfo.endCursor;
+  }
+  const qcFlow = await require("../integration/switches").isOn(store.organization, "newReturns");
+  const { AppReturn } = require("../../models/Integration_App");
+  const E = require("../returns/engine");
+  for (const n of seen) {
+    const o = await ShopifyOrder.findOne({ organization: store.organization, shopifyId: n.id });
+    if (!o) continue;
+    if (o.returnStatus !== n.returnStatus || (OPEN_RETURN.includes(n.returnStatus) && ["shipped", "delivered"].includes(o.status))) {
+      o.returnStatus = n.returnStatus;
+      if (OPEN_RETURN.includes(n.returnStatus) && ["shipped", "delivered"].includes(o.status)) {
+        o.returnFrom = o.status;
+        o.status = "return_created";
+        o.statusChangedAt = new Date();
+        out.orders++;
+      }
+      await o.save();
+    }
+    if (!qcFlow || !["return_created", "shipped", "delivered"].includes(o.status)) continue;
+    for (const ret of n.returns?.nodes || []) {
+      if (!["REQUESTED", "OPEN"].includes(ret.status) || new Date(ret.createdAt).getTime() < since) continue;
+      if (await AppReturn.exists({ organization: store.organization, "shopify.returnId": ret.id })) continue;
+      // a return record already open for this order (made in OrdexaGo or the app): not a second one
+      if (await AppReturn.exists({ order: o._id, stage: { $in: E.OPEN_STAGES } })) continue;
+      const r = await require("../returns/shopifySync")
+        .onWebhook(store, ret.status === "OPEN" ? "returns/approve" : "returns/request", { admin_graphql_api_id: ret.id, status: ret.status }, { wait: 0 })
+        .catch((e) => ({ error: e.message }));
+      if (r?.created) out.records++;
+    }
+  }
+  if (out.orders) require("./orderIndex").forget(store.organization);
+  return out;
+}
+
 async function upsert(orgId, n, toClose = []) {
   const existing = await ShopifyOrder.findOne({ organization: orgId, shopifyId: n.shopifyId });
   if (!existing) {
@@ -382,6 +435,8 @@ async function syncStore(store, { full = false } = {}) {
     }
     // Returns closed in Shopify: Returned in OrdexaGo, credit note + stock back (Shopify is already done).
     // …and every order still in Returns, checked against its returns in Shopify (declined / closed earlier).
+    // Return requests Shopify didn't flag as an order update (first, so the check below sees them)
+    counts.returnRequests = await sweepReturnRequests(store).catch((e) => (console.error(`Shopify return requests failed: ${e.message}`), { orders: 0, records: 0 }));
     const reverted = await reconcileReturns(store, toClose).catch((e) => (console.error(`Shopify returns check failed: ${e.message}`), 0));
     if (reverted || toClose.length) require("./orderIndex").forget(store.organization);
     if (toClose.length) {
@@ -513,7 +568,7 @@ async function autoSyncAll() {
 
 module.exports = {
   ADVANCE_KEY,
-  advanceOf, payment, reconcileReturns, syncStore, autoSyncAll, normalise, upsert, ORDERS_QUERY, undoCancelledFulfilment, refreshDeliveries, refreshAllDeliveries, deliveryOf, applyDelivery };
+  advanceOf, payment, reconcileReturns, sweepReturnRequests, syncStore, autoSyncAll, normalise, upsert, ORDERS_QUERY, undoCancelledFulfilment, refreshDeliveries, refreshAllDeliveries, deliveryOf, applyDelivery };
 
 // Real-time: Shopify calls OrdexaGo when orders are created or updated (Dev Dashboard apps; signed with the client secret).
 async function registerWebhooks(store, baseUrl) {
