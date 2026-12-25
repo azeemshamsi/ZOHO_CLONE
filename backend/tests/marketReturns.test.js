@@ -89,3 +89,28 @@ test("stock already back before QC: damaged moves to damaged stock, missing come
   // backfill again: nothing new
   assert.equal((await MR.backfill(store, [org], { days: 2, by: "Tester" })).made.length, 0);
 });
+
+test("scan only records the parcel; at QC the order ID + product are entered; Bad → Claim makes a claim with photos", async () => {
+  const k = await MR.recordParcel(store, org, { source: "flipkart", code: "fk-awb-9", by: "Tester" });
+  assert.ok(k.record.market.needsDetails);
+  assert.equal(k.record.items.length, 0);
+  assert.ok((await MR.recordParcel(store, org, { source: "flipkart", code: "FK-AWB-9", by: "Tester" })).already);
+  // setDetails works on a document: use a tiny stand-in with save()
+  const r = { ...returns.find((x) => x.market?.code === "FK-AWB-9") };
+  r.history = r.history || [];
+  r.markModified = () => {};
+  r.save = async () => Object.assign(returns.find((x) => String(x._id) === String(r._id)), r);
+  await MR.setDetails(r, org, { orderId: "od-777", lines: [{ item: String(B), quantity: 1 }], by: "Tester" });
+  assert.equal(r.items.length, 1);
+  assert.equal(r.market.orderId, "OD-777");
+  assert.ok(!r.market.needsDetails);
+  assert.equal(lines.find((x) => x.orderId === "OD-777").state, "qc");
+  const d = deps();
+  const res = {};
+  await MR.completeQc(r, [{ lineId: r.items[0].lineId, sku: "AFR200", title: "Stool", good: 0, damaged: 1, missing: 0, claim: true, note: "leg broken", photos: ["0123456789abcdef01234567"] }], res, [], d);
+  assert.deepEqual(d.made.map((x) => [x.reason, x.warehouse]), [["Return received (QC damaged)", "DMG"]]);
+  const c = claims.find((x) => x.orderName === "Flipkart OD-777");
+  assert.ok(c);
+  assert.equal(c.lines[0].kind, "damaged");
+  assert.deepEqual(c.photos, ["0123456789abcdef01234567"]);
+});

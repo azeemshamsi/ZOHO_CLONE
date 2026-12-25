@@ -391,7 +391,59 @@ router.get(
   ah(async (req, res) => {
     const r = await AppReturn.findOne({ _id: oid(req.params.id), organization: storeOrg(req) });
     if (!r) throw new HttpError(404, "Request not found");
-    res.send({ number: r.number, stage: r.stage, type: r.type, state: r.qc?.state || "", message: r.qc?.message || "", results: r.qc?.results || null, lines: QC().qcLines(r), hints: await QC().rackHints(r), media: r.media || [] });
+    res.send({ number: r.number, orderName: r.orderName, stage: r.stage, type: r.type, source: r.source, market: r.market ? { label: r.market.label, source: r.market.source, orderId: r.market.orderId, code: r.market.code, needsDetails: !!r.market.needsDetails } : null, state: r.qc?.state || "", message: r.qc?.message || "", results: r.qc?.results || null, lines: QC().qcLines(r), hints: await QC().rackHints(r), media: r.media || [] });
+  })
+);
+// QC by scanning the parcel again (Scan Returns → QC, Customer App): the return waiting for QC for this code —
+// return no., pickup AWB, marketplace parcel AWB / order ID, or the order's AWB / number (RTO, returns closed by scan).
+router.get(
+  "/qc-find",
+  ah(async (req, res) => {
+    const code = String(req.query.code || "").trim().slice(0, 80);
+    if (!code) throw new HttpError(400, "Scan the parcel");
+    const E = require("../utils/returns/engine");
+    let r = await QC().findReturn(storeOrg(req), code);
+    if (!r || !["received"].includes(E.stageOf(r))) {
+      const o = await require("../utils/shopify/returns").findByCode(storeOrg(req), [code]);
+      if (o) {
+        const list = await AppReturn.find({ organization: storeOrg(req), order: o._id }).sort({ createdAt: -1 });
+        r = list.find((x) => E.stageOf(x) === "received") || list[0] || r;
+      }
+    }
+    if (!r) throw new HttpError(404, `No return for "${code}" — scan it at Scan Returns first`);
+    const st = E.stageOf(r);
+    res.send({ id: String(r._id), number: r.number, orderName: r.orderName, stage: st, stageLabel: E.STAGES[st]?.label, ready: st === "received" });
+  })
+);
+// Products to pick at QC for a marketplace parcel (stock-tracked items of the company you're in).
+router.get(
+  "/stock-items",
+  ah(async (req, res) => {
+    const Item = require("../models/Item");
+    res.send((await Item.find({ organization: req.org, trackInventory: true }, { name: 1, sku: 1, amazonSkus: 1, flipkartSkus: 1, active: 1, seller: 1 }).lean()).filter((i) => i.active !== false && !i.seller).map((i) => ({ _id: i._id, name: i.name, sku: i.sku || "", other: [...(i.amazonSkus || []), ...(i.flipkartSkus || [])].join(" ") })));
+  })
+);
+// A marketplace parcel recorded at the scan: its order ID and products, entered at QC (stock is held for the QC).
+router.put(
+  "/returns/:id/market-details",
+  ah(async (req, res) => {
+    const d = validate(
+      Joi.object({
+        source: Joi.string().trim().allow("").max(40).default(""),
+        orderId: Joi.string().trim().min(3).max(60).required().label("Order ID"),
+        lines: Joi.array().items(Joi.object({ item: Joi.string().hex().length(24).required(), quantity: Joi.number().integer().min(1).max(500).default(1) })).max(20).default([]),
+      }),
+      req.body
+    );
+    const r = await AppReturn.findOne({ _id: oid(req.params.id), organization: storeOrg(req) });
+    if (!r) throw new HttpError(404, "Request not found");
+    try {
+      await require("../utils/returns/market").setDetails(r, req.org, { ...d, by: who(req) });
+    } catch (e) {
+      throw new HttpError(400, e.message);
+    }
+    audit.log(req, "market_return_details", { organization: storeOrg(req), target: r.number, meta: { orderId: d.orderId, lines: d.lines.length } });
+    res.send({ ok: true, number: r.number });
   })
 );
 router.put(
@@ -831,7 +883,7 @@ router.put(
 router.moduleOf = function (req) {
   const p = req.path;
   if (/^\/pickup-couriers$|^\/returns\/[^/]+\/pickup(\/|$)/.test(p)) return "app_requests.pickup";
-  if (/^\/inward-sheets(\/|$)|^\/returns\/[^/]+\/(qc|qc-correct)$/.test(p)) return "app_requests.inward";
+  if (/^\/inward-sheets(\/|$)|^\/returns\/[^/]+\/(qc|qc-correct|market-details)$|^\/qc-find$|^\/stock-items$/.test(p)) return "app_requests.inward";
   // the return a QC is done on: also for a role with only Inwarding & QC
   if (req.method === "GET" && /^\/returns\/[^/]+$/.test(p)) return ["app_requests", "app_requests.inward"];
   if (/^\/returns\/[^/]+\/(refund-issued|refund-instead)$|^\/cancels\/[^/]+\/refunded$/.test(p)) return "app_requests.refunds";
