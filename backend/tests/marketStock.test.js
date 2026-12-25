@@ -249,7 +249,11 @@ test("marketplace return OrdexaGo knows nothing about: staff enter the product, 
   assert.equal(r.via, "entered");
   assert.deepEqual(adjustments.at(-1).lines, [{ item: String(A), quantityAdjusted: 2 }]);
   assert.equal(adjustments.at(-1).reason, "Sales return");
-  await assert.rejects(MS.manualBack(org, { source: "amazon", orderId: "171-0000000-0000009", lines: [{ item: String(A), quantity: 2 }], user: ctx.user }), /already back/);
+  // A second time: reported as already back (nothing added), not an error.
+  const again = await MS.manualBack(org, { source: "amazon", orderId: "171-0000000-0000009", lines: [{ item: String(A), quantity: 2 }], user: ctx.user });
+  assert.equal(again.via, "already");
+  assert.equal(again.done.length, 0);
+  assert.ok(again.already.length >= 1);
   const rows = [{ "Seller Gstin": G, "Transaction Type": "Refund", "Order Id": "171-0000000-0000009", "Shipment Item Id": "S99", Quantity: 2, Sku: "AFR1449A", "Credit Note No": "KNSF-C-901", "Credit Note Date": "18/12/26 09:00" }];
   const p = await MS.preview(org, file(rows));
   assert.equal(p.waitForScan.lines, 0);
