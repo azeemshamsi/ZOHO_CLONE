@@ -484,6 +484,27 @@ async function main() {
       check("return scan: the same AWB again → already recorded", n3.status === 200 && n3.body.already, `HTTP ${n3.status}`);
       const h = await fetch(`http://127.0.0.1:${process.env.PORT || 8090}/api/shopify/returns/scans?q=${awb}`, { headers: { authorization: `Bearer ${tok}`, "x-org": String(org._id) } }).then((r) => r.json());
       check("return scan history finds it with its marketplace", Array.isArray(h) && h[0]?.code === awb && h[0].channel === "pepperfry" && h[0].matched === false, JSON.stringify(h).slice(0, 200));
+      // Marketplace returns through Customer App (switch on on the test copy): the products go to QC, stock follows it
+      {
+        const Item = require("../src/models/Item");
+        let mi = await Item.findOne({ organization: org._id, sku: "TEST-MKT-01" });
+        if (!mi) mi = await Item.create({ organization: org._id, name: "Marketplace return test shelf (TEST)", sku: "TEST-MKT-01", type: "goods", unit: "pcs", rate: 999, taxRate: 18, hsnSac: "940360", trackInventory: true });
+        const { stockView } = require("../src/utils/stockview");
+        const main = async () => (await stockView(org._id, { itemIds: [mi._id] })).rows[0]?.onHand ?? 0;
+        const before = await main();
+        const sb = await api2("POST", "/shopify/returns/stock-back", { channel: "pepperfry", orderId: `PF-${runId}`, code: awb, lines: [{ item: String(mi._id), quantity: 2 }] });
+        check("marketplace return → a return request for QC (stock not back yet)", sb.status === 200 && /^RR-/.test(sb.body.returnNumber || "") && (await main()) === before, `HTTP ${sb.status} ${sb.body.message || ""}`);
+        const { AppReturn } = require("../src/models/Integration_App");
+        const mr = await AppReturn.findOne({ organization: org._id, number: sb.body.returnNumber }).lean();
+        if (mr) {
+          const q = await staff("GET", `/returns/${mr._id}/qc`);
+          const done = await staff("PUT", `/returns/${mr._id}/qc`, { complete: true, lines: q.body.lines.map((l) => ({ lineId: l.lineId, good: 1, damaged: 0, missing: l.expected - 1, note: "one missing" })) });
+          const after = await AppReturn.findById(mr._id).lean();
+          const MSL = require("../src/models/MarketStockLine");
+          const ml = await MSL.findOne({ organization: org._id, orderId: `PF-${runId}`.toUpperCase() }).lean();
+          check("marketplace QC: 1 good back to stock, 1 missing claimed, no credit note, completed", done.status === 200 && after.stage === "completed" && !!after.qc?.results?.claim && !after.qc?.results?.creditNote && (await main()) === before + 1 && ml?.state === "back", `HTTP ${done.status} ${done.body.message || ""} stage ${after?.stage} stock ${before}→${await main()} line ${ml?.state}`);
+        }
+      }
     }
     /* ---- R2 follow-up (India 5 Dec): stock once for a replacement, credit-note guard per item, cancel after the replacement ---- */
     await sleep(61000);

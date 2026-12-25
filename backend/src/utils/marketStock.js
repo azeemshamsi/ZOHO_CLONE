@@ -676,7 +676,7 @@ const lineKey = (orderId, sku) => `${String(orderId || "").trim()}|${squash(sku)
 async function handledLines(org, orderIds, source = "amazon") {
   const ids = [...new Set(orderIds.filter(Boolean))];
   if (!ids.length) return new Set();
-  const ls = await Line.find({ organization: org, source, orderId: { $in: ids }, state: { $in: ["out", "awaiting_scan", "back", "pending"] } }, { orderId: 1, sku: 1, key: 1 }).lean();
+  const ls = await Line.find({ organization: org, source, orderId: { $in: ids }, state: { $in: ["out", "awaiting_scan", "back", "pending", "qc"] } }, { orderId: 1, sku: 1, key: 1 }).lean();
   const keys = new Set(ls.map((l) => lineKey(l.orderId, l.sku)));
   // Returns put back by hand at Scan Returns hold OrdexaGo's product, not the marketplace SKU: the whole order counts.
   const orders = new Set(ls.filter((l) => String(l.key).startsWith("M:")).map((l) => l.orderId));

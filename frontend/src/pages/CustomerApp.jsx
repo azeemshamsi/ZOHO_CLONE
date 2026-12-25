@@ -132,6 +132,7 @@ const STAGE_CLS = {
 };
 const typeLabel = (t) => (TYPES.find((x) => x[0] === t) || [t, t])[1];
 const SOURCE = {
+  marketplace: "marketplace return (Scan Returns)",
   app: "customer app",
   staff: "staff",
   order: "Store → Returns",
@@ -1244,9 +1245,17 @@ function Requests() {
               {open.exchangeFor && <> · wants: {open.exchangeFor}</>}
               <span className="muted small"> · from {SOURCE[open.source] || "customer app"}</span>
             </p>
-            <p className="small">
-              {open.orderInfo?.customer?.name} · {open.phoneNorm} · order {open.orderInfo?.paymentMode} {money(open.orderInfo?.total)} · delivered {when(open.orderInfo?.deliveredAt)}
-            </p>
+            {open.market ? (
+              <p className="small">
+                <b>{open.market.label}</b> order {open.market.orderId}
+                {open.market.code && open.market.code !== open.market.orderId ? ` · parcel ${open.market.code}` : ""} · not an OrdexaGo order — stock comes back at the quality check; no credit note from OrdexaGo (the marketplace's refund comes with its import)
+                {(open.market.lines || []).some((l) => l.stockBack) && <span className="muted"> · stock was already back before QC: the check only moves damaged units to damaged stock and takes missing ones off</span>}
+              </p>
+            ) : (
+              <p className="small">
+                {open.orderInfo?.customer?.name} · {open.phoneNorm} · order {open.orderInfo?.paymentMode} {money(open.orderInfo?.total)} · delivered {when(open.orderInfo?.deliveredAt)}
+              </p>
+            )}
             {open.exception?.note && (
               <p className="small">
                 <strong>Exception:</strong> {open.exception.note} ({open.exception.by})
@@ -1747,9 +1756,36 @@ const SWITCH_HELP = {
   api: "Off: the app's keys don't work at all; OrdexaGo is untouched.",
   orderChanges: "Off: the app shows orders but can't cancel them or change an address.",
   newReturns: "Off: returns work exactly as today — scanning a returned parcel makes the credit note and puts stock back. On: return records with steps; the credit note and stock follow the quality check.",
+  marketReturns: "On: a return parcel of a marketplace order that isn't in OrdexaGo (Amazon, Flipkart, Pepperfry, Urban Ladder…) scanned at Scan Returns becomes a return request here. Its stock comes back at the quality check — good to stock, damaged to damaged stock, missing as a claim against the marketplace. No credit note from OrdexaGo (the marketplace import makes it). Off: the scan puts the stock back as today.",
   orderPush: "On: a customer with the app gets a push on their phone when their order is placed, shipped, out for delivery and delivered (tap opens the order). Only phones signed in to the app get it, once per order and step. Off: no order push.",
   eventMarketing: "Off: app events (app opened, product viewed, added to cart…) are only recorded. On: they can start the Journey builder journeys you've switched on that begin with an app event. Classic journeys don't use them.",
 };
+// Marketplace returns put back in the last 2 days → return requests (stock already back; QC only corrects).
+function MarketBackfill() {
+  const [busy, setBusy] = useState(false);
+  const [made, setMade] = useState(null);
+  const run = async () => {
+    if (!window.confirm("Make return requests for marketplace returns scanned in the last 2 days? Their stock is already back, so the quality check only moves damaged units to damaged stock and takes missing ones off. Running it again makes no doubles.")) return;
+    setBusy(true);
+    try {
+      const r = await api.post("/app-requests/market-returns/backfill");
+      setMade(r.data.made);
+      toast(`${r.data.made.length} marketplace return requests made`);
+    } catch (e) {
+      toast(errMsg(e), "error");
+    }
+    setBusy(false);
+  };
+  return (
+    <div style={{ marginTop: 18, borderTop: "1px solid var(--border)", paddingTop: 14 }}>
+      <h4 style={{ margin: "0 0 4px" }}>Marketplace returns of the last 2 days → QC</h4>
+      <p className="muted small" style={{ marginTop: 0 }}>Returns of Amazon / Flipkart / other marketplace orders put back in stock at Scan Returns in the last 2 days get a return request, so they're checked too.</p>
+      <button className="btn btn-sm" disabled={busy} onClick={run}>{busy ? "…" : "Bring them in"}</button>
+      {made && <div className="small" style={{ marginTop: 6 }}>{made.length ? `Made ${made.join(", ")}` : "Nothing to bring in (none, or already done)"}</div>}
+    </div>
+  );
+}
+
 // Go-live step: returns already in OrdexaGo get a return record (check first, then move). Books untouched.
 function MoveOldReturns() {
   const [r, setR] = useState(null);
@@ -1837,6 +1873,7 @@ function Switches() {
         </tbody>
       </table>
       {d.changedAt && <p className="muted small">Last changed {when(d.changedAt)}{d.changedBy ? ` by ${d.changedBy}` : ""}.</p>}
+      {d.values.marketReturns && <MarketBackfill />}
       <MoveOldReturns />
       <Confirm
         open={!!ask}

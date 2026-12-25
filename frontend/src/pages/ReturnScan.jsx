@@ -399,7 +399,7 @@ function StockBackForm({ entry, onDone }) {
   };
   return (
     <div className="card" style={{ marginTop: 8, padding: 10, borderColor: "var(--amber, #d97706)" }}>
-      <div className="small" style={{ fontWeight: 600, marginBottom: 6 }}>Put this return back in stock — OrdexaGo doesn't know its product</div>
+      <div className="small" style={{ fontWeight: 600, marginBottom: 6 }}>{entry.qc ? "Which product came back? — it goes to the quality check (Customer App → Inwarding & QC)" : "Put this return back in stock — OrdexaGo doesn't know its product"}</div>
       <label className="small" style={{ display: "block", marginBottom: 6 }}>
         Order ID (on the label)
         <input value={orderId} onChange={(e) => setOrderId(e.target.value)} placeholder="e.g. 408-1424572-7127528 / OD…" />
@@ -421,7 +421,7 @@ function StockBackForm({ entry, onDone }) {
           + Another product
         </button>
         <button type="button" className="btn btn-sm btn-primary" disabled={busy || !items} onClick={save}>
-          {busy ? "Saving…" : "Put back in stock"}
+          {busy ? "Saving…" : entry.qc ? "Send to QC" : "Put back in stock"}
         </button>
       </div>
     </div>

@@ -270,6 +270,16 @@ async function flipkartApiOrders(org, orderIds) {
   const out = new Map();
   if (!ids.length) return out;
   const list = await ShopifyOrder.find({ channel: "flipkart", invoice: { $exists: true, $ne: null }, $or: [{ name: { $in: ids } }, { "flipkart.items.orderId": { $in: ids } }] }, { name: 1, invoice: 1, invoiceOrg: 1, returnCreditNote: 1, "flipkart.items.orderId": 1 }).lean();
+  // A return credited at the quality check (Customer App, part of the order) counts as the order's return credit
+  // note too, so the month-end import doesn't credit it again.
+  const noCn = list.filter((o) => !o.returnCreditNote).map((o) => o._id);
+  if (noCn.length) {
+    const { AppReturn } = require("../../models/Integration_App");
+    for (const r of await AppReturn.find({ order: { $in: noCn }, "credit.id": { $exists: true } }, { order: 1, credit: 1 }).lean()) {
+      const o = list.find((x) => String(x._id) === String(r.order));
+      if (o && !o.returnCreditNote) o.returnCreditNote = r.credit.id;
+    }
+  }
   for (const o of list) {
     if (String(o.invoiceOrg) !== String(org)) continue;
     for (const id of new Set([o.name, ...(o.flipkart?.items || []).map((i) => i.orderId)])) if (id) out.set(String(id), o);
