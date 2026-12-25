@@ -674,6 +674,49 @@ async function retrackInShopify(store, order, sh) {
   return true;
 }
 
+// Correct the courier name / tracking number of a shipment (owner, 25 Dec 2026): OrdexaGo and the order's
+// fulfilment in Shopify, without telling the customer again (a small fix shouldn't look like a new shipment).
+// The tracking link follows the new number when it contained the old one.
+const newLink = (url, oldAwb, awb) => (url && oldAwb && String(url).includes(oldAwb) ? String(url).split(oldAwb).join(awb) : url || "");
+async function editTracking(order, { courierName, awb }) {
+  const sh = order.shipment || {};
+  const oldAwb = sh.awb || "";
+  awb = String(awb || "").trim();
+  courierName = String(courierName ?? sh.courierName ?? "").trim();
+  if (!awb) throw new Error("Enter the tracking number");
+  if (awb === oldAwb && courierName === (sh.courierName || "")) return { changed: false };
+  const next = { ...(sh.toObject?.() || sh), awb, courierName, trackingUrl: newLink(sh.trackingUrl, oldAwb, awb) };
+  let shopify = "";
+  if (/^gid:\/\/shopify\/Order\//.test(order.shopifyId || "")) {
+    const store = await require("../../models/ShopifyStore").findOne({ organization: order.organization });
+    if (store) {
+      try {
+        const d = await gql(store, `query($id: ID!) { order(id: $id) { fulfillments(first: 20) { id status createdAt trackingInfo { number } } } }`, { id: order.shopifyId });
+        const live = (d.order?.fulfillments || []).filter((x) => x.status !== "CANCELLED").sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+        const f = live.find((x) => (x.trackingInfo || []).some((t) => t.number === oldAwb || t.number === awb)) || live[0];
+        if (!f) shopify = "not fulfilled in Shopify";
+        else {
+          const r = await gql(
+            store,
+            `mutation($id: ID!, $t: FulfillmentTrackingInput!, $n: Boolean) { fulfillmentTrackingInfoUpdate(fulfillmentId: $id, trackingInfoInput: $t, notifyCustomer: $n) { fulfillment { id } userErrors { message } } }`,
+            { id: f.id, t: { company: courierName, number: awb, ...trackLink(next) }, n: false },
+          );
+          const errs = r.fulfillmentTrackingInfoUpdate?.userErrors || [];
+          shopify = errs.length ? `Shopify not updated: ${errs.map((e) => e.message).join("; ")}` : "updated in Shopify (customer not notified)";
+        }
+      } catch (e) {
+        shopify = `Shopify not updated: ${e.message}`;
+      }
+    }
+  }
+  order.shipment = next;
+  const when = new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" });
+  order.remarks = [order.remarks, `${when}: tracking changed ${sh.courierName || ""} ${oldAwb} → ${courierName} ${awb}`.replace(/\s+/g, " ")].filter(Boolean).join("\n");
+  await order.save();
+  require("./orderIndex").forget?.(order.organization);
+  return { changed: true, shopify };
+}
+
 // Fulfil only some products (one box): their quantities, from whichever fulfilment orders still hold them.
 async function fulfillLines(store, order, sh, lines) {
   const data = await gql(
@@ -1464,6 +1507,7 @@ async function reshipOrder(order, user) {
 }
 
 module.exports = {
+  editTracking,
   reshipOrder,
   pushManualStatus,
   takesPayment,
