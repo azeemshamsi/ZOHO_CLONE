@@ -2356,6 +2356,12 @@ router.post(
     } catch (e) {
       throw new HttpError(400, e.message);
     }
+    if (r.via === "already") {
+      const a = r.already[0];
+      const when = a.at ? new Date(a.at).toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", year: "numeric" }) : "";
+      const why = { quick: "refunded within a day of shipping (Amazon report)", cancel: "order cancelled (Amazon report)", scan: "its parcel was scanned earlier", manual: "marked received earlier" }[a.how] || "";
+      return res.send({ done: [], already: r.already, message: `${d.orderId}: stock was already put back${when ? ` on ${when}` : ""}${a.number ? ` (${a.number})` : ""}${why ? ` — ${why}` : ""}. Nothing more to do: ${r.already.map((x) => `${x.quantity} × ${x.name}`).join(", ")}` });
+    }
     await audit.log(req, "marketplace_return_stock_back", { target: d.orderId, meta: { channel: d.channel, lines: d.lines.length } }).catch(() => {});
     res.send({ ...r, ...(await returnPutAway(r.done[0]?.org || req.org, r.done.filter((x) => x.item).map((x) => ({ item: x.item, qty: x.quantity })))), message: `${d.orderId}: stock back — ${r.done.map((x) => `${x.quantity} × ${x.name}`).join(", ")}${r.done[0]?.adjustment ? ` (${r.done[0].adjustment})` : ""}` });
   }),
