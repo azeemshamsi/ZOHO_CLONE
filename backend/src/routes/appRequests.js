@@ -814,7 +814,9 @@ router.put(
 router.moduleOf = function (req) {
   const p = req.path;
   if (/^\/pickup-couriers$|^\/returns\/[^/]+\/pickup(\/|$)/.test(p)) return "app_requests.pickup";
-  if (/^\/inward-sheets(\/|$)|^\/returns\/[^/]+\/qc$/.test(p)) return "app_requests.inward";
+  if (/^\/inward-sheets(\/|$)|^\/returns\/[^/]+\/(qc|qc-correct)$/.test(p)) return "app_requests.inward";
+  // the return a QC is done on: also for a role with only Inwarding & QC
+  if (req.method === "GET" && /^\/returns\/[^/]+$/.test(p)) return ["app_requests", "app_requests.inward"];
   if (/^\/returns\/[^/]+\/(refund-issued|refund-instead)$|^\/cancels\/[^/]+\/refunded$/.test(p)) return "app_requests.refunds";
   if (/^\/damaged-stock(\/|$)/.test(p)) return "app_requests.damaged";
   if (/^\/claims(\/|$)/.test(p)) return "app_requests.claims";

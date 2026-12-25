@@ -25,6 +25,9 @@ import { BackMemory, markJump } from "../lib/backNav";
 import DeviceGate from "./DeviceGate";
 import AskAI from "./AskAI";
 
+// The Customer App page opens for its whole module or any one part of it (e.g. a "QC check" role with only
+// Inwarding & QC).
+const APP_REQ = ["app_requests", "app_requests.pickup", "app_requests.inward", "app_requests.refunds", "app_requests.damaged", "app_requests.claims", "app_requests.reviews", "app_requests.analytics"];
 const NAV = [
   { to: "/", label: "Home", icon: "home", end: true },
   { to: "/inbox", label: "Inbox", icon: "chat", mod: "inbox" },
@@ -78,7 +81,7 @@ const NAV = [
   {
     label: "Store",
     icon: "bag",
-    mod: ["store_orders", "store_orders.incentive", "store_shipping", "store_shipping.awb_scan", "store_shipping.manifest", "store_cod", "store_returns", "store_settings", "store_sellers", "tickets"],
+    mod: ["store_orders", "store_orders.incentive", "store_shipping", "store_shipping.awb_scan", "store_shipping.manifest", "store_cod", "store_returns", "store_settings", "store_sellers", "tickets", ...APP_REQ],
     children: [
       { to: "/shopify-orders", label: "Orders", mod: ["store_orders", "store_shipping"] },
       { to: "/awb-scan", label: "Scan AWB", mod: ["store_shipping", "store_shipping.awb_scan"] },
@@ -87,7 +90,7 @@ const NAV = [
       { to: "/staff-incentives", label: "Staff Incentives", mod: "store_orders.incentive" },
       { to: "/returns-scan", label: "Scan Returns", mod: "store_returns" },
       { to: "/cod-pending", label: "COD Pending", mod: "store_cod" },
-      { to: "/customer-app", label: "Customer App", mod: "app_requests" },
+      { to: "/customer-app", label: "Customer App", mod: APP_REQ },
       { to: "/lost-shipments", label: "Lost Shipments", mod: ["store_shipping", "store_cod"] },
       { to: "/courier-charges", label: "Courier Charges", mod: "store_shipping", admin: true },
       { to: "/package-types", label: "Package Types", mod: ["store_shipping", "store_settings", "store_orders"] },
@@ -184,7 +187,7 @@ const PATH_MODULES = [
   ["/awb-scan", ["store_shipping", "store_shipping.awb_scan"]],
   ["/manifests", ["store_shipping", "store_shipping.manifest"]],
   ["/cod-pending", "store_cod"],
-  ["/customer-app", "app_requests"],
+  ["/customer-app", APP_REQ],
   ["/lost-shipments", ["store_shipping", "store_cod"]],
   ["/courier-charges", "store_shipping"],
   ["/package-types", ["store_shipping", "store_settings", "store_orders"]],
