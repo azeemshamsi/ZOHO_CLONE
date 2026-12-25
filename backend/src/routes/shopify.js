@@ -2466,6 +2466,15 @@ router.post(
       const label = d.channel[0].toUpperCase() + d.channel.slice(1);
       return res.send({ recorded: true, unmatched: true, scannedAt: now, needsItems: true, qc: qcFlow, orderId: guess, channel: d.channel, message: `${code} return recorded · ${label} (not an order in OrdexaGo) — enter the product below ${qcFlow ? "to send it to the quality check" : "to put it back in stock"}` });
     }
+    // An OrdexaGo order always wins, whatever marketplace is picked above. A parcel of it recorded earlier as a
+    // marketplace return by mistake (wrong marketplace picked) is cancelled, so it isn't checked twice.
+    {
+      const { AppReturn } = require("../models/Integration_App");
+      const tried = [...new Set(codes.map((c) => String(c || "").trim().toUpperCase()).filter(Boolean))];
+      const stray = await AppReturn.find({ organization: req.storeOrg, source: "marketplace", "market.needsDetails": true, "market.code": { $in: tried } }).lean();
+      for (const x of stray)
+        await AppReturn.updateOne({ _id: x._id }, { $set: { stage: "cancelled", status: "cancelled", "market.needsDetails": false }, $push: { history: { status: "cancelled", stage: "cancelled", at: new Date(), by: req.user.name || "staff", note: `parcel is OrdexaGo order ${o.name} — recorded as a marketplace return by mistake` } } });
+    }
     const summary = {
       _id: o._id,
       name: o.name,
