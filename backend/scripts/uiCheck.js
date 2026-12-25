@@ -126,7 +126,7 @@ async function main() {
 
   await page.goto(`${APP}/customer-app`, { waitUntil: "networkidle" });
   check("Customer App page opens", await page.getByText("Customer App").first().isVisible(), page.url());
-  const tabs = ["Return requests", "Inwarding & QC", "Damaged stock", "Missing claims", "Cancellations", "Reviews", "Rules", "API keys", "Webhooks"];
+  const tabs = ["Return requests", "Inwarding & QC", "Damaged stock", "Claims", "Cancellations", "Reviews", "Rules", "API keys", "Webhooks"];
   for (const t of tabs) check(`tab "${t}" shown to admin`, await page.getByRole("button", { name: t, exact: true }).isVisible());
 
   /* Return requests: open, media, approve → pickup → picked up → close, refund issued */
@@ -174,7 +174,7 @@ async function main() {
   check("R4: received → waits for QC (refund not payable yet)", (await modal.getByRole("button", { name: "Quality check…" }).isVisible()) && (await modal.getByText("after the quality check").isVisible()));
   await modal.getByRole("button", { name: "Quality check…" }).click();
   await page.waitForTimeout(1200);
-  check("R4: QC panel shows the line with good / damaged / missing", (await modal.getByText(/expected \d+/).first().isVisible()) && (await modal.getByRole("button", { name: "Complete QC" }).isVisible()));
+  check("R4: QC panel shows the line with Good / Bad", (await modal.getByRole("button", { name: "Good", exact: true }).first().isVisible()) && (await modal.getByRole("button", { name: "Bad", exact: true }).first().isVisible()) && (await modal.getByRole("button", { name: "Complete QC" }).isVisible()));
   await shot("qc-panel");
   await modal.getByRole("button", { name: "Complete QC" }).click();
   await page.waitForTimeout(1500);
@@ -301,8 +301,8 @@ async function main() {
   await shot("inwarding");
   await tab("Damaged stock");
   check("R4: damaged stock screen", await page.getByText(/never offered for sale/).isVisible());
-  await tab("Missing claims");
-  check("R4: claims screen", await page.getByRole("button", { name: "Filed", exact: true }).isVisible());
+  await tab("Claims");
+  check("R4: claims screen", await page.getByRole("button", { name: "Sent", exact: true }).isVisible());
   check("R4: screens load without API errors", !apiFails.some((x) => /inward-sheets|damaged-stock|claims/.test(x)), apiFails.filter((x) => /inward-sheets|damaged-stock|claims/.test(x)).join("; "));
 
   /* Rules: change and put back */
