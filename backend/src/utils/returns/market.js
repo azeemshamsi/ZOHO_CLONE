@@ -121,6 +121,80 @@ async function fromEntry(storeOrg, stockOrg, { source, orderId, code = "", lines
 }
 
 /**
+ * Scan first, details at QC (owner, 25 Dec 2026): the scan of a parcel OrdexaGo doesn't know only records it — a
+ * return request with no products yet (market.needsDetails). At QC staff enter the order ID and the products.
+ */
+async function recordParcel(storeOrg, stockOrg, { source, code, by }) {
+  const c = String(code || "").trim().toUpperCase();
+  const prev = await AppReturn.findOne({ organization: storeOrg, source: "marketplace", "market.code": c });
+  if (prev) return { record: prev, already: true };
+  const label = labelOf(source);
+  const RS = require("./service");
+  const rec = await AppReturn.create({
+    organization: storeOrg,
+    number: await RS.nextNumber(storeOrg),
+    orderName: `${label} parcel ${c}`,
+    source: "marketplace",
+    type: "return",
+    reason: "other",
+    items: [],
+    note: `${label} return parcel ${c} — scanned; order and products are entered at the quality check`,
+    status: "closed",
+    stage: "received",
+    market: { source: keyOf(source), label, orderId: "", code: c, stockOrg: String(stockOrg), lines: [], needsDetails: true },
+    history: [{ status: "closed", stage: "received", at: new Date(), by, note: `parcel ${c} scanned at Scan Returns` }],
+  });
+  return { record: rec, label };
+}
+
+// QC of a recorded parcel: the order ID and the products that came back (stock is held for this QC).
+async function setDetails(r, stockOrg, { source, orderId, lines, by }) {
+  if (r.source !== "marketplace" || !r.market) throw new Error("Not a marketplace return");
+  if (r.items?.length) throw new Error(`${r.number} already has its products`);
+  const oid = String(orderId || "").trim().toUpperCase();
+  if (!oid) throw new Error("Enter the order ID from the parcel's label");
+  const other = await openFor(r.organization, oid);
+  if (other && String(other._id) !== String(r._id)) throw new Error(`Order ${oid} already has return ${other.number}`);
+  if (source) Object.assign(r.market, { source: keyOf(source), label: labelOf(source) });
+  const label = r.market.label || labelOf(r.market.source);
+  // Lines OrdexaGo knows for this order (Amazon / Flipkart daily upload): those are held, the products typed aren't needed
+  const known = (await Line.find({ organization: stockOrg, orderId: oid, state: { $in: ["out", "awaiting_scan", "back"] }, item: { $ne: null } }).lean());
+  let held = [];
+  if (known.length) {
+    for (const l of known) {
+      if (["out", "awaiting_scan"].includes(l.state)) {
+        const c = await Line.updateOne({ _id: l._id, state: l.state }, { $set: { state: "qc", "back.how": "qc", "back.code": r.market.code, "back.at": new Date(), "back.by": by } });
+        if (c.modifiedCount) held.push({ id: l._id, item: l.item, sku: l.sku, name: l.name, quantity: l.quantity, stockBack: false });
+      } else held.push({ id: l._id, item: l.item, sku: l.sku, name: l.name, quantity: l.quantity, stockBack: true });
+    }
+  } else {
+    if (!lines?.length) throw new Error("Choose the product that came back");
+    const its = await Item.find({ organization: stockOrg, _id: { $in: lines.map((l) => l.item) } }, { name: 1, sku: 1, trackInventory: 1 }).lean();
+    const src = keyOf(r.market.source);
+    for (const l of lines) {
+      const it = its.find((x) => String(x._id) === String(l.item));
+      if (!it) throw new Error("A product wasn't found");
+      if (!it.trackInventory) throw new Error(`${it.name} doesn't track stock`);
+      const q = Math.max(1, Math.round(Number(l.quantity) || 1));
+      const key = `M:${oid}:${it._id}`;
+      const prev = await Line.findOne({ organization: stockOrg, key }).lean();
+      if (prev && prev.state !== "failed") throw new Error(`${it.name} for ${oid} was already returned`);
+      const doc = await Line.create({ organization: stockOrg, source: LABELS[src] ? src : "other", key, orderId: oid, type: "Shipment", sku: it.sku || "", item: it._id, name: it.name, quantity: q, state: "qc", out: { number: "not in OrdexaGo" }, back: { how: "qc", code: r.market.code, at: new Date(), by } });
+      held.push({ id: doc._id, item: it._id, sku: it.sku || "", name: it.name, quantity: q, stockBack: false });
+    }
+  }
+  if (!held.length) throw new Error(`OrdexaGo has nothing to check for ${oid}`);
+  held = await withItems(held);
+  r.items = held.map((l) => ({ lineId: String(l.id), sku: l.sku || "", title: l.name || l.sku || "", quantity: l.quantity, unitPrice: 0, value: 0 }));
+  r.market = { ...r.market, orderId: oid, stockOrg: String(stockOrg), needsDetails: false, lines: held.map((l) => ({ id: String(l.id), item: l.item ? String(l.item) : "", sku: l.sku || "", name: l.name || "", quantity: l.quantity, stockBack: !!l.stockBack })) };
+  r.orderName = `${label} ${oid}`;
+  r.markModified("market");
+  r.history.push({ status: r.status, stage: r.stage, at: new Date(), by, note: `order ${oid}: ${r.items.map((i) => `${i.quantity} × ${i.sku || i.title}`).join(", ")}` });
+  await r.save();
+  return r;
+}
+
+/**
  * The quality check of a marketplace return (called from qc.completeQc): stock, put-away, claim. No credit note.
  * res is the results object being filled (kept on errors so a retry continues where it stopped).
  */
@@ -184,7 +258,9 @@ async function completeQc(r, lines, res, warnings, { by, adj, damagedWarehouse, 
     await setResults(r._id, res);
   }
   const missing = lines.filter((l) => l.missing > 0);
-  if (missing.length && !res.claim) {
+  const claimed = lines.filter((l) => l.missing > 0 || (l.claim && l.damaged > 0));
+  const cq = (l) => l.missing + (l.claim ? l.damaged : 0);
+  if (claimed.length && !res.claim) {
     const cl = await AppClaim.create({
       organization: r.organization,
       number: await nextNum(AppClaim, r.organization, "CLM", 5),
@@ -193,15 +269,16 @@ async function completeQc(r, lines, res, warnings, { by, adj, damagedWarehouse, 
       orderName: r.orderName,
       courier: m.label || "Marketplace",
       awb: m.code || m.orderId || "",
-      lines: missing.map((l) => ({ sku: l.sku, title: l.title, quantity: l.missing, value: 0 })),
+      lines: claimed.map((l) => ({ sku: l.sku, title: l.title, quantity: cq(l), value: 0, kind: l.missing ? "missing" : "damaged" })),
       amount: 0,
-      note: [`Claim with ${m.label || "the marketplace"} for order ${m.orderId}`, ...missing.map((l) => `${l.sku}: ${l.note}`)].join("; ").slice(0, 1000),
+      photos: claimed.flatMap((l) => l.photos || []).slice(0, 30),
+      note: [`Claim with ${m.label || "the marketplace"} for order ${m.orderId}`, ...claimed.map((l) => `${l.sku}: ${l.note || (l.missing ? "missing" : "damaged")}`)].join("; ").slice(0, 1000),
       history: [{ status: "open", at: new Date(), by, note: `from the QC of ${r.number}` }],
     });
     res.claim = { id: String(cl._id), number: cl.number, amount: 0 };
     await setResults(r._id, res);
   }
-  if (missing.length) warnings.push(`Missing: ${missing.map((l) => `${l.missing} × ${l.sku}`).join(", ")} — claim ${res.claim?.number || ""} (file it with ${m.label || "the marketplace"})`);
+  if (claimed.length) warnings.push(`Claim ${res.claim?.number || ""}: ${claimed.map((l) => `${cq(l)} × ${l.sku}`).join(", ")} — send it to ${m.label || "the marketplace"}`);
   warnings.push(`No credit note from OrdexaGo — ${m.label || "the marketplace"}'s refund comes with the ${keyOf(m.source) === "amazon" ? "Amazon upload" : "month-end import"}`);
 }
 
@@ -238,4 +315,4 @@ async function backfill(storeOrg, orgs, { days = 2, by }) {
   return { made };
 }
 
-module.exports = { LABELS, keyOf, labelOf, on, openFor, fromKnownLines, fromEntry, completeQc, backfill };
+module.exports = { LABELS, keyOf, labelOf, on, openFor, fromKnownLines, fromEntry, recordParcel, setDetails, completeQc, backfill };

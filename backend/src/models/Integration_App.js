@@ -333,8 +333,9 @@ const AppClaim = mongoose.model(
       orderName: String,
       courier: { type: String, default: "" },
       awb: { type: String, default: "" },
-      lines: { type: [{ _id: false, sku: String, title: String, quantity: Number, value: Number }], default: [] },
+      lines: { type: [{ _id: false, sku: String, title: String, quantity: Number, value: Number, kind: String }], default: [] }, // kind: missing | damaged
       amount: { type: Number, default: 0 },
+      photos: { type: [String], default: [] }, // QC photos (media ids) for the claim
       status: { type: String, enum: ["open", "filed", "settled", "rejected"], default: "open" },
       ref: { type: String, default: "" }, // the courier's claim / ticket number
       settledAmount: { type: Number, default: 0 },

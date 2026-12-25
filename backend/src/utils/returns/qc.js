@@ -100,7 +100,7 @@ function qcLines(r) {
   const saved = new Map((r.qc?.lines || []).map((l) => [l.lineId, l]));
   return (r.items || []).map((i) => {
     const s = saved.get(i.lineId);
-    return { lineId: i.lineId, sku: i.sku || "", title: i.title || "", expected: i.quantity, good: s ? s.good : i.quantity, damaged: s ? s.damaged : 0, missing: s ? s.missing : 0, rack: s?.rack || "", note: s?.note || "", photos: s?.photos || [] };
+    return { lineId: i.lineId, sku: i.sku || "", title: i.title || "", expected: i.quantity, good: s ? s.good : i.quantity, damaged: s ? s.damaged : 0, missing: s ? s.missing : 0, claim: !!s?.claim, rack: s?.rack || "", note: s?.note || "", photos: s?.photos || [] };
   });
 }
 
@@ -173,7 +173,8 @@ function checkLines(r, lines) {
     if (good + damaged + missing !== it.quantity) throw err(400, "qc_count", `${it.sku}: good + damaged + missing must be ${it.quantity} (now ${good + damaged + missing})`);
     const note = String(l.note || "").trim().slice(0, 1000);
     const photos = (Array.isArray(l.photos) ? l.photos : []).map(String).filter((x) => /^[a-f0-9]{24}$/i.test(x)).slice(0, 10);
-    out.push({ lineId: it.lineId, sku: it.sku || "", title: it.title || "", expected: it.quantity, good, damaged, missing, rack: /^[a-f0-9]{24}$/i.test(String(l.rack || "")) ? String(l.rack) : "", note, photos });
+    // claim: the damaged units are claimed from the courier / marketplace too (photos go on the claim)
+    out.push({ lineId: it.lineId, sku: it.sku || "", title: it.title || "", expected: it.quantity, good, damaged, missing, claim: !!l.claim && damaged > 0, rack: /^[a-f0-9]{24}$/i.test(String(l.rack || "")) ? String(l.rack) : "", note, photos });
   }
   for (const l of lines || []) if (!items.has(l.lineId)) throw err(400, "qc_line_unknown", `Line ${l.lineId} isn't on ${r.number}`);
   return out;
@@ -184,11 +185,13 @@ async function saveQc(r, lines, { by, complete = false }) {
   const st = E.stageOf(r);
   if (st !== "received") throw err(409, "qc_not_received", `${r.number} is ${E.STAGES[st]?.label.toLowerCase() || st} — QC is for received returns`);
   if (["processing", "done"].includes(r.qc?.state)) throw err(409, "qc_busy", `QC of ${r.number} is ${r.qc.state === "done" ? "already done" : "being completed"}`);
+  if (r.market?.needsDetails) throw err(400, "needs_details", `${r.number}: enter the order ID and the products first`);
   const clean = checkLines(r, lines);
   if (complete)
     for (const l of clean) {
       if (l.missing && !l.note) throw err(400, "qc_note_missing", `${l.sku}: say what is missing (note)`);
       if (l.damaged && !l.note && !l.photos.length) throw err(400, "qc_note_damaged", `${l.sku}: add a note or a photo of the damage`);
+      if (l.claim && !l.photos.length) throw err(400, "qc_claim_photo", `${l.sku}: add a photo for the claim`);
     }
   r.qc = { ...(r.qc || {}), state: r.qc?.state === "error" ? "error" : "draft", lines: clean, by, at: new Date() };
   r.markModified("qc");
@@ -291,10 +294,12 @@ async function completeQc(r0, { by }) {
       res.putAway = done;
       await setResults(r._id, res);
     }
-    // 3. missing units → a claim
+    // 3. missing units (and damaged ones marked "claim") → a claim, with the QC photos
     const missing = lines.filter((l) => l.missing > 0);
-    if (missing.length && !res.claim) {
+    const claimed = lines.filter((l) => l.missing > 0 || (l.claim && l.damaged > 0));
+    if (claimed.length && !res.claim) {
       const unit = new Map((r.items || []).map((i) => [i.lineId, i.unitPrice || 0]));
+      const cq = (l) => l.missing + (l.claim ? l.damaged : 0);
       const cl = await AppClaim.create({
         organization: r.organization,
         number: await nextNum(AppClaim, r.organization, "CLM", 5),
@@ -304,9 +309,10 @@ async function completeQc(r0, { by }) {
         orderName: r.orderName,
         courier: r.pickup?.courierName || r.pickup?.courier || "",
         awb: r.pickup?.awb || "",
-        lines: missing.map((l) => ({ sku: l.sku, title: l.title, quantity: l.missing, value: r2(l.missing * (unit.get(l.lineId) || 0)) })),
-        amount: r2(missing.reduce((a, l) => a + l.missing * (unit.get(l.lineId) || 0), 0)),
-        note: missing.map((l) => `${l.sku}: ${l.note}`).join("; ").slice(0, 1000),
+        lines: claimed.map((l) => ({ sku: l.sku, title: l.title, quantity: cq(l), value: r2(cq(l) * (unit.get(l.lineId) || 0)), kind: l.missing ? (l.claim && l.damaged ? "missing + damaged" : "missing") : "damaged" })),
+        amount: r2(claimed.reduce((a, l) => a + cq(l) * (unit.get(l.lineId) || 0), 0)),
+        photos: claimed.flatMap((l) => l.photos || []).slice(0, 30),
+        note: claimed.map((l) => `${l.sku}: ${l.note || (l.missing ? "missing" : "damaged")}`).join("; ").slice(0, 1000),
         history: [{ status: "open", at: new Date(), by, note: `from the QC of ${r.number}` }],
       });
       res.claim = { id: String(cl._id), number: cl.number, amount: cl.amount };

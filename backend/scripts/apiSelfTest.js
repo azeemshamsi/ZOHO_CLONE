@@ -492,12 +492,18 @@ async function main() {
         const { stockView } = require("../src/utils/stockview");
         const main = async () => (await stockView(org._id, { itemIds: [mi._id] })).rows[0]?.onHand ?? 0;
         const before = await main();
-        const sb = await api2("POST", "/shopify/returns/stock-back", { channel: "pepperfry", orderId: `PF-${runId}`, code: awb, lines: [{ item: String(mi._id), quantity: 2 }] });
-        check("marketplace return → a return request for QC (stock not back yet)", sb.status === 200 && /^RR-/.test(sb.body.returnNumber || "") && (await main()) === before, `HTTP ${sb.status} ${sb.body.message || ""}`);
+        // scan only recorded the parcel; QC: scan it again, enter the order ID and product, then good / bad
+        const fq = await staff("GET", `/qc-find?code=${awb}`);
+        check("QC tab: the scanned marketplace parcel is found, waiting for QC", fq.status === 200 && fq.body.ready && /^RR-/.test(fq.body.number || ""), `HTTP ${fq.status} ${fq.body.message || ""}`);
+        const md = await staff("PUT", `/returns/${fq.body.id}/market-details`, { orderId: `PF-${runId}`, lines: [{ item: String(mi._id), quantity: 2 }] });
+        check("QC: order ID + product entered (stock not back yet)", md.status === 200 && (await main()) === before, `HTTP ${md.status} ${md.body.message || ""}`);
+        const sb = { status: md.status, body: { returnNumber: fq.body.number, message: md.body.message } };
         const { AppReturn } = require("../src/models/Integration_App");
         const mr = await AppReturn.findOne({ organization: org._id, number: sb.body.returnNumber }).lean();
         if (mr) {
           const q = await staff("GET", `/returns/${mr._id}/qc`);
+          const noPhoto = await staff("PUT", `/returns/${mr._id}/qc`, { complete: true, lines: q.body.lines.map((l) => ({ lineId: l.lineId, good: 1, damaged: l.expected - 1, missing: 0, claim: true, note: "cracked" })) });
+          check("QC: a claim needs a photo", noPhoto.status === 400 && /photo/i.test(noPhoto.body.message || ""), `HTTP ${noPhoto.status} ${noPhoto.body.message || ""}`);
           const done = await staff("PUT", `/returns/${mr._id}/qc`, { complete: true, lines: q.body.lines.map((l) => ({ lineId: l.lineId, good: 1, damaged: 0, missing: l.expected - 1, note: "one missing" })) });
           const after = await AppReturn.findById(mr._id).lean();
           const MSL = require("../src/models/MarketStockLine");
