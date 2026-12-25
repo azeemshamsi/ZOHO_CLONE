@@ -2831,24 +2831,28 @@ function Policy({ admin }) {
 export default function CustomerApp() {
   const { user } = useAuth();
   const admin = !!(user?.superadmin || user?.role === "admin");
+  // A role may have only some parts of the Customer App (e.g. "Inwarding & QC"): show just those tabs.
+  const P = user?.permissions || {};
+  const has = (k) => admin || (P[k] && P[k] !== "none");
+  const main = has("app_requests");
   const tabs = [
-    ["requests", "Return requests"],
-    ["inward", "Inwarding & QC"],
-    ["damaged", "Damaged stock"],
-    ["claims", "Missing claims"],
-    ["cancels", "Cancellations"],
-    ["reviews", "Reviews"],
-    ["analytics", "Analytics"],
-    ["policy", "Rules"],
+    ["requests", "Return requests", main],
+    ["inward", "Inwarding & QC", has("app_requests.inward")],
+    ["damaged", "Damaged stock", has("app_requests.damaged")],
+    ["claims", "Missing claims", has("app_requests.claims")],
+    ["cancels", "Cancellations", main || has("app_requests.refunds")],
+    ["reviews", "Reviews", has("app_requests.reviews")],
+    ["analytics", "Analytics", has("app_requests.analytics")],
+    ["policy", "Rules", main],
     ...(admin
       ? [
-          ["switches", "Switches"],
-          ["keys", "API keys"],
-          ["webhooks", "Webhooks"],
+          ["switches", "Switches", true],
+          ["keys", "API keys", true],
+          ["webhooks", "Webhooks", true],
         ]
       : []),
-  ];
-  const [tab, setTab] = useState("requests");
+  ].filter((t) => t[2]);
+  const [tab, setTab] = useState(() => tabs[0]?.[0] || "requests");
   return (
     <div className="page">
       <PageHeader
