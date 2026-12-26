@@ -186,9 +186,15 @@ async function shopifyPictures(orgId, skus, cache) {
 }
 
 // Flipkart's own courier (Ekart): its tracking number becomes the order's shipment.
-function fromCourier(doc) {
+function fromCourier(doc, target = doc.status) {
   const c = doc.flipkart?.courier || {};
-  if (!c.tracking || doc.shipment?.awb || doc.flipkart.selfShip) return;
+  if (!c.tracking || doc.shipment?.awb) return;
+  if (doc.flipkart.selfShip) {
+    // Self-ship order dispatched outside OrdexaGo (Seller Hub / another tool): its courier and AWB, as Flipkart has them
+    if (!["shipped", "delivered", "return_created", "returned", "rto"].includes(target)) return;
+    doc.shipment = { carrier: "custom", courierName: c.name || "Self-ship courier", awb: c.tracking, bookedAt: new Date(), events: [], note: "Shipped outside OrdexaGo — from Flipkart" };
+    return;
+  }
   doc.shipment = { carrier: "flipkart", courierName: c.name || "Ekart (Flipkart)", awb: c.tracking, bookedAt: new Date(), events: [] };
 }
 
@@ -227,7 +233,7 @@ async function upsert(acc, storeOrg, s, details, cache = {}) {
   for (const k of ["lines", "subtotal", "shippingTotal", "total", "prepaidAmount", "codAmount", "outstanding", "paymentMode"]) doc[k] = n[k];
   for (const l of doc.lines) if (linked.get(l.lineId)) l.item = linked.get(l.lineId);
   await linkItems(doc, storeOrg, cache, acc);
-  fromCourier(doc);
+  fromCourier(doc, target);
   const was = doc.status;
   // Flipkart's state wins, but never moves an order back (e.g. our own Ready to Ship before Flipkart catches up).
   if (target === "cancelled" && !["delivered", "returned", "cancelled"].includes(was)) {
@@ -333,7 +339,8 @@ async function syncAccount(acc, { full = false } = {}) {
     if (!acc.locationId) acc.locationId = list.find((s) => s.locationId)?.locationId || "";
     // Addresses only for orders we still have to ship (and new ones).
     // (an address without its pincode is fetched again)
-    const known = new Set((await ShopifyOrder.find({ organization: storeOrg, shopifyId: { $in: list.map((s) => `flipkart:${s.shipmentId}`) } }, { shopifyId: 1, "shippingAddress.address1": 1, "shippingAddress.zip": 1 }).lean()).filter((o) => o.shippingAddress?.address1 && o.shippingAddress?.zip).map((o) => o.shopifyId.slice(9)));
+    // (a shipped order with no courier / AWB here — dispatched outside OrdexaGo — too)
+    const known = new Set((await ShopifyOrder.find({ organization: storeOrg, shopifyId: { $in: list.map((s) => `flipkart:${s.shipmentId}`) } }, { shopifyId: 1, status: 1, "shipment.awb": 1, "shippingAddress.address1": 1, "shippingAddress.zip": 1 }).lean()).filter((o) => o.shippingAddress?.address1 && o.shippingAddress?.zip && (o.shipment?.awb || !["shipped", "delivered"].includes(o.status))).map((o) => o.shopifyId.slice(9)));
     const details = await detailsFor(acc, list.filter((s) => (!known.has(s.shipmentId) || (s.orderItems || []).some((i) => !i.sku)) && stateOf(s) !== "CANCELLED").map((s) => s.shipmentId));
     const cache = {};
     for (const s of list) {
@@ -531,4 +538,4 @@ async function reportDelivered(order) {
   await order.save();
 }
 
-module.exports = { normalise, upsert, syncAccount, autoSyncAll, storeOrgFor, pack, label, readyToDispatch, selfShipVendors, afterSelfShipBooked, reportDelivered, STATUS };
+module.exports = { normalise, fromCourier, upsert, syncAccount, autoSyncAll, storeOrgFor, pack, label, readyToDispatch, selfShipVendors, afterSelfShipBooked, reportDelivered, STATUS };
