@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import api, { errMsg } from "../lib/api";
 import { PageHeader } from "../components/ui";
-import { Camera, beep } from "./ReturnScan";
+import { Camera, scanSound, kindOf } from "./ReturnScan";
 
 // Scan each parcel's AWB just before handing it to the courier. Only a record (date and time stay on the order);
 // the order moves to the "AWB Scanned" tab until the courier's own pickup scan marks it Shipped.
@@ -47,11 +47,13 @@ export function AwbScan() {
     const at = new Date();
     try {
       const { data } = await api.post("/shopify/orders/awb-scan", { codes, channel: channelRef.current });
-      beep(!data.already);
-      setLog((l) => [{ code: codes[0], kind: data.already ? "warn" : "ok", ...data, at }, ...l].slice(0, 200));
+      const kind = kindOf(data);
+      scanSound(kind);
+      setLog((l) => [{ code: codes[0], kind, ...data, at }, ...l].slice(0, 200));
     } catch (e) {
-      beep(false);
-      setLog((l) => [{ code: codes[0], kind: "bad", message: errMsg(e), at }, ...l].slice(0, 200));
+      const kind = kindOf(null, e);
+      scanSound(kind);
+      setLog((l) => [{ code: codes[0], kind, message: errMsg(e), at }, ...l].slice(0, 200));
     }
     busyRef.current = false;
     setBusy(false);
