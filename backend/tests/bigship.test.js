@@ -3,10 +3,15 @@ const assert = require("node:assert");
 const http = require("../src/utils/couriers/http");
 
 const calls = [];
+let failInvoice = 0;
 http.request = async (url, opts = {}) => {
   calls.push({ url, opts });
   const ok = (data) => ({ status: 200, data: { status: true, message: "ok", status_code: 200, data } });
   if (url.endsWith("/login")) return ok({ token: "TOK" });
+  if (url.endsWith("/create-order") && failInvoice > 0) {
+    failInvoice--;
+    return { status: 422, data: { status: false, message: "The order invoice number must be unique for your account.", status_code: 422 } };
+  }
   if (url.endsWith("/create-order")) return ok({ CustomGlobalOrderId: "311276742" });
   if (url.endsWith("/courier-wise-shipment-cost"))
     return ok({ segment_type: "domestic_b2c", calculatedRates: [{ courierId: "25", courierName: "Delhivery", total: "180.50" }, { courierId: "7", courierName: "Xpressbees", total: "150.00" }] });
@@ -49,4 +54,13 @@ test("BigShip: shipping charged becomes a product line, invoice = products total
   const p = calls.find((c) => c.url.endsWith("/place-order")).opts;
   assert.ok(p.raw instanceof FormData);
   assert.strictEqual(p.raw.get("courierId"), "7");
+});
+
+test("BigShip: invoice number already used → the order is made again with -2, -3…", async () => {
+  calls.length = 0;
+  failInvoice = 2;
+  const out = await B.book(acc, { ...s, reference: "#202153" }, {});
+  const invs = calls.filter((c) => c.url.endsWith("/create-order")).map((c) => c.opts.json.OrderInvoiceNo);
+  assert.deepStrictEqual(invs, ["#202153", "#202153-2", "#202153-3"]);
+  assert.strictEqual(out.awb, "1490812345");
 });
