@@ -23,6 +23,10 @@ const day = (d) => new Date(d).toISOString();
 const storeOrgFor = (org) => require("../amazon/orders").storeOrgFor(org);
 
 function addressOf(a = {}) {
+  // pincode: Flipkart's field (pinCode / zipCode in some replies), else a 6-digit number written in the address
+  const pin =
+    String(a.pincode || a.pinCode || a.zipCode || a.postalCode || a.pin || "").trim() ||
+    ([a.addressLine1, a.addressLine2, a.landmark, a.city].join(" ").match(/\b[1-9]\d{5}\b/) || [""])[0];
   return {
     name: [a.firstName, a.lastName].filter(Boolean).join(" "),
     company: "",
@@ -31,7 +35,7 @@ function addressOf(a = {}) {
     city: a.city || "",
     province: a.stateName || a.state || "",
     state: stateCode(a.stateName || a.state || "") || "",
-    zip: String(a.pincode || ""),
+    zip: pin,
     country: "India",
     phone: a.contactNumber || "",
   };
@@ -84,6 +88,7 @@ function normalise(s, details, acc) {
   const cod = payType === "COD";
   const d = details || {};
   const ship = addressOf(d.deliveryAddress);
+  if (d.deliveryAddress && !ship.zip) console.error(`[flipkart] ${s.shipmentId}: no pincode in the delivery address (fields: ${Object.keys(d.deliveryAddress).join(", ")})`);
   const bill = d.billingAddress?.addressLine1 ? addressOf(d.billingAddress) : ship;
   const sub = (s.subShipments || d.subShipments || [])[0] || {};
   const courier = sub.courierDetails || {};
@@ -310,7 +315,8 @@ async function syncAccount(acc, { full = false } = {}) {
     const list = shipments.filter((s) => s.shipmentId && !seen.has(s.shipmentId) && seen.add(s.shipmentId));
     if (!acc.locationId) acc.locationId = list.find((s) => s.locationId)?.locationId || "";
     // Addresses only for orders we still have to ship (and new ones).
-    const known = new Set((await ShopifyOrder.find({ organization: storeOrg, shopifyId: { $in: list.map((s) => `flipkart:${s.shipmentId}`) } }, { shopifyId: 1, "shippingAddress.address1": 1 }).lean()).filter((o) => o.shippingAddress?.address1).map((o) => o.shopifyId.slice(9)));
+    // (an address without its pincode is fetched again)
+    const known = new Set((await ShopifyOrder.find({ organization: storeOrg, shopifyId: { $in: list.map((s) => `flipkart:${s.shipmentId}`) } }, { shopifyId: 1, "shippingAddress.address1": 1, "shippingAddress.zip": 1 }).lean()).filter((o) => o.shippingAddress?.address1 && o.shippingAddress?.zip).map((o) => o.shopifyId.slice(9)));
     const details = await detailsFor(acc, list.filter((s) => (!known.has(s.shipmentId) || (s.orderItems || []).some((i) => !i.sku)) && stateOf(s) !== "CANCELLED").map((s) => s.shipmentId));
     const cache = {};
     for (const s of list) {

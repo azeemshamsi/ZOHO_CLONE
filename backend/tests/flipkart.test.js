@@ -63,3 +63,11 @@ test("Pepperfry GSTR-1 csv → invoices by order number, returns as PFCN credit 
   assert.equal(p.creditNotes[0].taxable, -1000);
   assert.equal(p.creditNotes[0].amazon.value, -1050);
 });
+
+test("Flipkart address: pinCode spelling, or a 6-digit pincode written in the address", () => {
+  const { normalise } = require("../src/utils/flipkart/orders");
+  const a = normalise({ shipmentId: "S1", orderItems: [] }, { deliveryAddress: { firstName: "Sree", addressLine1: "40-6/1-2, Revenue Colony", city: "Ntr", stateName: "Andhra Pradesh", pinCode: "520010" } }, { _id: "acc" });
+  assert.equal(a.shippingAddress.zip, "520010");
+  const b = normalise({ shipmentId: "S2", orderItems: [] }, { deliveryAddress: { firstName: "Sree", addressLine1: "Labbipet, Vijayawada 520010", city: "Ntr", stateName: "Andhra Pradesh" } }, { _id: "acc" });
+  assert.equal(b.shippingAddress.zip, "520010");
+});
