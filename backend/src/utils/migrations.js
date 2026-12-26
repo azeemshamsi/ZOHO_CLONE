@@ -1034,6 +1034,40 @@ const MIGRATIONS = [
       await col.createIndex({ organization: 1 }).catch((e) => console.error(`flipkartaccounts index: ${e.message}`));
     },
   },
+  {
+    // Owner (26 Dec 2026): Amazon and Flipkart order invoices made in OrdexaGo post to the Online Sale ledgers (by
+    // place, B2B / B2C and rate) like the imports. The ones already made move there: only each line's sales ledger
+    // (and the invoice's ledger) change — amounts, GST, numbers and stock stay. The old ledgers are kept in
+    // invoice_ledger_moves, so the move can be undone.
+    id: "2026-12-marketplace-order-invoices-online-sale",
+    run: async () => {
+      const Organization = require("../models/Organization");
+      const ShopifyOrder = require("../models/ShopifyOrder");
+      const Invoice = require("../models/Invoice");
+      const Customer = require("../models/Customer");
+      const AI = require("./import/amazonImport");
+      const keep = mongoose.connection.db.collection("invoice_ledger_moves");
+      const orders = await ShopifyOrder.find({ channel: { $in: ["flipkart", "amazon"] }, invoice: { $ne: null } }, { channel: 1, invoice: 1, invoiceOrg: 1 }).lean();
+      let moved = 0;
+      for (const o of orders) {
+        const inv = await Invoice.findById(o.invoice).lean();
+        if (!inv || inv.status === "void" || inv.opening) continue;
+        if (await keep.findOne({ _id: inv._id })) continue;
+        const org = await Organization.findById(inv.organization, { state: 1 }).lean();
+        const cust = inv.customer ? await Customer.findById(inv.customer, { gstin: 1 }).lean() : null;
+        const lines = (inv.lineItems || []).map((l) => ({ ...l }));
+        const S = o.channel === "flipkart" ? AI.SRC.flipkart : AI.SRC.amazon;
+        const first = await AI.onlineLedgers(inv.organization, lines, { local: !inv.placeOfSupply || !org?.state || inv.placeOfSupply === org.state, b2b: o.channel === "amazon" && !!String(cust?.gstin || "").trim(), S });
+        if (first == null) continue; // no Online Sale master in this company
+        await keep.insertOne({ _id: inv._id, number: inv.invoiceNumber, ledger: inv.ledger || "", accounts: (inv.lineItems || []).map((l) => l.account || ""), at: new Date() });
+        const set = { ledger: first };
+        lines.forEach((l, i) => (set[`lineItems.${i}.account`] = l.account));
+        await Invoice.updateOne({ _id: inv._id }, { $set: set });
+        moved++;
+      }
+      console.log(`Marketplace order invoices → Online Sale ledgers: ${moved} moved`);
+    },
+  },
 ];
 
 async function runMigrations() {

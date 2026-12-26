@@ -140,6 +140,17 @@ async function resolveLedger(org, group, book, local, b2b, rate, S = SRC.amazon)
   return code;
 }
 
+// Order invoices made in OrdexaGo for Amazon / Flipkart orders (owner, 26 Dec 2026): every line to its Online Sale
+// ledger by place and rate, as the imports post. Returns the first line's ledger, or null when the company has no
+// Online Sale master (callers then keep their own ledgers).
+async function onlineLedgers(org, lineItems, { local, b2b = false, S = SRC.amazon }) {
+  const group = await onlineMaster(org);
+  if (!group) return null;
+  const book = await ledgerBook(org, group);
+  for (const l of lineItems) l.account = await resolveLedger(org, group, book, local, b2b, l.taxRate, S);
+  return lineItems[0]?.account || "";
+}
+
 // Invoices already on the Amazon party in the report month that didn't come from this import (e.g. from Tally).
 async function existingOnParty(org, partyId, month, S = SRC.amazon) {
   if (!partyId || !month) return null;
@@ -953,4 +964,4 @@ async function months(org, source = "amazon") {
   return { gstin: o?.gstin || "", months: [...by.values()].sort((a, b) => b.month.localeCompare(a.month)) };
 }
 
-module.exports = { SRC, onlineMaster, ledgerBook, resolveLedger, flipkartApiOrders, seriesFor, runNow, removeMonth, reconcilePepperfry, reconcileFlipkart, b2bOnParty, moveB2b, preview, startImport, jobOf, reconcile, months, monthOfName, salesLedger, skuMatcher, ledgerName, keyFor, norm };
+module.exports = { SRC, onlineLedgers, onlineMaster, ledgerBook, resolveLedger, flipkartApiOrders, seriesFor, runNow, removeMonth, reconcilePepperfry, reconcileFlipkart, b2bOnParty, moveB2b, preview, startImport, jobOf, reconcile, months, monthOfName, salesLedger, skuMatcher, ledgerName, keyFor, norm };
