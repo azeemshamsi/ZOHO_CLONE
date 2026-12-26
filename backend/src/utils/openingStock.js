@@ -25,9 +25,11 @@ async function openingStockInfo(org) {
     .filter(Boolean)
     .map((d) => new Date(d));
   const fy = require("./inventory").fyOf(new Date());
-  const date = dates.length
-    ? new Date(Math.min(...dates))
-    : new Date(Date.UTC(fy, 3, 1) - 5.5 * 3600000);
+  // The opening date at the start of its day as reports count days (00:00 UTC of the Indian date): an entry at
+  // 00:00 IST (18:30 UTC the day before) fell before a P&L "from 1 Apr" and the difference was left out.
+  const first = dates.length ? new Date(Math.min(...dates)) : new Date(Date.UTC(fy, 3, 1));
+  const ist = new Date(first.getTime() + 5.5 * 3600000);
+  const date = new Date(Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate()));
   const o = await Organization.findById(org, {
     tallyOpeningStock: 1,
     closingStock: 1,
