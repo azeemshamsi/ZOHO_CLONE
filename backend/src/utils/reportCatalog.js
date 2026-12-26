@@ -1013,6 +1013,95 @@ Object.assign(REPORTS, {
     };
   },
 
+  // Why stock fell less than sales (owner, 26 Dec 2026): every sales-invoice line of the period and the cost of goods
+  // it took out of stock, grouped by reason — no product on the line, a product that doesn't track stock (seller
+  // products), cost ₹0 / sold below zero stock, very low cost against the price, or normal. Read only.
+  "sales-stock-cost": async (req, q) => {
+    const { from, to } = parseRange(q);
+    const { loadStock } = require("./inventory");
+    const Item = require("../models/Item");
+    const [stock, invoices, adjs] = await Promise.all([
+      loadStock(req.org, { to }),
+      Invoice.find({ organization: req.org, date: inRangeQ(from, to), status: live, opening: { $ne: true } }, { invoiceNumber: 1, date: 1, customerName: 1, lineItems: 1, exchangeRate: 1, subTotal: 1 }).sort({ date: 1 }).lean(),
+      require("../models/InventoryAdjustment").find({ organization: req.org, date: inRangeQ(from, to), status: "adjusted" }, { _id: 1 }).lean(),
+    ]);
+    const ids = [...new Set(invoices.flatMap((i) => (i.lineItems || []).filter((l) => l.item).map((l) => String(l.item))))];
+    const items = new Map((await Item.find({ _id: { $in: ids } }, { name: 1, sku: 1, trackInventory: 1, seller: 1 }).lean()).map((i) => [String(i._id), i]));
+    // the stock engine's move for each invoice line (same invoice + item, in line order)
+    const movesOf = new Map();
+    for (const [itemId, st] of Object.entries(stock.items || {}))
+      for (const m of st.moves || []) if (m.type === "Invoice") {
+        const k = `${m.id}|${itemId}`;
+        if (!movesOf.has(k)) movesOf.set(k, []);
+        movesOf.get(k).push(m);
+      }
+    const R = {
+      none: "1. Line without a product (description only / money-only) — takes nothing out of stock",
+      untracked: "2. Product doesn't track stock — takes nothing out",
+      seller: "3. Seller's product (doesn't track stock by design)",
+      zero: "4. Cost ₹0 — product has no purchase / opening cost",
+      below: "5. Sold below zero stock — costed at the last known rate",
+      low: "6. Very low cost (under 15% of the price)",
+      ok: "7. Normal",
+    };
+    const rows = [];
+    for (const inv of invoices) {
+      const rate = Number(inv.exchangeRate) || 1;
+      for (const l of inv.lineItems || []) {
+        const value = round2((Number(l.amount) || 0) * rate);
+        if (!value && !l.quantity) continue;
+        let reason = "none";
+        let cost = 0;
+        let it = null;
+        if (l.item) {
+          it = items.get(String(l.item));
+          if (!it || !it.trackInventory) reason = it?.seller ? "seller" : "untracked";
+          else {
+            const list = movesOf.get(`${inv._id}|${String(l.item)}`) || [];
+            const m = list.shift();
+            cost = m ? round2((m.unitCost || 0) * (m.qtyOut || l.quantity || 0)) : 0;
+            reason = !m || cost <= 0 ? "zero" : m.qty < 0 ? "below" : value > 0 && cost < value * 0.15 ? "low" : "ok";
+          }
+        }
+        rows.push({
+          reason: R[reason],
+          date: inv.date,
+          number: inv.invoiceNumber,
+          href: `/invoices/${inv._id}`,
+          party: inv.customerName || "",
+          product: it ? `${it.sku ? `${it.sku} · ` : ""}${it.name}` : String(l.name || l.description || "").slice(0, 80),
+          qty: Number(l.quantity) || 0,
+          value,
+          cost,
+          pct: value ? round2((cost / value) * 100) : 0,
+        });
+      }
+    }
+    rows.sort((a, b) => a.reason.localeCompare(b.reason) || new Date(a.date) - new Date(b.date));
+    const tot = (f) => sum(rows.filter(f), (r) => r.value);
+    const sales = sum(rows, (r) => r.value);
+    const costOut = sum(rows, (r) => r.cost);
+    const noCost = tot((r) => r.reason === R.none || r.reason === R.untracked || r.reason === R.seller || r.reason === R.zero);
+    const adjOut = round2(adjs.reduce((a, x) => a + -(stock.docInv?.[`Inventory Adjustment|${x._id}`] < 0 ? stock.docInv[`Inventory Adjustment|${x._id}`] : 0), 0));
+    const inr = (v) => v.toLocaleString("en-IN", { style: "currency", currency: "INR" });
+    return {
+      kind: "table",
+      groupBy: "reason",
+      note: `Sales lines ${inr(sales)} took ${inr(costOut)} of cost out of stock (${sales ? round2((costOut / sales) * 100) : 0}%). ${inr(noCost)} of sales took no cost at all (groups 1–4). Inventory adjustments took out another ${inr(adjOut)}. Read only — nothing is changed.`,
+      columns: [
+        col("date", "Date", "date"),
+        col("number", "Invoice#", "text", { link: "href" }),
+        col("party", "Customer"),
+        col("product", "Product / line"),
+        col("qty", "Qty", "number", { sum: true }),
+        col("value", "Sale value (ex GST)", "money", { sum: true }),
+        col("cost", "Cost taken out", "money", { sum: true }),
+        col("pct", "Cost %", "percent"),
+      ],
+      rows,
+    };
+  },
+
   "inventory-valuation": async (req, q) => {
     const to = asOfDate(q);
     const { loadStock } = require("./inventory");

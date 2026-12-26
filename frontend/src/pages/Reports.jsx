@@ -488,6 +488,13 @@ export const REPORTS = [
     "Opening, inward, outward and closing stock per item, in quantity and value — what Opening / Closing Stock in the P&L opens to.",
   ),
   R(
+    "sales-stock-cost",
+    "Sales without stock cost",
+    "Inventory",
+    "range",
+    "Every sales line and the cost it took out of stock, by reason: no product, product not tracking stock, cost ₹0, sold below zero, very low cost. Explains why stock falls less than sales.",
+  ),
+  R(
     "inventory-valuation",
     "Inventory Valuation Summary",
     "Inventory",
