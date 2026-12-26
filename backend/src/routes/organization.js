@@ -145,11 +145,18 @@ router.put(
       req.body,
     );
     let opening = null;
-    if (d.openingStock !== undefined)
+    if (d.openingStock !== undefined) {
+      const before = (await require("../utils/openingStock").openingStockInfo(req.org)).target;
       opening = await require("../utils/openingStock").setOpeningStock(
         req.org,
         d.openingStock,
       );
+      // a record of every change (as Tally's edit log): what it was, what it is now
+      if (before !== (d.openingStock ?? null))
+        await require("../utils/audit")
+          .log(req, "opening_stock_as_per_books", { meta: { from: before, to: d.openingStock ?? null, itemsTotal: opening.itemsTotal, difference: opening.diff } })
+          .catch(() => {});
+    }
     if (d.closingStock) {
       const list = d.closingStock.map((c) => ({
         date: new Date(new Date(c.date).setUTCHours(18, 29, 59, 999)),
