@@ -2881,6 +2881,22 @@ function OrderModal({ id, couriers, onClose, onChanged, onShip, readOnly: roIn, 
                   Box slips
                 </button>
               )}
+              {!sh.awb && ["shipped", "delivered"].includes(o.status) && !readOnly && (
+                <button
+                  className="btn btn-ghost"
+                  disabled={busy}
+                  title="Shipped outside OrdexaGo: enter its courier and AWB (nothing is sent to the customer, Shopify or the marketplace)"
+                  onClick={() => {
+                    const courierName = window.prompt("Courier (e.g. DTDC):", o.flipkart?.courier?.name || "");
+                    if (!courierName?.trim()) return;
+                    const awb = window.prompt("AWB / tracking number:", o.flipkart?.courier?.tracking || "");
+                    if (!awb?.trim()) return;
+                    act(() => api.post(`/shopify/orders/${o._id}/outside-shipment`, { courierName: courierName.trim(), awb: awb.trim() }), "Courier and AWB saved");
+                  }}
+                >
+                  Add courier &amp; AWB
+                </button>
+              )}
               {["ready_to_ship", "shipped", "delivered"].includes(o.status) && (sh.awb || o.status !== "ready_to_ship") && !readOnly && (
                 <button
                   className="btn btn-ghost"
