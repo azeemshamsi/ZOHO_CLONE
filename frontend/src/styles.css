@@ -732,6 +732,8 @@ address { font-style: normal; line-height: 1.6; }
 .scan-result.ok { border-color: #8fd6ab; background: var(--green-50); }
 .scan-result.warn { border-color: #f2cf86; background: var(--amber-50); }
 .scan-result.bad { border-color: #f1a3a3; background: var(--red-50); }
+.scan-result.already { border-color: #8db8ef; background: #eaf2fd; }
+.scan-result.notfound { border-color: #f3a774; background: #fff1e6; }
 
 /* Phones: tables become cards, modals full screen */
 @media (max-width: 760px) {
@@ -891,6 +893,15 @@ tr.clickable:hover td { background: var(--brand-50); }
 .scan-banner.warn { background: rgba(196, 128, 0, .95); }
 .scan-banner.bad { background: rgba(200, 40, 50, .95); }
 .scan-banner.busy { background: rgba(21, 101, 192, .92); }
+.scan-banner.already { background: rgba(37, 99, 235, .95); }
+.scan-banner.notfound { background: rgba(234, 88, 12, .96); }
+/* coloured flash around the camera picture for each result */
+.scan-camera::after { content: ""; position: absolute; inset: 0; border: 0 solid transparent; border-radius: 12px; pointer-events: none; transition: border-width .12s; }
+.scan-camera.flash-ok::after { border: 10px solid #16a34a; }
+.scan-camera.flash-already::after { border: 10px solid #2563eb; }
+.scan-camera.flash-warn::after { border: 10px solid #d97706; }
+.scan-camera.flash-notfound::after { border: 10px solid #ea580c; }
+.scan-camera.flash-bad::after { border: 10px solid #dc2626; }
 @media (max-width: 760px) { .scan-camera video { max-height: 52vh; } }
 
 /* Searchable picker */
