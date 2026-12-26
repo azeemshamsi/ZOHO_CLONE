@@ -80,9 +80,17 @@ async function invoiceAmazonOrder(order, acc, { user } = {}) {
   const customer = await customerOf(orgId, order);
   // each line in its sales ledger by GST rate, registered or not, within the state or not (as Store invoices);
   // lines with no such ledger use the Amazon sales ledger below
-  const SL = require("../storeLedgers");
-  const { map: ledgers } = await SL.ledgerMap(orgId);
-  const noLedger = ledgers.size ? SL.applyLedgers(ledgers, lineItems, { registered: !!String(customer.gstin || "").trim(), inter: !!pos && !!org.state && pos !== org.state }) : [];
+  // Online Sale ledgers by place, B2B / B2C and rate, as the Amazon import posts (owner, 26 Dec 2026); without that
+  // master, the Store's ledgers by rate
+  const AI = require("../import/amazonImport");
+  const registered = !!String(customer.gstin || "").trim();
+  const online = await AI.onlineLedgers(orgId, lineItems, { local: !pos || !org.state || pos === org.state, b2b: registered, S: AI.SRC.amazon });
+  let noLedger = [];
+  if (online == null) {
+    const SL = require("../storeLedgers");
+    const { map: ledgers } = await SL.ledgerMap(orgId);
+    noLedger = ledgers.size ? SL.applyLedgers(ledgers, lineItems, { registered, inter: !!pos && !!org.state && pos !== org.state }) : [];
+  }
   const t = computeTotals({ lineItems, orgState: org.state, placeOfSupply: pos });
   const adjustment = r2((order.total || t.total) - t.total);
   const iso = isoIst(new Date());
@@ -99,7 +107,7 @@ async function invoiceAmazonOrder(order, acc, { user } = {}) {
     placeOfSupply: pos,
     lineItems,
     adjustment,
-    ledger: await salesLedger(orgId, acc.ledger),
+    ledger: online || (await salesLedger(orgId, acc.ledger)),
     orderNumber: order.name,
     customerNotes: `Amazon ${order.amazon?.easyShip ? "Easy Ship" : "self-ship"} order ${order.name}${order.paymentMode === "cod" ? " · Cash on delivery" : ""}`,
     terms: org.defaultTerms || "",
