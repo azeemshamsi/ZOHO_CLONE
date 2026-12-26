@@ -29,7 +29,10 @@ async function openingStockInfo(org) {
   // 00:00 IST (18:30 UTC the day before) fell before a P&L "from 1 Apr" and the difference was left out.
   const first = dates.length ? new Date(Math.min(...dates)) : new Date(Date.UTC(fy, 3, 1));
   const ist = new Date(first.getTime() + 5.5 * 3600000);
-  const date = new Date(Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate()));
+  let date = new Date(Date.UTC(ist.getUTCFullYear(), ist.getUTCMonth(), ist.getUTCDate()));
+  // Stock "as on 31 March" (Tally's closing of the old year) opens the new year on 1 April: the difference goes on
+  // 1 April, so the year's P&L (from 1 April) shows it in Opening Stock, as Tally does.
+  if (date.getUTCMonth() === 2 && date.getUTCDate() === 31) date = new Date(Date.UTC(date.getUTCFullYear(), 3, 1));
   const o = await Organization.findById(org, {
     tallyOpeningStock: 1,
     closingStock: 1,
