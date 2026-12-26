@@ -28,6 +28,11 @@ ShopifyStore.findOne = () => lean(null);
 ShopifyOrder.updateOne = async () => ({});
 // the company's invoices so far: the Flipkart party uses INV0007 (own series) — next is INV0008
 Invoice.find = () => lean([{ invoiceNumber: "INV0007", customer: SRE._id }, { invoiceNumber: "INV-26-27/500", customer: oid() }]);
+const AI = require(B + "utils/import/amazonImport");
+let master = null; // the company's "Online Sale" master (none by default)
+AI.onlineMaster = async () => master;
+AI.ledgerBook = async () => new Map();
+AI.resolveLedger = async (org, g, book, local, b2b, rate) => `online:${local ? "local" : "outstate"}:${rate}`;
 const SL = require(B + "utils/storeLedgers");
 SL.ledgerMap = async () => ({ map: new Map(), ambiguous: [], accounts: [] });
 const MS = require(B + "utils/marketStock");
@@ -85,4 +90,15 @@ test("a line the daily stock upload already took out is money-only", async () =>
   assert.equal(inv.body.lineItems[0].item, null);
   assert.match(inv.body.lineItems[0].description, /stock via daily upload/);
   handled = new Set();
+});
+
+test("Online Sale master: each line to its Online Sale ledger by place and rate (as the Flipkart import posts)", async () => {
+  master = { name: "Online Sale", members: [] };
+  made.length = 0;
+  handled = new Set();
+  await FI.invoiceFlipkartOrder(orderOf({ shopifyId: "flipkart:S9", name: "OD9" }), acc);
+  const inv = made.at(-1);
+  assert.deepEqual(inv.body.lineItems.map((l) => l.account), ["online:outstate:18"]);
+  assert.equal(inv.body.ledger, "online:outstate:18");
+  master = null;
 });
