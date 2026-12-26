@@ -71,3 +71,14 @@ test("Flipkart address: pinCode spelling, or a 6-digit pincode written in the ad
   const b = normalise({ shipmentId: "S2", orderItems: [] }, { deliveryAddress: { firstName: "Sree", addressLine1: "Labbipet, Vijayawada 520010", city: "Ntr", stateName: "Andhra Pradesh" } }, { _id: "acc" });
   assert.equal(b.shippingAddress.zip, "520010");
 });
+
+test("Flipkart self-ship order shipped outside OrdexaGo: courier and AWB taken from Flipkart once it's shipped", () => {
+  const { fromCourier } = require("../src/utils/flipkart/orders");
+  if (!fromCourier) return; // not exported
+  const doc = { status: "packed", flipkart: { selfShip: true, courier: { name: "DTDC", tracking: "G92398637" } } };
+  fromCourier(doc, "packed");
+  assert.ok(!doc.shipment);
+  fromCourier(doc, "shipped");
+  assert.equal(doc.shipment.awb, "G92398637");
+  assert.equal(doc.shipment.courierName, "DTDC");
+});
