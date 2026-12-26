@@ -98,9 +98,25 @@ async function invoiceFlipkartOrder(order, acc, { user } = {}) {
   const sa = order.shippingAddress || {};
   const pos = sa.state || org.state;
   const customer = await partyOf(orgId);
-  const SL = require("../storeLedgers");
-  const { map: ledgers } = await SL.ledgerMap(orgId);
-  const noLedger = ledgers.size ? SL.applyLedgers(ledgers, lineItems, { registered: false, inter: !!pos && !!org.state && pos !== org.state }) : [];
+  // Sales ledgers, as the Flipkart / Amazon imports post (owner, 26 Dec 2026):
+  //   a ledger chosen in Flipkart → Books: every line to it;
+  //   else the company's "Online Sale" ledgers by type and rate ("Outstate B2C @ 5%"…, Tally's names first);
+  //   else the Store's sales ledgers by rate, else "Flipkart Sales".
+  const AI = require("../import/amazonImport");
+  const local = !pos || !org.state || pos === org.state;
+  let noLedger = [];
+  let lineLedger = "";
+  const master = acc.ledger ? null : await AI.onlineMaster(orgId);
+  if (acc.ledger) for (const l of lineItems) l.account = acc.ledger;
+  else if (master) {
+    const book = await AI.ledgerBook(orgId, master);
+    for (const l of lineItems) l.account = await AI.resolveLedger(orgId, master, book, local, false, l.taxRate, AI.SRC.flipkart);
+    lineLedger = lineItems[0]?.account || "";
+  } else {
+    const SL = require("../storeLedgers");
+    const { map: ledgers } = await SL.ledgerMap(orgId);
+    noLedger = ledgers.size ? SL.applyLedgers(ledgers, lineItems, { registered: false, inter: !local }) : [];
+  }
   const t = computeTotals({ lineItems, orgState: org.state, placeOfSupply: pos });
   const adjustment = r2((order.total || t.total) - t.total);
   const iso = isoIst(new Date());
@@ -117,7 +133,7 @@ async function invoiceFlipkartOrder(order, acc, { user } = {}) {
     placeOfSupply: pos,
     lineItems,
     adjustment,
-    ledger: await require("../import/amazonImport").salesLedger(orgId, acc.ledger || "", { ledger: "Flipkart Sales", label: "Flipkart", report: "Flipkart orders" }),
+    ledger: acc.ledger || lineLedger || (await AI.salesLedger(orgId, "", { ledger: "Flipkart Sales", label: "Flipkart", report: "Flipkart orders" })),
     orderNumber: order.name,
     customerNotes: `Flipkart order${orderIds.length > 1 ? "s" : ""} ${orderIds.join(", ")}${order.paymentMode === "cod" ? " · Cash on delivery" : ""}`,
     terms: org.defaultTerms || "",
