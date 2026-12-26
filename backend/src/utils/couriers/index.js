@@ -1212,14 +1212,19 @@ const bigship = {
     });
     const intDim = (v) => Math.max(1, Math.round(Number(v) || 10));
     const now = new Date().toISOString().replace("T", " ").slice(0, 19);
-    const o = await this.call(acc, "create-order", {
+    // BigShip wants a new invoice number per order: booking the same order again (an earlier try that stopped after
+    // the order was made, a cancelled shipment, a reship) gets "-2", "-3"… after it.
+    const baseInv = String(s.invoiceNumber || s.reference).slice(0, 26);
+    let o;
+    for (let n = 1; n <= 6; n++) {
+    o = await this.call(acc, "create-order", {
       json: {
         segment_type: "domestic_b2c",
         MasterOrderPickUpLocation: wh,
         MasterOrderReturnLocation: parseInt(acc.options.returnWarehouseId, 10) || wh,
         MasterOrderDate: now,
         MasterOrderPaymentMode: s.cod ? 2 : 1,
-        OrderInvoiceNo: String(s.invoiceNumber || s.reference).slice(0, 30),
+        OrderInvoiceNo: n === 1 ? baseInv : `${baseInv}-${n}`,
         MasterOrderInvoiceAmount: tot,
         MasterOrderShippingName: c.name,
         ...(c.email ? { MasterOrderShippingEmail: c.email } : {}),
@@ -1235,6 +1240,8 @@ const bigship = {
         boxes: [{ weight_unit: "kg", dimension_unit: "cm", noOfBoxes: 1, dimensions: [{ length: intDim(s.length), breadth: intDim(s.breadth), height: intDim(s.height), weight: Math.max(1, Math.ceil(Number(s.weight) || 0.5)) }], products }],
       },
     });
+      if (o.data?.status || !/invoice\s*number.*unique|unique.*invoice/i.test(bsMsg(o.data))) break;
+    }
     const orderId = o.data?.data?.CustomGlobalOrderId;
     if (!o.data?.status || !orderId) throw new Error(`BigShip didn't create the order (${o.status}): ${bsMsg(o.data)}`);
     const refs = { orderId: String(orderId) };
