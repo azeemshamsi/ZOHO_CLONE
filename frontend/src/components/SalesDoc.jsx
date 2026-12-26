@@ -752,7 +752,9 @@ export function DocForm({ kind, recurring = false }) {
   const pickItem = (i, itemId) => {
     const it = items.find((x) => x._id === itemId);
     if (!it) return setLine(i, { item: "" });
-    const rate = isVendor ? it.purchaseRate || it.rate : it.rate;
+    // Unregistered vendor (owner, 26 Dec 2026): the cost starts at 30% of the item's selling price — change it if
+    // the vendor charged something else.
+    const rate = isVendor ? (urd && Number(it.rate) > 0 ? Math.round(it.rate * 0.3 * 100) / 100 : it.purchaseRate || it.rate) : it.rate;
     setLine(i, {
       item: it._id,
       name: it.name,
