@@ -105,14 +105,11 @@ async function invoiceFlipkartOrder(order, acc, { user } = {}) {
   const AI = require("../import/amazonImport");
   const local = !pos || !org.state || pos === org.state;
   let noLedger = [];
-  let lineLedger = "";
-  const master = acc.ledger ? null : await AI.onlineMaster(orgId);
-  if (acc.ledger) for (const l of lineItems) l.account = acc.ledger;
-  else if (master) {
-    const book = await AI.ledgerBook(orgId, master);
-    for (const l of lineItems) l.account = await AI.resolveLedger(orgId, master, book, local, false, l.taxRate, AI.SRC.flipkart);
-    lineLedger = lineItems[0]?.account || "";
-  } else {
+  let lineLedger = (await AI.onlineLedgers(orgId, lineItems, { local, b2b: false, S: AI.SRC.flipkart })) || "";
+  if (lineLedger) {
+    // Online Sale ledgers (always, when the company has them)
+  } else if (acc.ledger) for (const l of lineItems) l.account = acc.ledger;
+  else {
     const SL = require("../storeLedgers");
     const { map: ledgers } = await SL.ledgerMap(orgId);
     noLedger = ledgers.size ? SL.applyLedgers(ledgers, lineItems, { registered: false, inter: !local }) : [];
@@ -133,7 +130,7 @@ async function invoiceFlipkartOrder(order, acc, { user } = {}) {
     placeOfSupply: pos,
     lineItems,
     adjustment,
-    ledger: acc.ledger || lineLedger || (await AI.salesLedger(orgId, "", { ledger: "Flipkart Sales", label: "Flipkart", report: "Flipkart orders" })),
+    ledger: lineLedger || acc.ledger || (await AI.salesLedger(orgId, "", { ledger: "Flipkart Sales", label: "Flipkart", report: "Flipkart orders" })),
     orderNumber: order.name,
     customerNotes: `Flipkart order${orderIds.length > 1 ? "s" : ""} ${orderIds.join(", ")}${order.paymentMode === "cod" ? " · Cash on delivery" : ""}`,
     terms: org.defaultTerms || "",

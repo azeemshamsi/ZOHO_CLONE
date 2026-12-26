@@ -119,6 +119,8 @@ Customer.create = async (d) => {
 Organization.findById = async () => ({ _id: acc.organization, state: "09", gstin: "09ADVFS0745G1ZL" });
 Account.findOne = async () => ({ _id: "amz-sales" });
 // the company's "Invoice Sale @ x%" ledgers (utils/storeLedgers): 18% unregistered, outside the state
+// no "Online Sale" master in this company: the Store's ledgers by rate are used
+require(B + "utils/import/amazonImport").onlineLedgers = async () => null;
 const SL = require(B + "utils/storeLedgers");
 SL.ledgerMap = async () => ({ map: new Map([[SL.key(18, false, true), { account: "inv-18-ex-unreg", name: "Invoice Sale @ 18% Ex UP (Un Reg.)" }]]), ambiguous: [], accounts: [] });
 const invoices = [];

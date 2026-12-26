@@ -32,7 +32,11 @@ const AI = require(B + "utils/import/amazonImport");
 let master = null; // the company's "Online Sale" master (none by default)
 AI.onlineMaster = async () => master;
 AI.ledgerBook = async () => new Map();
-AI.resolveLedger = async (org, g, book, local, b2b, rate) => `online:${local ? "local" : "outstate"}:${rate}`;
+AI.onlineLedgers = async (org, lines, { local }) => {
+  if (!master) return null;
+  for (const l of lines) l.account = `online:${local ? "local" : "outstate"}:${l.taxRate}`;
+  return lines[0]?.account || "";
+};
 const SL = require(B + "utils/storeLedgers");
 SL.ledgerMap = async () => ({ map: new Map(), ambiguous: [], accounts: [] });
 const MS = require(B + "utils/marketStock");
