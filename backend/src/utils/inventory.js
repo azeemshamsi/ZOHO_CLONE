@@ -34,6 +34,14 @@ const fyOf = (d) => {
   return t.getUTCMonth() >= 3 ? t.getUTCFullYear() : t.getUTCFullYear() - 1;
 };
 
+// An item's cost when nothing better is known: its cost price, else 30% of its selling price.
+const DEFAULT_COST_SHARE = 0.3;
+function defaultCost(it) {
+  const p = Number(it?.purchaseRate) || 0;
+  if (p > 0) return p;
+  return Math.round((Number(it?.rate) || 0) * DEFAULT_COST_SHARE * 100) / 100;
+}
+
 function computeStock({
   items,
   invoices = [],
@@ -195,7 +203,9 @@ function computeStock({
     state[String(it._id)] = {
       item: it,
       layers: [],
-      lastCost: it.purchaseRate || 0,
+      // No cost price on the item: 30% of its selling price (owner, 26 Dec 2026) — what a sale with no stock
+      // to take from (below zero) or a return with nothing to price it by is costed at.
+      lastCost: defaultCost(it),
       lastOutCost: null,
       moves: [],
       wh: {},
@@ -493,4 +503,4 @@ async function committedStock(org) {
   return m;
 }
 
-module.exports = { computeStock, loadStock, committedStock, costingOf, fyOf };
+module.exports = { computeStock, loadStock, committedStock, costingOf, fyOf, defaultCost, DEFAULT_COST_SHARE };
