@@ -313,6 +313,23 @@ async function syncAccount(acc, { full = false } = {}) {
     }
     const seen = new Set();
     const list = shipments.filter((s) => s.shipmentId && !seen.has(s.shipmentId) && seen.add(s.shipmentId));
+    // Orders still open here that the searches above didn't bring back (ordered before the search window, e.g.
+    // shipped from Seller Hub): read by shipment id, so their state and address catch up.
+    {
+      const open = await ShopifyOrder.find(
+        { organization: storeOrg, channel: "flipkart", "flipkart.account": acc._id, status: { $in: ["new", "packed", "ready_to_ship", "shipped"] }, orderDate: { $gte: new Date(Date.now() - 60 * 86400000) } },
+        { shopifyId: 1 },
+      ).lean();
+      const missing = open.map((o) => String(o.shopifyId || "").replace(/^flipkart:/, "")).filter((id) => id && !seen.has(id));
+      for (let i = 0; i < missing.length; i += 50) {
+        try {
+          const r = await call(acc, "GET", `${SH}?shipmentIds=${missing.slice(i, i + 50).join(",")}`);
+          for (const x of r.shipments || (Array.isArray(r) ? r : [])) if (x.shipmentId && !seen.has(x.shipmentId)) (seen.add(x.shipmentId), list.push(x));
+        } catch (e) {
+          problems.push(`older open orders: ${e.message}`.slice(0, 200));
+        }
+      }
+    }
     if (!acc.locationId) acc.locationId = list.find((s) => s.locationId)?.locationId || "";
     // Addresses only for orders we still have to ship (and new ones).
     // (an address without its pincode is fetched again)
