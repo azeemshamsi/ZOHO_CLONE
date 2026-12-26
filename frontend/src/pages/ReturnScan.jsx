@@ -8,19 +8,70 @@ import { MarketplaceSelect, ScanHistory } from "./AwbScan";
 import SearchSelect from "../components/SearchSelect";
 import { QcPanel } from "./CustomerApp";
 
-// Short beep: high for success, low for a problem.
-export function beep(ok) {
+// Scan sounds, one per result so staff know without looking (owner, 26 Dec 2026):
+//   ok       — two rising notes (scanned)
+//   already  — two same notes (scanned before)
+//   notfound — falling notes (no such order / AWB)
+//   bad      — low buzz (any other error)
+//   warn     — one middle note (scanned, something to do)
+// One AudioContext, unlocked by the first tap (iPhone only plays sound after a tap).
+let audio = null;
+function ctxOf() {
   try {
-    const ctx = new (window.AudioContext || window.webkitAudioContext)();
-    const o = ctx.createOscillator();
-    const g = ctx.createGain();
-    o.frequency.value = ok ? 880 : 220;
-    g.gain.value = 0.15;
-    o.connect(g).connect(ctx.destination);
-    o.start();
-    o.stop(ctx.currentTime + (ok ? 0.12 : 0.35));
-    if (navigator.vibrate) navigator.vibrate(ok ? 60 : [80, 60, 80]);
+    if (!audio) audio = new (window.AudioContext || window.webkitAudioContext)();
+    if (audio.state === "suspended") audio.resume().catch(() => {});
+    return audio;
+  } catch {
+    return null;
+  }
+}
+if (typeof window !== "undefined") {
+  const unlock = () => ctxOf();
+  window.addEventListener("pointerdown", unlock, { passive: true });
+  window.addEventListener("keydown", unlock);
+}
+const TUNES = {
+  ok: { notes: [[880, 0.09], [1320, 0.14]], wave: "sine", vib: 60 },
+  already: { notes: [[660, 0.12], [0, 0.06], [660, 0.12]], wave: "triangle", vib: [40, 60, 40] },
+  warn: { notes: [[620, 0.22]], wave: "triangle", vib: 80 },
+  notfound: { notes: [[523, 0.14], [392, 0.14], [262, 0.24]], wave: "square", vib: [120, 60, 120] },
+  bad: { notes: [[160, 0.45]], wave: "sawtooth", vib: [200, 80, 200] },
+};
+export function scanSound(kind) {
+  const t = TUNES[kind] || TUNES.bad;
+  try {
+    const ctx = ctxOf();
+    if (ctx) {
+      let at = ctx.currentTime + 0.01;
+      for (const [f, d] of t.notes) {
+        if (f) {
+          const o = ctx.createOscillator();
+          const g = ctx.createGain();
+          o.type = t.wave;
+          o.frequency.value = f;
+          g.gain.setValueAtTime(0.0001, at);
+          g.gain.exponentialRampToValueAtTime(t.wave === "sine" ? 0.35 : 0.18, at + 0.01);
+          g.gain.exponentialRampToValueAtTime(0.0001, at + d);
+          o.connect(g).connect(ctx.destination);
+          o.start(at);
+          o.stop(at + d + 0.02);
+        }
+        at += d;
+      }
+    }
+    if (navigator.vibrate) navigator.vibrate(t.vib);
   } catch {}
+}
+// Old callers: true = scanned, false = a problem.
+export function beep(ok) {
+  scanSound(ok ? "ok" : "bad");
+}
+// Kind of a scan result: the server's answer, or the error.
+export function kindOf(data, e) {
+  if (e) return e?.response?.status === 404 ? "notfound" : "bad";
+  if (data?.already) return "already";
+  if (data?.needsItems) return "warn";
+  return "ok";
 }
 
 // Barcode types found on courier labels and Shopify packing slips.
@@ -72,6 +123,23 @@ export function Camera({ onCodes, onClose, last, busy }) {
         video.current.srcObject = stream;
         await video.current.play().catch(() => {});
 
+        // Read only the middle of the picture (where the box is), at most 1280 px wide: much faster than the
+        // whole full-HD frame, for both readers.
+        const canvas = document.createElement("canvas");
+        const c2d = canvas.getContext("2d", { willReadFrequently: true });
+        const grab = () => {
+          const v = video.current;
+          if (!v || v.readyState < 2 || !v.videoWidth) return null;
+          const sw = Math.round(v.videoWidth * 0.92);
+          const sh = Math.round(v.videoHeight * 0.6);
+          const sx = Math.round((v.videoWidth - sw) / 2);
+          const sy = Math.round((v.videoHeight - sh) / 2);
+          const k = Math.min(1, 1280 / sw);
+          canvas.width = Math.round(sw * k);
+          canvas.height = Math.round(sh * k);
+          c2d.drawImage(v, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+          return canvas;
+        };
         let native = null;
         if ("BarcodeDetector" in window) {
           const supported = await window.BarcodeDetector.getSupportedFormats().catch(() => []);
@@ -80,28 +148,43 @@ export function Camera({ onCodes, onClose, last, busy }) {
         }
         if (native) {
           setEngine("built-in");
+          let n = 0;
           const tick = async () => {
             if (stopped) return;
             try {
-              if (video.current?.readyState >= 2) {
-                const found = await native.detect(video.current);
+              // mostly the middle (fast); every 4th try the whole frame, for a label held off-centre
+              const src = ++n % 4 === 0 ? video.current : grab();
+              if (src && (src !== video.current || video.current.readyState >= 2)) {
+                const found = await native.detect(src);
                 if (found.length) emit(found.map((b) => b.rawValue));
               }
             } catch {}
-            timer = setTimeout(tick, 120);
+            timer = setTimeout(tick, 50);
           };
           tick();
         } else {
           setEngine("zxing");
           const { BrowserMultiFormatReader } = await import("@zxing/browser");
           const { DecodeHintType, BarcodeFormat } = await import("@zxing/library");
-          const hints = new Map();
-          hints.set(DecodeHintType.POSSIBLE_FORMATS, [BarcodeFormat.CODE_128, BarcodeFormat.CODE_39, BarcodeFormat.CODE_93, BarcodeFormat.ITF, BarcodeFormat.CODABAR, BarcodeFormat.EAN_13, BarcodeFormat.QR_CODE, BarcodeFormat.DATA_MATRIX]);
-          hints.set(DecodeHintType.TRY_HARDER, true);
-          const reader = new BrowserMultiFormatReader(hints, { delayBetweenScanAttempts: 80, delayBetweenScanSuccess: 400 });
-          zx = await reader.decodeFromStream(stream, video.current, (result) => {
-            if (result && !stopped) emit([result.getText()]);
-          });
+          const formats = [BarcodeFormat.CODE_128, BarcodeFormat.CODE_39, BarcodeFormat.CODE_93, BarcodeFormat.ITF, BarcodeFormat.CODABAR, BarcodeFormat.EAN_13, BarcodeFormat.QR_CODE, BarcodeFormat.DATA_MATRIX];
+          const quick = new Map([[DecodeHintType.POSSIBLE_FORMATS, formats]]);
+          const hard = new Map([[DecodeHintType.POSSIBLE_FORMATS, formats], [DecodeHintType.TRY_HARDER, true]]);
+          const fast = new BrowserMultiFormatReader(quick);
+          const careful = new BrowserMultiFormatReader(hard);
+          let n = 0;
+          const tick = () => {
+            if (stopped) return;
+            const c = grab();
+            if (c) {
+              try {
+                // quick tries most of the time, a careful one every 3rd
+                const r = (++n % 3 === 0 ? careful : fast).decodeFromCanvas(c);
+                if (r) emit([r.getText()]);
+              } catch {}
+            }
+            timer = setTimeout(tick, 70);
+          };
+          tick();
         }
       } catch (e) {
         const m = e?.name || e?.message || String(e);
@@ -115,13 +198,21 @@ export function Camera({ onCodes, onClose, last, busy }) {
       stream?.getTracks().forEach((t) => t.stop());
     };
   }, []);
+  // a coloured flash over the picture for each result (green / blue / orange / red)
+  const [flash, setFlash] = useState("");
+  useEffect(() => {
+    if (!last?.at || busy) return;
+    setFlash(last.kind);
+    const t = setTimeout(() => setFlash(""), 700);
+    return () => clearTimeout(t);
+  }, [last?.at, busy]); // eslint-disable-line react-hooks/exhaustive-deps
   const toggleTorch = async () => {
     const on = !torch;
     await trackRef.current?.applyConstraints({ advanced: [{ torch: on }] }).catch(() => {});
     setTorch(on);
   };
   return (
-    <div className="scan-camera">
+    <div className={`scan-camera${flash ? ` flash-${flash}` : ""}`}>
       {err ? <div className="alert alert-error">{err}</div> : <video ref={video} playsInline muted autoPlay />}
       {!err && <div className="scan-frame" />}
       {(busy || last) && (
@@ -131,7 +222,7 @@ export function Camera({ onCodes, onClose, last, busy }) {
           ) : (
             <>
               <strong>
-                {last.kind === "ok" ? "✓ " : last.kind === "warn" ? "! " : "✕ "}
+                {{ ok: "✓ ", already: "↺ Already scanned · ", warn: "! ", notfound: "✕ Not found · " }[last.kind] || "✕ "}
                 {last.message}
               </strong>
               {last.order && (
@@ -215,9 +306,15 @@ function QcScan() {
       const { data } = await api.get("/app-requests/qc-find", { params: { code: c } });
       setCode("");
       setCamera(false);
-      if (data.ready) setFound(data);
-      else setMsg(`${data.number} (${data.orderName}) is ${String(data.stageLabel || data.stage).toLowerCase()} — nothing to check`);
+      if (data.ready) {
+        scanSound("ok");
+        setFound(data);
+      } else {
+        scanSound("already");
+        setMsg(`${data.number} (${data.orderName}) is ${String(data.stageLabel || data.stage).toLowerCase()} — nothing to check`);
+      }
     } catch (e) {
+      scanSound(kindOf(null, e));
       setMsg(errMsg(e));
     }
     setBusy(false);
@@ -330,13 +427,14 @@ function ScanReturnsTab() {
     const shown = codes[0];
     try {
       const { data } = await api.post("/shopify/returns/scan", { codes, channel: channelRef.current });
-      const kind = data.already || data.needsItems ? "warn" : "ok";
-      beep(!data.already);
+      const kind = kindOf(data);
+      scanSound(kind);
       setLog((l) => [{ code: data.order?.awb && codes.includes(data.order.awb) ? data.order.awb : shown, kind, ...data, at }, ...l].slice(0, 50));
       if (data.pending && data.order?._id) follow(data.order._id, at);
     } catch (e) {
-      beep(false);
-      setLog((l) => [{ code: shown, kind: "bad", message: errMsg(e), at }, ...l].slice(0, 50));
+      const kind = kindOf(null, e);
+      scanSound(kind);
+      setLog((l) => [{ code: shown, kind, message: errMsg(e), at }, ...l].slice(0, 50));
     }
     busyRef.current = false;
     setBusy(false);
