@@ -2877,6 +2877,26 @@ router.post(
   }),
 );
 
+// Shipped outside OrdexaGo (another tool, a courier's own panel, Seller Hub): record its courier and AWB, so the
+// OrdexaGo label, tracking and COD work. Nothing is sent to Shopify / Flipkart and the customer isn't notified.
+router.post(
+  "/orders/:id/outside-shipment",
+  ah(async (req, res) => {
+    const d = validate(Joi.object({ courierName: Joi.string().trim().min(2).max(60).required().label("Courier"), awb: Joi.string().trim().min(3).max(60).required().label("AWB") }), req.body);
+    const o = await ShopifyOrder.findOne({ _id: req.params.id, organization: req.storeOrg });
+    if (!o) throw new HttpError(404, "Order not found");
+    if (o.shipment?.awb) throw new HttpError(400, `This order already has AWB ${o.shipment.awb} — use Edit tracking`);
+    if (!["shipped", "delivered", "rto", "return_created", "returned"].includes(o.status)) throw new HttpError(400, "Only for an order already shipped");
+    o.shipment = { carrier: "custom", courierName: d.courierName, awb: d.awb.toUpperCase(), bookedAt: new Date(), events: [] };
+    const when = new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" });
+    o.remarks = [o.remarks, `${when}: shipped outside OrdexaGo — ${d.courierName} ${d.awb.toUpperCase()} (${req.user.name || "staff"})`].filter(Boolean).join("\n");
+    await o.save();
+    require("../utils/shopify/orderIndex").forget?.(req.storeOrg);
+    await audit.log(req, "outside_shipment", { target: o.name, meta: { courier: d.courierName, awb: d.awb } });
+    res.send(o.toObject());
+  }),
+);
+
 // Correct the courier / tracking number (Shopify updated too, the customer isn't notified again).
 router.post(
   "/orders/:id/edit-tracking",
@@ -4148,7 +4168,7 @@ router.moduleOf = function (req) {
   )
     return "store_returns";
   if (
-    /^\/orders\/(ship|track|labels)$|^\/orders\/[^/]+\/(label|cancel-shipment|edit-tracking|pickup)$/.test(
+    /^\/orders\/(ship|track|labels)$|^\/orders\/[^/]+\/(label|cancel-shipment|edit-tracking|outside-shipment|pickup)$/.test(
       p,
     )
   )
