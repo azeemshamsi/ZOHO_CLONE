@@ -485,7 +485,8 @@ async function quoteAccountLive(acc, s) {
     Object.assign(out, { serviceable: r.serviceable ?? null, etd: t(r.etd), note: t(r.note), courierName: r.courierName == null ? undefined : t(r.courierName), courierId: r.courierId == null ? undefined : t(r.courierId), options: opts });
     if (r.charge > 0) Object.assign(out, { charge: r.charge, source: "api", breakdown: r.breakdown, zone: r.zone });
   } catch (e) {
-    out.note = `Couldn't check: ${e.message}`;
+    const tls = /CERT|certificate|SSL|TLS/i.test(e.message);
+    out.note = tls ? `${acc.name}'s pincode check server isn't working right now (its security certificate is wrong) — pincode not checked` : `Couldn't check: ${e.message}`;
     out.checkFailed = true;
   }
   if (rateCardOn(acc)) {
@@ -512,9 +513,10 @@ async function quoteAccountLive(acc, s) {
   return out;
 }
 
-// Serviceable first, cheapest first; couriers that can't deliver at the end.
+// Cheapest first among couriers that can deliver or have a price (a rate-card price whose pincode check couldn't run
+// counts too: owner, 26 Dec 2026); unpriced unknowns after; couriers that can't deliver at the end.
 function sortQuotes(rows) {
-  const rank = (r) => (r.serviceable === false ? 2 : r.serviceable === null ? 1 : 0);
+  const rank = (r) => (r.serviceable === false ? 2 : r.serviceable === null && r.charge == null ? 1 : 0);
   return rows.sort((a, b) => rank(a) - rank(b) || (a.charge ?? 1e12) - (b.charge ?? 1e12) || a.name.localeCompare(b.name));
 }
 
