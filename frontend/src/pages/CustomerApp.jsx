@@ -1877,6 +1877,10 @@ const SWITCH_HELP = {
   newReturns: "Off: returns work exactly as today — scanning a returned parcel makes the credit note and puts stock back. On: return records with steps; the credit note and stock follow the quality check.",
   marketReturns: "On: a return parcel of a marketplace order that isn't in OrdexaGo (Amazon, Flipkart, Pepperfry, Urban Ladder…) scanned at Scan Returns becomes a return request here. Its stock comes back at the quality check — good to stock, damaged to damaged stock, missing as a claim against the marketplace. No credit note from OrdexaGo (the marketplace import makes it). Off: the scan puts the stock back as today.",
   orderPush: "On: a customer with the app gets a push on their phone when their order is placed, shipped, out for delivery and delivered (tap opens the order). Only phones signed in to the app get it, once per order and step. Off: no order push.",
+  pushDeliveryFailed: "On: an app user gets a push when the courier couldn't deliver (each failed attempt, up to 3). Off: none.",
+  pushCancelled: "On: an app user gets a push when their order is cancelled. Off: none.",
+  pushReturns: "On: an app user gets a push when their return is accepted, picked up and refunded (tap opens the return). Off: none.",
+  pushStoreCredit: "On: an app user gets a push when store credit is added to their account, and 3 days before it expires. Off: none.",
   eventMarketing: "Off: app events (app opened, product viewed, added to cart…) are only recorded. On: they can start the Journey builder journeys you've switched on that begin with an app event. Classic journeys don't use them.",
 };
 // Marketplace returns put back in the last 2 days → return requests (stock already back; QC only corrects).

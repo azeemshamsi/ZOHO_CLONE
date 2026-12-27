@@ -17,6 +17,7 @@ const pushMessageSchema = new mongoose.Schema(
     source: { type: String, default: "" }, // test, journey, broadcast
     ticketId: { type: String, default: "" },
     status: { type: String, default: "queued" },
+    openedAt: Date, // the app's push_opened event
     error: { type: String, default: "" },
     sentAt: Date,
     receiptAt: Date,

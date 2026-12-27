@@ -18,7 +18,12 @@ const APP_KINDS = {
   cart_abandoned: "Left items in the app cart",
   checkout_abandoned: "Started checkout in the app but didn't pay",
   back_in_stock_request: "Asked to be told when a product is back in stock",
+  payment_failed: "Started an online payment in the app that didn't complete",
+  cart_cleared: "Emptied the app cart or ordered (waiting cart reminders stop)",
+  push_opened: "Tapped an app notification",
 };
+// Kinds that can come many times a day: never "suppressed" by the one-per-48-hours rule.
+const APP_ANY_TIME = new Set(["cart_cleared", "push_opened"]);
 const ORDER_KINDS = {
   order_placed: "Order placed",
   order_cancelled: "Order cancelled",
@@ -113,11 +118,15 @@ async function fromApp(org, e, now = Date.now()) {
   if (now - at.getTime() > APP_MAX_AGE) return { status: "too_old", event: null };
   const phone = last10(e.phone);
   const recent = await MarketingEvent.findOne({ organization: org, kind: e.kind, phone, state: "accepted", at: { $gt: new Date(at.getTime() - APP_ONE_PER) } }).lean();
-  const suppressed = recent && Math.abs(new Date(recent.at).getTime() - at.getTime()) < APP_ONE_PER;
+  const suppressed = !APP_ANY_TIME.has(e.kind) && recent && Math.abs(new Date(recent.at).getTime() - at.getTime()) < APP_ONE_PER;
   const props = { ...(e.data || {}) };
   const r = await record(org, { kind: e.kind, source: "app", uniqueId, phone, email: e.email, name: e.name, value: e.data?.value, props, at, state: suppressed ? "suppressed" : "accepted", reason: suppressed ? "one_per_48h" : "" });
   if (r.status === "duplicate") return r;
   if (suppressed) return { status: "suppressed", event: r.event };
+  // A tapped notification: marked opened on the message (results per step / campaign)
+  if (e.kind === "push_opened" && /^[a-f0-9]{24}$/i.test(String(e.data?.push_id || ""))) {
+    await require("../../models/PushMessage").updateOne({ _id: e.data.push_id, organization: org, openedAt: null }, { $set: { openedAt: at } }).catch(() => {});
+  }
   // Sign-up: the app's consent answers go into the consent history.
   if (e.kind === "signed_up" && e.consent) {
     const C = require("./contacts");

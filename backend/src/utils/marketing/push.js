@@ -39,7 +39,7 @@ async function refreshCount(org, phone) {
  * Register (or switch off) a device. Returns { device, created, moved }.
  * enabled: false → the app says notifications are off for this device.
  */
-async function register(org, { phone, token, platform, device_id, app_version, enabled = true }, keyId) {
+async function register(org, { phone, token, platform, device_id, app_version, language, enabled = true }, keyId) {
   const p = last10(phone);
   const t = String(token || "").trim();
   const h = hashOf(t);
@@ -55,6 +55,7 @@ async function register(org, { phone, token, platform, device_id, app_version, e
   if (platform !== undefined) dev.platform = platform;
   if (device_id !== undefined) dev.deviceId = String(device_id || "").slice(0, 200);
   if (app_version !== undefined) dev.appVersion = String(app_version || "").slice(0, 40);
+  if (language !== undefined) dev.language = language === "hi" ? "hi" : "en";
   dev.lastSeenAt = new Date();
   if (enabled) Object.assign(dev, { active: true, offReason: "", offAt: undefined });
   else if (dev.active || created) Object.assign(dev, { active: false, offReason: "app_disabled", offAt: new Date() });
@@ -93,34 +94,42 @@ async function post(url, body, token) {
  *   order (order_id) · return (return_id) · cart · product (sku) · collection (url) · home
  * A screen without its id, or an unknown screen, opens home, so a push never points at nothing.
  */
-const SCREENS = { order: "order_id", return: "return_id", cart: "", product: "sku", collection: "url", home: "" };
+// The app's screen names (app team, app version 51): order (order_number, else order_id) · orders · bag (cart / checkout
+// say the same) · product / collection (handle; sku / url as before) · return (return_id) · a plain url · home.
+const SCREENS = { order: ["order_number", "order_id"], orders: [], bag: [], product: ["handle", "sku"], collection: ["handle", "url"], return: ["return_id"], home: [] };
+const ALIAS = { cart: "bag", checkout: "bag" };
 function tapData(data = {}) {
   const d = { ...(data || {}) };
   let screen = String(d.screen || "").toLowerCase();
-  if (!(screen in SCREENS)) screen = "home";
-  const need = SCREENS[screen];
-  if (need && !String(d[need] ?? "").trim()) screen = "home";
-  return { ...d, screen };
+  screen = ALIAS[screen] || screen;
+  if (!(screen in SCREENS)) screen = d.url ? "url" : "home";
+  const need = SCREENS[screen] || [];
+  if (need.length && !need.some((k) => String(d[k] ?? "").trim())) screen = d.url ? "url" : "home";
+  if (screen === "url") delete d.screen;
+  return screen === "url" ? d : { ...d, screen };
 }
 
 /**
  * Send one notification to every active device of a phone. Returns { devices, sent, failed, sandbox, messages }.
  * data: small JSON the app reads when the notification is tapped (e.g. { screen: "order", order_id }).
  */
-async function sendToPhone(org, phone, { title, body, data = {}, source = "" }) {
+async function sendToPhone(org, phone, { title, body, hi = null, data = {}, source = "" }) {
   data = tapData(data);
   const p = last10(phone);
   const devices = p ? await PushDevice.find({ organization: org, phone: p, active: true }) : [];
   const out = { devices: devices.length, sent: 0, failed: 0, sandbox: sandbox.on, messages: [] };
   if (!devices.length) return out;
   const docs = [];
-  for (const d of devices) docs.push(await PushMessage.create({ organization: org, device: d._id, phone: p, title: String(title || "").slice(0, 120), body: String(body || "").slice(0, 1000), data, source, status: sandbox.on ? "sandbox" : "queued" }));
+  // A phone whose app is in Hindi gets the Hindi words when there are any
+  const words = (d) => (hi && d.language === "hi" ? { title: hi.title || title, body: hi.body || body } : { title, body });
+  for (const d of devices) docs.push(await PushMessage.create({ organization: org, device: d._id, phone: p, title: String(words(d).title || "").slice(0, 120), body: String(words(d).body || "").slice(0, 1000), data, source, status: sandbox.on ? "sandbox" : "queued" }));
   out.messages = docs.map((m) => String(m._id));
   if (sandbox.on) return out;
   const token = await accessToken(org);
   for (let i = 0; i < devices.length; i += 100) {
     const batch = devices.slice(i, i + 100);
-    const msgs = batch.map((d) => ({ to: d.token, title: String(title || "").slice(0, 120), body: String(body || "").slice(0, 1000), data, sound: "default" }));
+    // push_id: this message, so the app's push_opened event can say which one was tapped
+    const msgs = batch.map((d, k) => ({ to: d.token, title: docs[i + k].title, body: docs[i + k].body, data: { ...data, push_id: String(docs[i + k]._id) }, sound: "default" }));
     let tickets = [];
     let err = "";
     try {
@@ -146,10 +155,11 @@ async function sendToPhone(org, phone, { title, body, data = {}, source = "" }) 
   return out;
 }
 
-// Receipts for tickets sent 15 minutes to 24 hours ago (Expo keeps them about a day).
-async function checkReceipts(now = Date.now()) {
+// Receipts for tickets sent 15 minutes to 24 hours ago (Expo keeps them about a day). With ids: just those
+// messages, whatever their age (a journey's "only if not reached" step asks before it sends).
+async function checkReceipts(now = Date.now(), { ids } = {}) {
   if (sandbox.on) return 0;
-  const due = await PushMessage.find({ status: "sent", ticketId: { $ne: "" }, sentAt: { $lt: new Date(now - 15 * MIN), $gt: new Date(now - 24 * 60 * MIN) } }).limit(1000).lean();
+  const due = ids ? await PushMessage.find({ _id: { $in: ids }, status: "sent", ticketId: { $ne: "" } }).lean() : await PushMessage.find({ status: "sent", ticketId: { $ne: "" }, sentAt: { $lt: new Date(now - 15 * MIN), $gt: new Date(now - 24 * 60 * MIN) } }).limit(1000).lean();
   if (!due.length) return 0;
   const byOrg = new Map();
   for (const m of due) byOrg.set(String(m.organization), [...(byOrg.get(String(m.organization)) || []), m]);
@@ -166,8 +176,11 @@ async function checkReceipts(now = Date.now()) {
       const r = receipts[m.ticketId];
       if (!r) continue;
       n++;
-      if (r.status === "ok") await PushMessage.updateOne({ _id: m._id }, { $set: { status: "delivered", receiptAt: new Date() } });
-      else {
+      if (r.status === "ok") {
+        await PushMessage.updateOne({ _id: m._id }, { $set: { status: "delivered", receiptAt: new Date() } });
+        // the journey step that sent it shows "delivered"
+        await require("../../models/JourneySend").updateOne({ pushIds: m._id, status: "sent" }, { $set: { status: "delivered" } }).catch(() => {});
+      } else {
         const code = r.details?.error || "";
         await PushMessage.updateOne({ _id: m._id }, { $set: { status: "failed", receiptAt: new Date(), error: [code, r.message].filter(Boolean).join(": ").slice(0, 300) } });
         if (code === "DeviceNotRegistered" && m.device) {

@@ -169,6 +169,8 @@ async function flagDelivery(o, change) {
 
 async function onChange(doc, change) {
   await flagDelivery(doc, change).catch((e) => console.error(`[order updates] ${doc.name} delivery flag: ${e.message}`));
+  // App push when an order is cancelled (its own switch; no WhatsApp update for this)
+  if (!change.isNew && change.prevStatus !== change.status && change.status === "cancelled") await require("./orderPush").send(doc, "cancelled").catch((e) => console.error(`[order push] ${doc.name} cancelled: ${e.message}`));
   // Cheap check first: most saves trigger nothing.
   if (!eventsFor(change, doc, { shippedOn: "booked" }).length && !eventsFor(change, doc, { shippedOn: "picked" }).length) return;
   // "Shipped" timing: the store company's setting.

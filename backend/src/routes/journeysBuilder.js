@@ -36,7 +36,11 @@ const stepSchema = Joi.object({
   urlButtonParam: Joi.string().allow("").max(300),
   title: Joi.string().allow("").max(120),
   body: Joi.string().allow("").max(1000),
-  screen: Joi.string().allow("").valid("", "order", "return", "cart", "product", "collection", "home"),
+  screen: Joi.string().allow("").valid("", "order", "orders", "bag", "return", "cart", "product", "collection", "home"),
+  handle: Joi.string().trim().allow("").max(255),
+  titleHi: Joi.string().allow("").max(120),
+  bodyHi: Joi.string().allow("").max(1000),
+  onlyIfNotReached: Joi.boolean(), // D: skip when an earlier message of this run reached the person
   webUrl: Joi.string().trim().max(500).allow("").pattern(/^(https:\/\/\S+|\{\{[a-z_]+\}\}\S*)$/), // M7: where a website push opens
   url: Joi.string().allow("").max(1000),
   subject: Joi.string().allow("").max(200),
@@ -78,6 +82,7 @@ router.get(
       starters: Object.entries(S.STARTERS).map(([key, s]) => ({ key, name: s.name, about: s.about, launch: !!s.launch })),
       cap: { perDay: cfg?.frequencyCap?.perDay ?? 1, perWeek: cfg?.frequencyCap?.perWeek ?? 3 },
       classic: Object.fromEntries(["welcome", "winback", "delivered"].map((k) => [k, !!cfg?.journeys?.[k]?.enabled])),
+      shopStops: F.SHOP_STOPS,
       eventMarketing: await require("../utils/integration/switches").isOn(req.org, "eventMarketing"),
     });
   }),
@@ -104,7 +109,7 @@ router.get(
     res.send(
       list.map((j) => ({
         ...j,
-        stats: { active: count(runs, j, (r) => r.state === "active"), done: count(runs, j, (r) => r.state === "done"), stopped: count(runs, j, (r) => r.state === "stopped"), sent: count(sends, j, (s) => ["sent", "sandbox"].includes(s.status)), failed: count(sends, j, (s) => s.status === "failed"), skipped: count(sends, j, (s) => s.status === "skipped") },
+        stats: { active: count(runs, j, (r) => r.state === "active"), done: count(runs, j, (r) => r.state === "done"), stopped: count(runs, j, (r) => r.state === "stopped"), sent: count(sends, j, (s) => ["sent", "delivered", "sandbox"].includes(s.status)), failed: count(sends, j, (s) => s.status === "failed"), skipped: count(sends, j, (s) => s.status === "skipped") },
       })),
     );
   }),
@@ -126,10 +131,15 @@ router.get(
   "/:id",
   ah(async (req, res) => {
     const j = (await one(req)).toObject();
-    const sends = await JourneySend.find({ flow: j._id }, { step: 1, status: 1 }).lean();
+    const sends = await JourneySend.find({ flow: j._id }, { step: 1, status: 1, error: 1, pushIds: 1 }).lean();
+    // Push taps (the app's push_opened) per step
+    const pushIds = sends.flatMap((s) => s.pushIds || []);
+    const opened = new Set(pushIds.length ? (await require("../models/PushMessage").find({ _id: { $in: pushIds }, openedAt: { $ne: null } }, { _id: 1 }).lean()).map((m) => String(m._id)) : []);
     const perStep = (j.steps || []).map((_, i) => {
       const s = sends.filter((x) => x.step === i);
-      return { sent: s.filter((x) => ["sent", "sandbox"].includes(x.status)).length, failed: s.filter((x) => x.status === "failed").length, skipped: s.filter((x) => x.status === "skipped").length };
+      const why = {};
+      for (const x of s.filter((y) => y.status === "skipped")) why[x.error || "skipped"] = (why[x.error || "skipped"] || 0) + 1;
+      return { sent: s.filter((x) => ["sent", "delivered", "sandbox"].includes(x.status)).length, delivered: s.filter((x) => x.status === "delivered").length, opened: s.filter((x) => (x.pushIds || []).some((p) => opened.has(String(p)))).length, failed: s.filter((x) => x.status === "failed").length, skipped: s.filter((x) => x.status === "skipped").length, why };
     });
     const runs = await JourneyRun.find({ flow: j._id }).sort({ createdAt: -1 }).limit(100).lean();
     res.send({ ...j, perStep, runs, problems: F.problems(j) });

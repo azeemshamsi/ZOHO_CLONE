@@ -22,7 +22,11 @@ const stepSchema = new mongoose.Schema(
     // push
     title: String,
     body: String,
-    screen: String, // order | return | cart | product | collection | home
+    screen: String, // order | orders | bag | product | collection | return | home (the app's names)
+    handle: String, // product / collection handle the push opens
+    titleHi: String, // Hindi title and text for phones whose app is in Hindi (empty → the English one)
+    bodyHi: String,
+    onlyIfNotReached: Boolean, // D: skip this send when an earlier message of the same run reached the person
     webUrl: String, // M7: the link a website (browser) push opens
     url: String,
     // email

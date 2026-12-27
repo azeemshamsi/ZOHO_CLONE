@@ -10,11 +10,13 @@
  *   marketReturns — marketplace returns (Amazon / Flipkart / Pepperfry / Urban Ladder… not OrdexaGo orders) scanned at
  *                  Scan Returns become return requests; their stock comes back at the quality check, not the scan.
  *   orderPush    — app push to the buyer's phone when an order is placed, shipped, out for delivery, delivered.
+ *   pushDeliveryFailed / pushCancelled / pushReturns / pushStoreCredit — more app pushes, one switch each
+ *                  (utils/marketing/orderPush.js).
  * On the test copy (SANDBOX=1) a switch that was never set counts as on, so everything can be tried there.
  */
 const sandbox = require("../../config/sandbox");
 
-const NAMES = ["api", "orderChanges", "newReturns", "eventMarketing", "storeCredit", "orderPush", "marketReturns"];
+const NAMES = ["api", "orderChanges", "newReturns", "eventMarketing", "storeCredit", "orderPush", "marketReturns", "pushDeliveryFailed", "pushCancelled", "pushReturns", "pushStoreCredit"];
 const LABELS = {
   api: "Customer app can connect (API keys work)",
   orderChanges: "Customer app can cancel orders and change addresses",
@@ -23,6 +25,10 @@ const LABELS = {
   storeCredit: "Store credit rules can give credit (Marketing → Store credit)",
   orderPush: "App push for order updates (placed, shipped, out for delivery, delivered)",
   marketReturns: "Marketplace returns go through Customer App QC (Amazon, Flipkart, Pepperfry, Urban Ladder…)",
+  pushDeliveryFailed: "App push when a delivery attempt fails",
+  pushCancelled: "App push when an order is cancelled",
+  pushReturns: "App push for returns (accepted, picked up, refunded)",
+  pushStoreCredit: "App push for store credit (added, expiring in 3 days)",
 };
 const cache = new Map(); // org → { at, value }
 const TTL = 30000;

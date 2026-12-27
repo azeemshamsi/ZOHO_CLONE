@@ -14,7 +14,7 @@ const orders = install(require("../src/models/ShopifyOrder"));
 install(require("../src/models/Organization")).push();
 install(require("../src/models/OptOut"));
 install(require("../src/models/ConsentLog"));
-install(require("../src/models/PushDevice"));
+const pdevs = install(require("../src/models/PushDevice"));
 const policies = install(require("../src/models/Integration_App").AppPolicy);
 const F = require("../src/utils/marketing/flows");
 const S = require("../src/utils/marketing/flowStarters");
@@ -37,7 +37,7 @@ const flow = (key, patch = {}) => {
 };
 const start = (e) => F.onEvent(e, new Date(e.at).getTime());
 const reset = () => {
-  for (const a of [journeys, runs, sends, events, orders, cfgs, policies]) a.length = 0;
+  for (const a of [journeys, runs, sends, events, orders, cfgs, policies, pdevs]) a.length = 0;
   F.forget(org);
 };
 const runOf = (j) => runs.filter((r) => String(r.flow) === String(j._id));
@@ -132,7 +132,7 @@ test("branch + tag: post-purchase ends if returned; COD order gets its tag", asy
   orders.push(back, fine);
   await start(ev("order_delivered", { order: back._id }));
   await start(ev("order_delivered", { order: fine._id }));
-  for (const t of [IST(12, 1), IST(12, 2, 22), IST(12, 3, 22)]) await F.tick(t);
+  for (const t of [IST(12, 1), IST(12, 2, 22), IST(12, 3, 22), IST(12, 4, 22)]) await F.tick(t);
   const [rb, rf] = [runOf(p).find((r) => String(r.order) === String(back._id)), runOf(p).find((r) => String(r.order) === String(fine._id))];
   assert.equal(rb.state, "done");
   assert.ok(!sends.some((s) => String(s.run) === String(rb._id)), "returned: nothing sent");
@@ -184,4 +184,44 @@ test("M3 app cart reminder: push after 10 minutes, ends when they order", async 
   assert.equal(r.next, 2);
   await start(ev("order_placed", { order: id(), at: new Date(IST(12, 30)) }));
   assert.equal(r.state, "stopped");
+});
+
+test("app team (B): checkout stops the cart reminder, payment failed stops checkout, emptied cart stops all — even an old journey without those exits", async () => {
+  reset();
+  require("../src/utils/integration/switches").forget(org);
+  const cart = flow("app_cart", { exits: ["order_placed"] }); // made before the change: only "order placed"
+  const chk = flow("app_checkout");
+  const pay = flow("app_payment_failed");
+  await start(ev("cart_abandoned", { source: "app", at: new Date(IST(12)) }));
+  assert.equal(runOf(cart)[0].state, "active");
+  await start(ev("checkout_abandoned", { source: "app", at: new Date(IST(12, 5)) }));
+  assert.equal(runOf(cart)[0].state, "stopped", "checkout takes over");
+  assert.equal(runOf(chk)[0].state, "active");
+  await start(ev("payment_failed", { source: "app", at: new Date(IST(12, 10)) }));
+  assert.equal(runOf(chk)[0].state, "stopped");
+  assert.equal(runOf(pay)[0].state, "active");
+  await start(ev("cart_cleared", { source: "app", at: new Date(IST(12, 15)) }));
+  assert.equal(runOf(pay)[0].state, "stopped");
+});
+
+test("app team (D): a step marked 'only if not reached' is skipped when an earlier message reached them, sent when it didn't", async () => {
+  reset();
+  const steps = [{ type: "push", title: "Hi", body: "x", screen: "home" }, { type: "whatsapp", template: "tpl", params: [], onlyIfNotReached: true }];
+  const j = flow("winback", { name: "Fallback", transactional: true, trigger: { kind: "order_placed", entry: "every_time" }, exits: [], steps });
+  // no app → push skipped → WhatsApp goes
+  await start(ev("order_placed", { order: id() }));
+  await F.tick(IST(12, 1));
+  await F.tick(IST(12, 2));
+  let r = runOf(j)[0];
+  assert.equal(r.state, "done");
+  assert.deepEqual(sends.filter((s) => String(s.run) === String(r._id)).map((s) => s.status), ["skipped", "sandbox"]);
+  // with the app → push "reached" → WhatsApp skipped
+  pdevs.push({ _id: id(), organization: org, phone: "9876543211", active: true, token: "ExponentPushToken[cccccccccccc]" });
+  await start(ev("order_placed", { order: id(), phone: "9876543211" }));
+  await F.tick(IST(12, 3));
+  await F.tick(IST(12, 4));
+  r = runs.filter((x) => x.phone === "9876543211")[0];
+  const rows = sends.filter((s) => String(s.run) === String(r._id));
+  assert.deepEqual(rows.map((s) => s.status), ["sandbox", "skipped"]);
+  assert.match(rows[1].error, /already reached/);
 });

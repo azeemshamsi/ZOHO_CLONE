@@ -17,7 +17,8 @@ const FL = require("../src/utils/marketing/flows");
 const OP = require("../src/utils/marketing/orderPush");
 
 let on = true;
-SW.isOn = async (org, name) => name === "orderPush" && on;
+const onSw = new Set(["orderPush", "pushDeliveryFailed", "pushCancelled", "pushReturns", "pushStoreCredit"]);
+SW.isOn = async (org, name) => onSw.has(name) && on;
 const sent = [];
 PUSH.sendToPhone = async (org, phone, m) => {
   sent.push({ org: String(org), phone, ...m });
@@ -37,6 +38,7 @@ test("order push: sends once per order and event, opens the order", async () => 
   assert.strictEqual(r.sent, 1);
   assert.strictEqual(sent[0].data.screen, "order");
   assert.strictEqual(sent[0].data.order_id, String(o._id));
+  assert.strictEqual(sent[0].data.order_number, "#5001", "the app opens it without another call");
   assert.match(sent[0].title, /#5001 is on its way/);
   assert.match(sent[0].body, /Delhivery/);
   assert.strictEqual((await OP.send(o, "shipped")).skipped, "already sent");
@@ -68,4 +70,29 @@ test("order push: a journey with its own push step sends instead", async () => {
   devices.push({ _id: new mongoose.Types.ObjectId(), organization: A, phone: "9222222222", active: true, token: "ExponentPushToken[yyyyyyyyyyy]" });
   assert.strictEqual((await OP.send(order({ customer: { phone: "9222222222" } }), "delivered")).skipped, "journey sends it");
   FL.activeOf = async () => [];
+});
+
+test("app team (G): failed delivery once per attempt, cancelled, returns and store credit — each with its own switch", async () => {
+  sent.length = 0;
+  const o = order({ shipment: { courierName: "Delhivery", events: [{ status: "Undelivered - customer not available" }] } });
+  assert.strictEqual((await OP.send(o, "delivery_attempted")).sent, 1);
+  assert.strictEqual((await OP.send(o, "delivery_attempted")).skipped, "already sent", "same attempt");
+  o.shipment.events.push({ status: "Undelivered - address not found" });
+  assert.strictEqual((await OP.send(o, "delivery_attempted")).sent, 1, "second attempt");
+  assert.match(sent[0].title, /couldn't deliver #5001/);
+  assert.strictEqual((await OP.send(order({ paymentMode: "prepaid" }), "cancelled")).sent, 1);
+  const r = { _id: new mongoose.Types.ObjectId(), organization: A, number: "RET-7", orderName: "#5001", phoneNorm: "9876543210", type: "return", decision: { refundIssued: true, refundAmount: 999, refundMethod: "original" } };
+  assert.strictEqual((await OP.returnPush(r, "return.approved")).sent, 1);
+  assert.strictEqual((await OP.returnPush(r, "return.picked_up")).sent, 1);
+  assert.strictEqual((await OP.returnPush(r, "return.closed")).sent, 1);
+  assert.strictEqual((await OP.returnPush(r, "return.requested")).skipped, "not an app update");
+  assert.strictEqual(sent.at(-1).data.screen, "return");
+  assert.match(sent.at(-1).title, /Refund for RET-7/);
+  const a = { _id: new mongoose.Types.ObjectId(), organization: A, phone: "9876543210", amount: 150, orderName: "#5001", expiresAt: new Date(Date.UTC(2027, 0, 10)) };
+  assert.strictEqual((await OP.creditPush(a, "added")).sent, 1);
+  assert.strictEqual((await OP.creditPush(a, "expiring")).sent, 1);
+  assert.strictEqual((await OP.creditPush(a, "expiring")).skipped, "already sent");
+  onSw.delete("pushReturns");
+  assert.strictEqual((await OP.returnPush({ ...r, _id: new mongoose.Types.ObjectId() }, "return.approved")).skipped, "switch off");
+  onSw.add("pushReturns");
 });
