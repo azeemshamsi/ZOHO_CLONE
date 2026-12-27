@@ -136,6 +136,7 @@ async function give(a, by) {
   try {
     const r = await shopifyCredit(a);
     await setStatus(a, "issued", by, sandbox.on ? "test copy: Shopify not called" : "", { txId: r.txId || "", ...(r.expiresAt ? { expiresAt: r.expiresAt } : {}) }, "issuing");
+    await require("./orderPush").creditPush({ ...a, ...(r.expiresAt ? { expiresAt: r.expiresAt } : {}) }, "added").catch(() => {});
     return { issued: true };
   } catch (e) {
     const unclear = !/permission|scope|access|connected|customer account|userErrors|invalid|not found/i.test(e.message) && UNCLEAR.test(e.message);
@@ -166,6 +167,9 @@ async function tick(now = Date.now()) {
     await give(a, "OrdexaGo (auto)");
     n++;
   }
+  // App push 3 days before given credit expires (once each; switch pushStoreCredit)
+  const soon = await CreditAward.find({ status: "issued", expiresAt: { $gt: new Date(now), $lte: new Date(now + 3 * 86400000) } }).limit(200).lean();
+  for (const a of soon) await require("./orderPush").creditPush(a, "expiring").catch(() => {});
   return n;
 }
 

@@ -25,6 +25,14 @@ const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 const LOCK = 5 * MIN;
 const MAX_HOLDS = 3;
+// Shopping reminders stop each other (app team, 27 Dec 2026), whatever the journey's own exit list says: a later
+// stage takes over, and an order or an emptied cart ends them all — even in the middle of a wait.
+const SHOP_STOPS = {
+  cart_abandoned: ["checkout_abandoned", "payment_failed", "cart_cleared", "order_placed"],
+  checkout_abandoned: ["payment_failed", "cart_cleared", "order_placed"],
+  checkout_abandoned_web: ["cart_cleared", "order_placed"],
+  payment_failed: ["cart_cleared", "order_placed"],
+};
 const ORDER_SCOPED = new Set(["order_placed", "order_cancelled", "order_booked", "order_shipped", "out_for_delivery", "delivery_attempted", "order_delivered", "order_rto", "return_event"]);
 const TESTS = {
   cod: "Order is cash on delivery",
@@ -96,10 +104,10 @@ async function onEvent(ev, now = Date.now()) {
   // Exits first: an event that ends journeys never also counts as their start.
   const runs = ev.phone ? await JourneyRun.find({ organization: org, phone: ev.phone, state: "active", flow: { $exists: true } }).lean() : [];
   if (runs.length) {
-    const flows = new Map((await Journey.find({ _id: { $in: [...new Set(runs.map((r) => String(r.flow)))] } }, { exits: 1 }).lean()).map((j) => [String(j._id), j]));
+    const flows = new Map((await Journey.find({ _id: { $in: [...new Set(runs.map((r) => String(r.flow)))] } }, { exits: 1, "trigger.kind": 1 }).lean()).map((j) => [String(j._id), j]));
     for (const r of runs) {
       const j = flows.get(String(r.flow));
-      if (!j?.exits?.includes(ev.kind)) continue;
+      if (!j?.exits?.includes(ev.kind) && !(SHOP_STOPS[j?.trigger?.kind] || []).includes(ev.kind)) continue;
       if (new Date(ev.at) <= new Date(r.anchorAt)) continue;
       // An order event only ends a run of the same order — except "order placed", which means "ordered again".
       if (ORDER_SCOPED.has(ev.kind) && ev.kind !== "order_placed" && r.order && ev.order && String(r.order) !== String(ev.order)) continue;
@@ -175,7 +183,7 @@ async function capOk(org, phone, now) {
   const cfg = await MarketingConfig.findOne({ organization: org }, { frequencyCap: 1 }).lean();
   const perDay = cfg?.frequencyCap?.perDay ?? 1;
   const perWeek = cfg?.frequencyCap?.perWeek ?? 3;
-  const sent = await JourneySend.find({ organization: org, phone, transactional: false, status: { $in: ["sent", "sending", "sandbox"] }, at: { $gt: new Date(now - 7 * DAY) } }, { at: 1 }).lean();
+  const sent = await JourneySend.find({ organization: org, phone, transactional: false, status: { $in: ["sent", "delivered", "sending", "sandbox"] }, at: { $gt: new Date(now - 7 * DAY) } }, { at: 1 }).lean();
   const today = sent.filter((s) => new Date(s.at).getTime() > now - DAY).length;
   return (perDay <= 0 || today < perDay) && (perWeek <= 0 || sent.length < perWeek);
 }
@@ -226,6 +234,8 @@ async function send(j, step, idx, run, now) {
   if (blocked) return (await done("skipped", { error: blocked }), { skipped: blocked });
   const o = await orderOf(run);
   const v = await varsFor(run, o);
+  // Test copy: nothing leaves, but a phone with no app still counts as "not reached" (so fallbacks can be tried)
+  if (sandbox.on && channel === "push" && !(await require("../../models/PushDevice").countDocuments({ organization: org, phone: run.phone, active: true }))) return (await done("skipped", { error: "no app on this phone" }), { skipped: "no app" });
   if (sandbox.on) return (await done("sandbox"), { sandbox: true });
   try {
     if (channel === "whatsapp") {
@@ -242,15 +252,24 @@ async function send(j, step, idx, run, now) {
       await require("./inbox").recordOutgoing(org, toWa(run.phone), { name: run.name || "", text: `${j.name} — ${tpl.name} (${tpl.body.join(" · ")})`, template: { name: tpl.name, language: tpl.language }, externalId: id, auto: "journey" }).catch(() => {});
       await done("sent", { externalId: String(id || "") });
     } else if (channel === "push") {
-      const data = { screen: step.screen || (run.order ? "order" : "home"), ...(run.order ? { order_id: String(run.order) } : {}), ...(step.url ? { url: step.url } : {}), kind: "journey" };
-      const r = await require("./push").sendToPhone(org, run.phone, { title: fill(step.title, v), body: fill(step.body, v), data, source: `journey:${j._id}` });
+      const data = { screen: step.screen || (run.order ? "order" : "home"), ...(run.order ? { order_id: String(run.order), order_number: run.orderName || o?.name || "" } : {}), ...(step.url ? { url: step.url } : {}), ...(step.handle ? { handle: step.handle } : {}), kind: "journey", journey_id: String(j._id) };
+      // The product the shopper asked about (back in stock) or the cart they left, from the event that started the run
+      if (!data.handle && run.event && ["product", "collection"].includes(data.screen)) {
+        const ev = await require("../../models/MarketingEvent").findById(run.event, { props: 1 }).lean().catch(() => null);
+        const p = ev?.props?.product || ev?.props?.items?.[0] || {};
+        if (p.handle) data.handle = p.handle;
+        if (p.sku) data.sku = p.sku;
+        if (!data.url && p.url) data.url = p.url;
+      }
+      const hi = step.titleHi || step.bodyHi ? { title: fill(step.titleHi || step.title, v), body: fill(step.bodyHi || step.body, v) } : null;
+      const r = await require("./push").sendToPhone(org, run.phone, { title: fill(step.title, v), body: fill(step.body, v), hi, data, source: `journey:${j._id}` });
       // M7: also the browsers that signed up on the website with this phone (only when website push is on)
       const w = await require("./webPush")
         .sendToPhone(org, run.phone, { title: fill(step.title, v), body: fill(step.body, v), url: step.webUrl ? fill(step.webUrl, v) : "", source: `journey:${j._id}` })
         .catch(() => ({ subs: 0, sent: 0 }));
       if (!r.devices && !w.subs) return (await done("skipped", { error: "no app or website push on this phone" }), { skipped: "no app" });
       const ok = r.sent || w.sent;
-      await done(ok ? "sent" : "failed", ok ? {} : { error: "push not accepted" });
+      await done(ok ? "sent" : "failed", { ...(ok ? {} : { error: "push not accepted" }), ...(r.messages?.length ? { pushIds: r.messages } : {}) });
     } else if (channel === "email") {
       const Organization = require("../../models/Organization");
       const orgDoc = await Organization.findById(org).lean();
@@ -298,6 +317,23 @@ async function tagOrder(step, run) {
 }
 
 /**
+ * D (app team, 27 Dec 2026): did an earlier message of this run reach the person? Returns the reason, or "".
+ *   WhatsApp / email: sent. Website push: sent. App push: Expo took it AND its receipt didn't come back failed
+ *   (DeviceNotRegistered etc.); receipts not read yet are read now. Skipped and failed steps never count.
+ */
+async function reachedBefore(run, idx) {
+  const prior = await JourneySend.find({ run: run._id, step: { $lt: idx }, status: { $in: ["sent", "delivered", "sandbox"] } }).lean();
+  for (const s of prior) {
+    if (s.channel !== "push" || !(s.pushIds || []).length) return `${s.channel} ${s.status === "sandbox" ? "(test copy)" : "sent"}`;
+    const PUSH = require("./push");
+    await PUSH.checkReceipts(Date.now(), { ids: s.pushIds }).catch(() => 0);
+    const msgs = await require("../../models/PushMessage").find({ _id: { $in: s.pushIds } }, { status: 1 }).lean();
+    if (msgs.some((m) => ["sent", "delivered", "sandbox"].includes(m.status))) return msgs.some((m) => m.status === "delivered") ? "app push delivered" : "app push sent";
+  }
+  return "";
+}
+
+/**
  * Do the run's current step. Returns what happened (for tests and the log). The caller holds the claim.
  */
 async function step(run, j, now = Date.now()) {
@@ -322,7 +358,15 @@ async function step(run, j, now = Date.now()) {
     await log({ type: "tag", tag: s.tag, ...(err ? { error: err } : {}) });
     return (await advance(), "tagged");
   }
-  // send steps: quiet hours, then the frequency cap
+  // send steps: "only if not reached", quiet hours, then the frequency cap
+  if (s.onlyIfNotReached) {
+    const why = await reachedBefore(run, idx);
+    if (why) {
+      await JourneySend.create({ organization: run.organization, flow: j._id, run: run._id, step: idx, key: `${run._id}:${idx}`, channel: s.type, phone: run.phone || "", transactional: !!j.transactional, status: "skipped", error: `already reached (${why})`, at: new Date(now) }).catch(() => {});
+      await log({ type: s.type, status: "skipped", error: `already reached (${why})` });
+      return (await advance(), "reached-skip");
+    }
+  }
   if (!j.transactional && j.quietHours !== false && !quietOk(now)) return (await set({ nextAt: new Date(nextMorning(now)) }), "quiet");
   if (!j.transactional && run.phone && !(await capOk(run.organization, run.phone, now))) {
     if ((run.held || 0) >= MAX_HOLDS) {
@@ -386,4 +430,4 @@ async function replacedUpdates(org) {
   return new Set((await activeOf(org)).map((j) => j.replaces).filter(Boolean));
 }
 
-module.exports = { TESTS, ORDER_SCOPED, onEvent, tick, step, problems, activeOf, forget, replacedUpdates, nextMorning, quietOk, capOk };
+module.exports = { reachedBefore, SHOP_STOPS, TESTS, ORDER_SCOPED, onEvent, tick, step, problems, activeOf, forget, replacedUpdates, nextMorning, quietOk, capOk };
