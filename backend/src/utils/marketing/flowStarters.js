@@ -129,10 +129,10 @@ const STARTERS = {
   },
   back_in_stock: {
     name: "Back in stock",
-    about: "A shopper asked to hear when a product is back: push to the product page.",
-    trigger: { kind: "back_in_stock_request", entry: "every_time", reentryDays: 7 },
-    exits: ["order_placed"],
-    steps: [{ type: "push", label: "Back in stock", title: "It's back!", body: "The product you wanted is back in stock", screen: "product" }],
+    about: "When a product a shopper asked about has stock again (OrdexaGo checks every 15 minutes): a push to the product page, then WhatsApp only if the push didn't reach them.",
+    trigger: { kind: "back_in_stock", entry: "every_time" },
+    exits: [],
+    steps: [{ type: "push", label: "Back in stock", title: "It's back!", body: "The product you wanted is back in stock", screen: "product" }, { ...wa("Back in stock", ["customer_name"]), onlyIfNotReached: true }],
   },
 };
 

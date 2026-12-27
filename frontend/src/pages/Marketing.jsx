@@ -591,7 +591,7 @@ export function Automations() {
 const EMPTY_AUD = { source: "orders", lastDays: "", notSinceDays: "", states: [], cities: "", skus: "", products: "", payment: "", minOrders: "", maxOrders: "", minSpend: "", maxSpend: "", tags: "", consent: "any" };
 const toList = (s) => (Array.isArray(s) ? s : String(s || "").split(",").map((x) => x.trim()).filter(Boolean));
 const num = (v) => (v === "" || v == null ? null : Number(v));
-const audBody = (a) => ({ source: a.source, lastDays: num(a.lastDays), notSinceDays: num(a.notSinceDays), states: a.states || [], cities: toList(a.cities), skus: toList(a.skus), products: toList(a.products), payment: a.payment || "", minOrders: num(a.minOrders), maxOrders: num(a.maxOrders), minSpend: num(a.minSpend), maxSpend: num(a.maxSpend), tags: toList(a.tags), consent: a.consent || "any", rfm: a.rfm || [], segment: a.segment || "" });
+const audBody = (a) => ({ source: a.source, lastDays: num(a.lastDays), notSinceDays: num(a.notSinceDays), states: a.states || [], cities: toList(a.cities), skus: toList(a.skus), products: toList(a.products), payment: a.payment || "", minOrders: num(a.minOrders), maxOrders: num(a.maxOrders), minSpend: num(a.minSpend), maxSpend: num(a.maxSpend), tags: toList(a.tags), consent: a.consent || "any", rfm: a.rfm || [], segment: a.segment || "", app: a.app || "", language: a.language || "", cartSource: a.cartSource || "" });
 const audForm = (a = {}) => ({ ...EMPTY_AUD, rfm: [], segment: "", ...a, cities: toList(a.cities).join(", "), skus: toList(a.skus).join(", "), products: toList(a.products).join(", "), tags: toList(a.tags).join(", "), lastDays: a.lastDays ?? "", notSinceDays: a.notSinceDays ?? "", minOrders: a.minOrders ?? "", maxOrders: a.maxOrders ?? "", minSpend: a.minSpend ?? "", maxSpend: a.maxSpend ?? "" });
 const C_STATUS = { draft: "", scheduled: "pill-amber", running: "pill-amber", paused: "", done: "pill-green", cancelled: "pill-red", failed: "pill-red" };
 
@@ -625,6 +625,7 @@ function AudienceEditor({ channel, a, setA }) {
             <option value="orders">Store orders (Shopify)</option>
             <option value="customers">Customers in OrdexaGo</option>
             <option value="both">Both</option>
+            {channel === "push" && <option value="app">Everyone with the app (also those with no phone yet)</option>}
           </select>
         </Field>
         <Field label="Consent" hint={channel === "whatsapp" ? "WhatsApp's rules: only message people who agreed to hear from you" : "Shopify's email-marketing consent"}>
@@ -636,6 +637,9 @@ function AudienceEditor({ channel, a, setA }) {
         <Field label="Ordered in the last … days"><input type="number" min="0" value={a.lastDays} onChange={set("lastDays")} /></Field>
         <Field label="Not ordered in the last … days" hint="Win back lapsed buyers"><input type="number" min="0" value={a.notSinceDays} onChange={set("notSinceDays")} /></Field>
         <Field label="Payment"><select value={a.payment} onChange={set("payment")}><option value="">Any</option><option value="cod">Has a COD order</option><option value="prepaid">Has a prepaid order</option></select></Field>
+        <Field label="Mobile app"><select value={a.app || ""} onChange={set("app")}><option value="">Any</option><option value="installed">Has the app</option><option value="push_on">App notifications on</option><option value="none">No app</option></select></Field>
+        <Field label="App language"><select value={a.language || ""} onChange={set("language")}><option value="">Any</option><option value="en">English</option><option value="hi">Hindi</option></select></Field>
+        <Field label="Last cart left in"><select value={a.cartSource || ""} onChange={set("cartSource")}><option value="">Any</option><option value="app">The app</option><option value="website">The website</option></select></Field>
         <Field label="Cities" hint="Comma separated"><input value={a.cities} onChange={set("cities")} placeholder="Mumbai, Pune" /></Field>
         <Field label="Bought SKU" hint="Comma separated"><input value={a.skus} onChange={set("skus")} /></Field>
         <Field label="Bought a product named"><input value={a.products} onChange={set("products")} placeholder="table, stool" /></Field>
@@ -676,7 +680,7 @@ function AudienceEditor({ channel, a, setA }) {
 }
 
 function CampaignEditor({ initial, onClose, onSaved }) {
-  const [c, setC] = useState(() => ({ name: "", channel: "whatsapp", whatsapp: { template: "", language: "en", params: [], headerParam: "", headerMediaUrl: "" }, email: { subject: "", body: "Hi {{name}},\n\n" }, ...initial, audience: audForm(initial?.audience) }));
+  const [c, setC] = useState(() => ({ name: "", channel: "whatsapp", whatsapp: { template: "", language: "en", params: [], headerParam: "", headerMediaUrl: "" }, email: { subject: "", body: "Hi {{name}},\n\n" }, push: { title: "", body: "", titleHi: "", bodyHi: "", screen: "home", handle: "", url: "", image: "" }, ...initial, audience: audForm(initial?.audience) }));
   const [tpls, setTpls] = useState([]);
   const [designs, setDesigns] = useState([]);
   const [busy, setBusy] = useState(false);
@@ -690,7 +694,7 @@ function CampaignEditor({ initial, onClose, onSaved }) {
   const save = async () => {
     setBusy(true);
     try {
-      const body = { name: c.name, channel: c.channel, window: c.window !== false, audience: audBody(c.audience), whatsapp: c.whatsapp, email: c.email };
+      const body = { name: c.name, channel: c.channel, window: c.window !== false, audience: audBody(c.audience), whatsapp: c.whatsapp, email: c.email, ...(c.channel === "push" ? { push: { title: "", body: "", titleHi: "", bodyHi: "", screen: "home", handle: "", url: "", image: "", ...(c.push || {}) } } : {}) };
       const r = c._id ? await api.put(`/marketing/campaigns/${c._id}`, body) : await api.post("/marketing/campaigns", body);
       toast("Saved");
       onSaved(r.data);
@@ -708,6 +712,7 @@ function CampaignEditor({ initial, onClose, onSaved }) {
             <option value="whatsapp">WhatsApp (marketing template)</option>
             <option value="email">Email</option>
             <option value="whatsapp_email">WhatsApp, else email</option>
+            <option value="push">App push (customer app users)</option>
           </select>
         </Field>
         <Field label="Sending hours">
@@ -717,7 +722,27 @@ function CampaignEditor({ initial, onClose, onSaved }) {
       <h4 className="sec-h">Who gets it</h4>
       <AudienceEditor channel={c.channel} a={c.audience} setA={(a) => setC({ ...c, audience: a })} />
       <h4 className="sec-h">Message</h4>
-      {c.channel !== "email" && (
+      {c.channel === "push" && (() => {
+        const p = { title: "", body: "", titleHi: "", bodyHi: "", screen: "home", handle: "", url: "", image: "", ...(c.push || {}) };
+        const setP = (k) => (e) => setC({ ...c, push: { ...p, [k]: e.target.value } });
+        return (
+          <div className="form-grid">
+            <Field label="Title" required hint="{{name}} and {{store_name}} work"><input value={p.title} maxLength={120} onChange={setP("title")} /></Field>
+            <Field label="Text" required><input value={p.body} maxLength={300} onChange={setP("body")} /></Field>
+            <Field label="Hindi title (optional)" hint="For phones whose app is in Hindi"><input value={p.titleHi} maxLength={120} onChange={setP("titleHi")} /></Field>
+            <Field label="Hindi text (optional)"><input value={p.bodyHi} maxLength={300} onChange={setP("bodyHi")} /></Field>
+            <Field label="Tap opens">
+              <select value={p.screen} onChange={setP("screen")}>
+                <option value="home">Home</option><option value="product">A product</option><option value="collection">A collection / offer</option><option value="bag">Bag</option><option value="orders">My orders</option>
+              </select>
+            </Field>
+            {["product", "collection"].includes(p.screen) && <Field label="Handle" hint="The product's or collection's handle in Shopify"><input value={p.handle} onChange={setP("handle")} /></Field>}
+            <Field label="Link (optional, https)" hint="Opened when the app can't open the screen"><input value={p.url} onChange={setP("url")} /></Field>
+            <Field label="Image link (optional, https)"><input value={p.image} onChange={setP("image")} /></Field>
+          </div>
+        );
+      })()}
+      {!["email", "push"].includes(c.channel) && (
         <>
           <Field label="Template" hint="Only approved MARKETING templates can be broadcast">
             <select value={c.whatsapp.template ? `${c.whatsapp.template}|${c.whatsapp.language}` : ""} onChange={(e) => {
@@ -741,7 +766,7 @@ function CampaignEditor({ initial, onClose, onSaved }) {
         </>
       )}
       {c.channel === "whatsapp_email" && <h4 className="sec-h">Email (for people not on WhatsApp)</h4>}
-      {c.channel !== "whatsapp" && (
+      {!["whatsapp", "push"].includes(c.channel) && (
         <>
           <Field label="Email design" hint="Marketing → Email; opens and clicks are counted. Or leave it and write plain text below.">
             <select value={c.email.template || ""} onChange={(e) => setC({ ...c, email: { ...c.email, template: e.target.value } })}>
@@ -797,11 +822,11 @@ function CampaignView({ id, onClose, onChanged }) {
   return (
     <Modal open wide title={c.name} onClose={onClose}>
       <p>
-        <span className={`pill ${C_STATUS[c.status]}`}>{c.status}</span> <span className="muted small">{c.channel === "whatsapp" ? `WhatsApp · ${c.whatsapp?.template}` : c.channel === "email" ? `Email · ${c.email?.subject}` : `WhatsApp ${c.whatsapp?.template}, else email · ${c.email?.subject}`} · by {c.createdByName} · {when(c.createdAt)}{c.scheduledAt ? ` · send ${when(c.scheduledAt)}` : ""}</span>
+        <span className={`pill ${C_STATUS[c.status]}`}>{c.status}</span> <span className="muted small">{c.channel === "push" ? `App push · ${c.push?.title}` : c.channel === "whatsapp" ? `WhatsApp · ${c.whatsapp?.template}` : c.channel === "email" ? `Email · ${c.email?.subject}` : `WhatsApp ${c.whatsapp?.template}, else email · ${c.email?.subject}`} · by {c.createdByName} · {when(c.createdAt)}{c.scheduledAt ? ` · send ${when(c.scheduledAt)}` : ""}</span>
       </p>
       {c.error && <div className="alert alert-warn">{c.error}</div>}
       <div className="stats-row">
-        {[["recipients", "People"], ["sent", "Sent"], ["delivered", "Delivered"], ["read", "Read"], ["replied", "Replied"], ...(c.channel !== "whatsapp" ? [["opened", "Opened"], ["clicked", "Clicked"]] : []), ["failed", "Failed"], ["skipped", "Skipped"]].map(([k, l]) => (
+        {[["recipients", "People"], ["sent", "Sent"], ["delivered", "Delivered"], ["read", "Read"], ["replied", "Replied"], ...(c.channel === "push" ? [["opened", "Opened"]] : c.channel !== "whatsapp" ? [["opened", "Opened"], ["clicked", "Clicked"]] : []), ["failed", "Failed"], ["skipped", "Skipped"]].map(([k, l]) => (
           <div key={k}><div className="muted small">{l}</div><div className="stat-value">{(t[k] || 0).toLocaleString("en-IN")}</div></div>
         ))}
       </div>
@@ -810,7 +835,7 @@ function CampaignView({ id, onClose, onChanged }) {
           {draft && <button className="btn" onClick={() => setEdit(true)}>Edit</button>}
           {draft && (
             <span className="inline-add">
-              <input value={to} onChange={(e) => setTo(e.target.value)} placeholder={c.channel === "whatsapp" ? "Test to WhatsApp number" : "Test to email"} />
+              <input value={to} onChange={(e) => setTo(e.target.value)} placeholder={c.channel === "push" ? "Test to an app user's phone" : c.channel === "whatsapp" ? "Test to WhatsApp number" : "Test to email"} />
               <button className="btn" disabled={!!busy || !to} onClick={() => act("test", () => api.post(`/marketing/campaigns/${id}/test`, { to }), "Test sent")}>{busy === "test" ? "Sending…" : "Send test"}</button>
             </span>
           )}
@@ -877,7 +902,7 @@ export function Campaigns() {
               {list.map((c) => (
                 <tr key={c._id} onClick={() => setView(c._id)}>
                   <td><strong>{c.name}</strong></td>
-                  <td>{c.channel === "whatsapp" ? "WhatsApp" : "Email"}</td>
+                  <td>{c.channel === "push" ? "App push" : c.channel === "whatsapp" ? "WhatsApp" : "Email"}</td>
                   <td><span className={`pill ${C_STATUS[c.status]}`}>{c.status}</span></td>
                   {["recipients", "sent", "delivered", "read", "replied", "failed"].map((k) => <td key={k} className="num">{(c.totals?.[k] || 0).toLocaleString("en-IN")}</td>)}
                   <td className="small">{when(c.createdAt)}</td>

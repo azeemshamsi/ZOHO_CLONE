@@ -23,6 +23,15 @@ const marketingContactSchema = new mongoose.Schema(
     // Latest consent per channel (history in ConsentLog): { whatsapp: { state, source, at }, email, sms, push }
     consent: { type: mongoose.Schema.Types.Mixed, default: {} },
     pushDevices: { type: Number, default: 0 }, // active app devices
+    // E (app team, 27 Dec 2026): the app on this person's phone, for segments, journey checks and broadcasts
+    app: {
+      installed: Boolean, // a device registered and not reported gone by Expo
+      pushOn: Boolean, // at least one device can receive push
+      lastOpenAt: Date, // latest app registration or app event
+      version: String,
+      language: String, // en | hi
+    },
+    cartSource: { type: String, default: "" }, // latest abandoned cart / checkout: app | website
   },
   { timestamps: true }
 );

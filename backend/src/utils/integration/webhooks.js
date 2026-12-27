@@ -12,7 +12,10 @@ const secrets = require("../secrets");
 const ORDER_EVENTS = ["order.created", "order.updated", "order.shipped", "order.out_for_delivery", "order.delivered", "order.cancelled", "order.rto"];
 const RETURN_EVENTS = ["return.requested", "return.approved", "return.rejected", "return.pickup_booked", "return.picked_up", "return.closed", "return.cancelled"];
 const REVIEW_EVENTS = ["review.created", "review.approved", "review.rejected"];
-const EVENTS = [...ORDER_EVENTS, ...RETURN_EVENTS, ...REVIEW_EVENTS, "ping"];
+// v8.4 (app team request F): push and journey results. Sent only to webhooks that list them by name ("*" doesn't
+// include them), so existing subscribers see nothing new.
+const MARKETING_EVENTS = ["push.sent", "push.delivered", "push.failed", "push.opened", "journey.step_sent"];
+const EVENTS = [...ORDER_EVENTS, ...RETURN_EVENTS, ...REVIEW_EVENTS, ...MARKETING_EVENTS, "ping"];
 const RETRY_MIN = [1, 5, 15, 60, 180, 360, 720, 1440];
 
 /* ---------- where webhooks may go: public HTTPS only ---------- */
@@ -44,7 +47,8 @@ async function checkUrl(url) {
 /* ---------- queue ---------- */
 async function enqueue(org, event, data) {
   const hooks = await AppWebhook.find({ organization: org, active: true }).lean();
-  const to = hooks.filter((h) => !h.events?.length || h.events.includes(event) || h.events.includes("*"));
+  const named = MARKETING_EVENTS.includes(event);
+  const to = hooks.filter((h) => h.events?.includes(event) || (!named && (!h.events?.length || h.events.includes("*"))));
   if (!to.length) return 0;
   const eventId = `evt_${crypto.randomBytes(12).toString("hex")}`;
   const payload = { id: eventId, event, created_at: new Date().toISOString(), data };
@@ -121,4 +125,4 @@ function start() {
   require("./events").listen();
 }
 
-module.exports = { EVENTS, ORDER_EVENTS, RETURN_EVENTS, REVIEW_EVENTS, checkUrl, enqueue, sign, tick, deliver, start, privateIp };
+module.exports = { MARKETING_EVENTS, EVENTS, ORDER_EVENTS, RETURN_EVENTS, REVIEW_EVENTS, checkUrl, enqueue, sign, tick, deliver, start, privateIp };

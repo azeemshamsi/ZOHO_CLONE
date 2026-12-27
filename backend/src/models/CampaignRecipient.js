@@ -21,6 +21,7 @@ const recipientSchema = new mongoose.Schema(
     clickedAt: Date,
     clicks: { type: Number, default: 0 },
     links: { type: [String], default: undefined },
+    pushIds: { type: [mongoose.Schema.Types.ObjectId], default: undefined }, // I: the app pushes sent (PushMessage)
   },
   { timestamps: true }
 );
