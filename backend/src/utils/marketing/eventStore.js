@@ -34,7 +34,7 @@ const ORDER_KINDS = {
   order_delivered: "Delivered",
   order_rto: "Returned to origin (RTO)",
 };
-const OTHER_KINDS = { checkout_abandoned_web: "Abandoned checkout (website)", return_event: "Return update" };
+const OTHER_KINDS = { checkout_abandoned_web: "Abandoned checkout (website)", return_event: "Return update", back_in_stock: "Product back in stock (a shopper had asked)" };
 const APP_MAX_AGE = 3 * 24 * HOUR;
 const APP_ONE_PER = 48 * HOUR;
 
@@ -55,7 +55,7 @@ function flat(v, depth = 0) {
  * Write one event. Returns { status: "accepted" | "duplicate", event }.
  * A duplicate (same uniqueId) returns the stored event unchanged.
  */
-async function record(org, { kind, source = "", uniqueId, phone, email, name, order, orderName, value, props, at = new Date(), state = "accepted", reason = "" }) {
+async function record(org, { kind, source = "", uniqueId, phone, deviceId, email, name, order, orderName, value, props, at = new Date(), state = "accepted", reason = "" }) {
   if (!kind || !uniqueId) throw new Error("An event needs a kind and a unique id");
   const doc = {
     organization: org,
@@ -63,6 +63,7 @@ async function record(org, { kind, source = "", uniqueId, phone, email, name, or
     source,
     uniqueId: String(uniqueId).slice(0, 200),
     phone: last10(phone),
+    deviceId: String(deviceId || "").trim().slice(0, 200),
     email: cleanEmail(email),
     name: String(name || "").slice(0, 120),
     ...(order ? { order } : {}),
@@ -87,11 +88,21 @@ async function record(org, { kind, source = "", uniqueId, phone, email, name, or
     await require("./contacts")
       .upsertContact(org, { phone: doc.phone, email: doc.email, name: doc.name, source: source === "app" ? "app" : source === "cashfree" ? "checkout" : "order", eventAt: at, ...(kind === "signed_up" ? { appSignedUpAt: at } : {}) })
       .catch((e) => console.error(`[events] contact: ${e.message}`));
+  // E: app use and where the last cart was left
+  if (doc.phone && (source === "app" || kind === "checkout_abandoned_web")) {
+    const set = { ...(source === "app" ? { "app.installed": true, "app.lastOpenAt": at } : {}), ...(["cart_abandoned", "checkout_abandoned", "payment_failed"].includes(kind) && source === "app" ? { cartSource: "app" } : {}), ...(kind === "checkout_abandoned_web" ? { cartSource: "website" } : {}) };
+    await require("../../models/MarketingContact").updateOne({ organization: org, phone: doc.phone }, { $set: set }).catch(() => {});
+  }
   // M5: store credit rules earn / cancel on accepted order events (never blocks recording).
   if (state === "accepted")
     await require("./credits")
       .onEvent(ev)
       .catch((e) => console.error(`[store credit] ${kind}: ${e.message}`));
+  // H: a back-in-stock request is watched until the stock returns
+  if (state === "accepted" && kind === "back_in_stock_request")
+    await require("./backInStock")
+      .fromRequest(ev)
+      .catch((e) => console.error(`[back in stock] request: ${e.message}`));
   // M2: builder journeys start / end on accepted events (never blocks recording).
   if (state === "accepted")
     await require("./flows")
@@ -117,15 +128,30 @@ async function fromApp(org, e, now = Date.now()) {
   const at = new Date(e.occurred_at);
   if (now - at.getTime() > APP_MAX_AGE) return { status: "too_old", event: null };
   const phone = last10(e.phone);
-  const recent = await MarketingEvent.findOne({ organization: org, kind: e.kind, phone, state: "accepted", at: { $gt: new Date(at.getTime() - APP_ONE_PER) } }).lean();
+  const deviceId = String(e.device_id || "").trim();
+  // A: the same device with a phone now → its earlier events and waiting journeys get the phone
+  if (phone && deviceId) await require("./push").attachPhone(org, deviceId, phone).catch(() => {});
+  // One per kind per person: by phone, else by the app install
+  const who = phone ? { phone } : { deviceId };
+  const recent = await MarketingEvent.findOne({ organization: org, kind: e.kind, ...who, state: "accepted", at: { $gt: new Date(at.getTime() - APP_ONE_PER) } }).lean();
   const suppressed = !APP_ANY_TIME.has(e.kind) && recent && Math.abs(new Date(recent.at).getTime() - at.getTime()) < APP_ONE_PER;
   const props = { ...(e.data || {}) };
-  const r = await record(org, { kind: e.kind, source: "app", uniqueId, phone, email: e.email, name: e.name, value: e.data?.value, props, at, state: suppressed ? "suppressed" : "accepted", reason: suppressed ? "one_per_48h" : "" });
+  const r = await record(org, { kind: e.kind, source: "app", uniqueId, phone, deviceId, email: e.email, name: e.name, value: e.data?.value, props, at, state: suppressed ? "suppressed" : "accepted", reason: suppressed ? "one_per_48h" : "" });
   if (r.status === "duplicate") return r;
   if (suppressed) return { status: "suppressed", event: r.event };
   // A tapped notification: marked opened on the message (results per step / campaign)
   if (e.kind === "push_opened" && /^[a-f0-9]{24}$/i.test(String(e.data?.push_id || ""))) {
-    await require("../../models/PushMessage").updateOne({ _id: e.data.push_id, organization: org, openedAt: null }, { $set: { openedAt: at } }).catch(() => {});
+    const PM = require("../../models/PushMessage");
+    const u = await PM.updateOne({ _id: e.data.push_id, organization: org, openedAt: null }, { $set: { openedAt: at } }).catch(() => null);
+    if (u?.modifiedCount) {
+      const m = await PM.findById(e.data.push_id).lean().catch(() => null);
+      if (m) require("./push").hook(org, "push.opened", m, { opened_at: at.toISOString() });
+      // I: a broadcast's recipient shows opened
+      if (m && String(m.source || "").startsWith("campaign:")) {
+        await require("../../models/CampaignRecipient").updateOne({ pushIds: m._id, openedAt: null }, { $set: { openedAt: at }, $inc: { opens: 1 } }).catch(() => {});
+        await require("./campaigns").bumpTotals(String(m.source).slice(9)).catch(() => {});
+      }
+    }
   }
   // Sign-up: the app's consent answers go into the consent history.
   if (e.kind === "signed_up" && e.consent) {

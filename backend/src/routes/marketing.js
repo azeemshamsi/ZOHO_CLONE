@@ -550,7 +550,7 @@ router.post(
 
 /* ---------- audiences + campaigns ---------- */
 const audienceJoi = Joi.object({
-  source: Joi.string().valid("orders", "customers", "both").default("orders"),
+  source: Joi.string().valid("orders", "customers", "both", "app").default("orders"),
   lastDays: Joi.number().integer().min(0).allow(null),
   notSinceDays: Joi.number().integer().min(0).allow(null),
   states: Joi.array().items(Joi.string()).max(40),
@@ -566,14 +566,22 @@ const audienceJoi = Joi.object({
   consent: Joi.string().valid("subscribed", "any").default("any"), // owner (23 Dec 2026): everyone not opted out
   rfm: Joi.array().items(Joi.string().valid(...Object.keys(require("../utils/marketing/audience").RFM_GROUPS))).max(8),
   segment: Joi.string().hex().length(24).allow(""),
+  // E: app fields
+  app: Joi.string().valid("", "installed", "push_on", "none"),
+  language: Joi.string().valid("", "en", "hi"),
+  cartSource: Joi.string().valid("", "app", "website"),
 });
 
 const mask = (s) => (/@/.test(s) ? s.replace(/^(.).*?(.)@/, "$1•••$2@") : String(s).replace(/^(\d+)(\d{4})$/, (m, a, b) => `${a.slice(0, 2)}${"•".repeat(Math.max(0, a.length - 2))}${b}`));
 router.post(
   "/audience/preview",
   ah(async (req, res) => {
-    const d = validate(Joi.object({ channel: Joi.string().valid("whatsapp", "email", "whatsapp_email").required(), audience: audienceJoi.default({}) }), req.body);
+    const d = validate(Joi.object({ channel: Joi.string().valid("whatsapp", "email", "whatsapp_email", "push").required(), audience: audienceJoi.default({}) }), req.body);
     if (!d.audience.segment) delete d.audience.segment;
+    if (d.channel === "push") {
+      const list = await require("../utils/marketing/campaigns").pushAudience({ organization: req.org, audience: d.audience });
+      return res.send({ count: list.length, excluded: { consent: 0, optedOut: 0 }, consentRecords: 1, matchedBeforeConsent: list.length, sample: list.slice(0, 8).map((c) => ({ name: c.name, to: String(c.to).startsWith("device:") ? "app user (no phone)" : mask(c.to), orders: c.vars.orders, spend: c.vars.spend })) });
+    }
     if (d.channel === "whatsapp_email") {
       const list = await require("../utils/marketing/campaigns").audienceOf({ organization: req.org, channel: d.channel, audience: d.audience });
       const wa = list.filter((x) => x.channel === "whatsapp").length;
@@ -586,8 +594,9 @@ router.post(
 
 const campaignJoi = Joi.object({
   name: Joi.string().trim().max(120).required(),
-  channel: Joi.string().valid("whatsapp", "email", "whatsapp_email").required(),
+  channel: Joi.string().valid("whatsapp", "email", "whatsapp_email", "push").required(),
   window: Joi.boolean().default(true),
+  push: Joi.object({ title: Joi.string().allow("").max(120), body: Joi.string().allow("").max(1000), titleHi: Joi.string().allow("").max(120), bodyHi: Joi.string().allow("").max(1000), screen: Joi.string().allow("").valid("", "home", "order", "orders", "bag", "product", "collection", "return"), handle: Joi.string().allow("").max(255), url: Joi.string().allow("").uri({ scheme: ["https"] }).max(1000), image: Joi.string().allow("").uri({ scheme: ["https"] }).max(1000) }),
   audience: audienceJoi.default({}),
   whatsapp: Joi.object({ template: Joi.string().allow(""), language: Joi.string().allow(""), params: Joi.array().items(Joi.string().allow("")).max(10), headerParam: Joi.string().allow(""), headerMediaUrl: Joi.string().allow("").uri({ scheme: ["https"] }), headerFormat: Joi.string().allow("").valid("", "TEXT", "IMAGE", "VIDEO", "DOCUMENT") }),
   email: Joi.object({ subject: Joi.string().allow("").max(200), body: Joi.string().allow("").max(20000), template: Joi.string().hex().length(24).allow("", null) }),
@@ -647,11 +656,15 @@ router.delete(
 );
 
 function checkReady(c) {
+  if (c.channel === "push") {
+    if (!c.push?.title || !c.push?.body) throw new HttpError(400, "Write the push title and text");
+    return;
+  }
   if (c.channel !== "email" && !c.whatsapp?.template) throw new HttpError(400, "Choose a WhatsApp template");
   if (c.channel !== "whatsapp" && !c.email?.template && (!c.email?.subject || !c.email?.body)) throw new HttpError(400, "Pick an email design, or write the email subject and message");
 }
 async function checkTemplate(c) {
-  if (c.channel === "email") return;
+  if (["email", "push"].includes(c.channel)) return;
   const t = await WaTemplate.findOne({ organization: c.organization, name: c.whatsapp.template, language: c.whatsapp.language || "en" }).lean();
   if (!t) throw new HttpError(400, "That template isn't synced — press “Sync templates” on Marketing → Automations");
   if (t.status !== "APPROVED") throw new HttpError(400, `The template is ${t.status}, not approved`);

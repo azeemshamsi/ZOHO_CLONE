@@ -4,7 +4,8 @@
  * Amazon orders only for buyers who gave WhatsApp consent themselves (Amazon doesn't allow marketing otherwise).
  *
  * a: { source: orders|customers|both, lastDays, notSinceDays, states[], cities[], skus[], products[], payment,
- *      minOrders, maxOrders, minSpend, maxSpend, tags[], consent: subscribed|any }
+ *      minOrders, maxOrders, minSpend, maxSpend, tags[], consent: subscribed|any,
+ *      app: installed|push_on|none, language: en|hi, cartSource: app|website }   (E: from the marketing contact)
  */
 const ShopifyOrder = require("../../models/ShopifyOrder");
 const Customer = require("../../models/Customer");
@@ -120,7 +121,26 @@ function matches(c, a, now = Date.now()) {
   if (tags.length && !tags.some((t) => [...c.tags].some((x) => x === t))) return false;
   const groups = list(a.rfm);
   if (groups.length && !groups.includes(c.rfm?.group)) return false;
+  // E: the app on their phone
+  const app = c.app || {};
+  if (a.app === "installed" && !app.installed) return false;
+  if (a.app === "push_on" && !app.pushOn) return false;
+  if (a.app === "none" && app.installed) return false;
+  if (a.language && app.language !== a.language) return false;
+  if (a.cartSource && c.cartSource !== a.cartSource) return false;
   return true;
+}
+
+// E: app fields of the marketing contacts (the campaign's company and the store's), by phone
+async function appFields(orgs) {
+  const MarketingContact = require("../../models/MarketingContact");
+  const rows = await MarketingContact.find({ organization: { $in: orgs }, $or: [{ "app.installed": true }, { cartSource: { $ne: "" } }] }, { phone: 1, app: 1, cartSource: 1 }).lean();
+  const m = new Map();
+  for (const r of rows) {
+    const had = m.get(r.phone) || {};
+    m.set(r.phone, { app: { ...(had.app || {}), ...Object.fromEntries(Object.entries(r.app || {}).filter(([, v]) => v !== "" && v != null)) }, cartSource: r.cartSource || had.cartSource || "" });
+  }
+  return m;
 }
 
 // Consent: "subscribed" = Shopify says SUBSCRIBED (email marketing for email, SMS marketing for WhatsApp);
@@ -176,6 +196,10 @@ async function build(org, channel, a0 = {}, { now = Date.now() } = {}) {
     }
   }
   addRfm(contacts, now);
+  if (a.app || a.language || a.cartSource) {
+    const m = await appFields([...new Set([String(org), String(storeOrg)])]);
+    for (const c of contacts) Object.assign(c, m.get(c.phone10 || "") || {});
+  }
   if (members) {
     // only the list's people; anyone on the list without orders still gets the message
     const keyOf = (m) => (channel === "whatsapp" ? last10(m.phone) : cleanEmail(m.email));
