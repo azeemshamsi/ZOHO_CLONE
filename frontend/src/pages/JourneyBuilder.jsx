@@ -2,6 +2,7 @@
 // exits, steps (wait, WhatsApp, app push, email, order tag, branch), quiet hours, frequency cap. A journey is
 // edited while it's a draft or paused, switched on when every step is filled in, and archived (never deleted).
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import api, { errMsg } from "../lib/api";
 import { PageHeader, Spinner, Modal, Field, toast } from "../components/ui";
 import { useAuth } from "../lib/auth";
@@ -10,7 +11,9 @@ import { can } from "../components/Layout";
 const STATUS = { draft: ["Draft", "status-draft"], active: ["On", "status-paid"], paused: ["Paused", "status-overdue"], archived: ["Archived", "status-void"] };
 const STEP = { wait: "Wait", whatsapp: "WhatsApp", push: "App push", email: "Email", tag: "Tag the order", branch: "Check & branch" };
 const ENTRY = { once_per_order: "Once per order", once_per_contact: "Once per person", every_time: "Every time" };
-const SCREENS = { order: "Order", return: "Return", cart: "Cart", product: "Product", collection: "Collection / offer", home: "Home" };
+const CLASSIC = { welcome: "Welcome (first order)", winback: "Winback", delivered: "Delivered & cashback" };
+const CLASSIC_WHEN = { welcome: "A buyer's first store order", winback: "Every store order (a newer one restarts it)", delivered: "Store order delivered" };
+const SCREENS = { order: "Order", orders: "My orders", bag: "Bag (cart / checkout)", product: "Product", collection: "Collection / offer", return: "Return", home: "Home" };
 
 function minutesText(m) {
   m = Number(m) || 0;
@@ -52,6 +55,12 @@ function StepEditor({ s, i, n, meta, templates, onChange, onMove, onRemove, read
             </select>
           </div>
         )}
+        {["whatsapp", "push", "email"].includes(s.type) && (
+          <label className="small" style={{ display: "block", marginBottom: 6 }}>
+            <input type="checkbox" checked={!!s.onlyIfNotReached} onChange={(e) => set("onlyIfNotReached", e.target.checked)} /> Only if an earlier message in this journey didn't reach them
+            <span className="muted"> (push counts as reached when the phone got it; WhatsApp / email when sent)</span>
+          </label>
+        )}
         {s.type === "whatsapp" && (
           <>
             <Field label="Approved template">
@@ -83,11 +92,14 @@ function StepEditor({ s, i, n, meta, templates, onChange, onMove, onRemove, read
           <>
             <Field label="Title" hint="{{first_name}}, {{order_no}}, {{store_name}} are filled in"><input value={s.title || ""} maxLength={120} onChange={(e) => set("title", e.target.value)} /></Field>
             <Field label="Text"><input value={s.body || ""} maxLength={300} onChange={(e) => set("body", e.target.value)} /></Field>
+            <Field label="Hindi title (optional)" hint="Phones whose app is in Hindi get these words; empty → the English ones"><input value={s.titleHi || ""} maxLength={120} onChange={(e) => set("titleHi", e.target.value)} /></Field>
+            <Field label="Hindi text (optional)"><input value={s.bodyHi || ""} maxLength={300} onChange={(e) => set("bodyHi", e.target.value)} /></Field>
             <Field label="Opens">
-              <select value={s.screen || "home"} onChange={(e) => set("screen", e.target.value)}>
+              <select value={s.screen === "cart" ? "bag" : s.screen || "home"} onChange={(e) => set("screen", e.target.value)}>
                 {Object.entries(SCREENS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
               </select>
             </Field>
+            {["product", "collection"].includes(s.screen) && <Field label="Handle" hint="Empty → the product from the shopper's event (back in stock, cart)"><input value={s.handle || ""} onChange={(e) => set("handle", e.target.value)} /></Field>}
             {s.screen === "collection" && <Field label="Page link"><input value={s.url || ""} onChange={(e) => set("url", e.target.value)} /></Field>}
             <Field label="Website push opens (optional)" hint="Also sent to browsers signed up on your website with this phone. https link; {{tracking_link}} works too.">
               <input value={s.webUrl || ""} onChange={(e) => set("webUrl", e.target.value)} placeholder="https://woodentwist.com/cart" />
@@ -233,12 +245,13 @@ function Editor({ id, meta, templates, onClose, onChanged, writable }) {
           </label>
         ))}
       </div>
+      {meta.shopStops?.[j.trigger.kind] && <p className="small muted">Also ends on its own (shopping reminders stop each other): {meta.shopStops[j.trigger.kind].map((k) => meta.kinds[k] || k).join(", ")}.</p>}
       <div className="label-sm" style={{ marginTop: 12 }}>Steps</div>
       {j.steps.map((s, i) => (
         <div key={i}>
           <StepEditor s={s} i={i} n={j.steps.length} meta={meta} templates={templates} readOnly={!editable} onChange={(x) => setStep(i, x)} onMove={(d) => move(i, d)} onRemove={() => set("steps", j.steps.filter((_, y) => y !== i))} />
           {j.perStep?.[i] && (j.perStep[i].sent + j.perStep[i].failed + j.perStep[i].skipped > 0) && (
-            <div className="small muted" style={{ margin: "-4px 0 8px 12px" }}>Sent {j.perStep[i].sent} · failed {j.perStep[i].failed} · skipped {j.perStep[i].skipped}</div>
+            <div className="small muted" style={{ margin: "-4px 0 8px 12px" }}>Sent {j.perStep[i].sent}{j.perStep[i].delivered ? ` · delivered ${j.perStep[i].delivered}` : ""}{j.perStep[i].opened ? ` · opened ${j.perStep[i].opened}` : ""} · failed {j.perStep[i].failed} · skipped {j.perStep[i].skipped}{Object.keys(j.perStep[i].why || {}).length ? ` (${Object.entries(j.perStep[i].why).map(([k, n]) => `${k}: ${n}`).join(", ")})` : ""}</div>
           )}
         </div>
       ))}
@@ -317,14 +330,16 @@ export default function JourneyBuilder() {
   };
   const saveCap = () => api.put("/marketing/flows/cap", cap).then(() => toast("Daily limit saved")).catch((e) => toast(errMsg(e), "error"));
   if (!meta || !list) return <Spinner />;
+  // One list (owner, 27 Dec 2026): the classic journeys that are on show here too, and a ready-made journey already
+  // in the list (or done by a classic one) isn't offered again.
+  const classicOn = Object.entries(meta.classic).filter(([, on]) => on);
+  const taken = new Set([...list.filter((j) => j.status !== "archived" && j.starter).map((j) => j.starter), ...classicOn.map(([k]) => k).filter((k) => k !== "delivered")]);
   return (
     <div>
       <PageHeader title="Journey builder" subtitle="Messages that follow what a shopper does: order placed, shipped, delivered, app sign-up… Each one starts as a draft and sends nothing until you switch it on.">
         {writable && <button className="btn btn-primary" onClick={() => setPick(true)}>New Journey</button>}
       </PageHeader>
-      {Object.entries(meta.classic).some(([, on]) => on) && (
-        <p className="alert alert-info">Classic journeys still on: {Object.entries(meta.classic).filter(([, on]) => on).map(([k]) => k).join(", ")} (Marketing → Journeys). A journey here made from the same starter can only be switched on once the classic one is off.</p>
-      )}
+
       <div className="card" style={{ padding: 12, marginBottom: 12 }}>
         <div className="label-sm">Daily limit per person (marketing journeys; order updates don't count)</div>
         <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
@@ -334,13 +349,21 @@ export default function JourneyBuilder() {
           <span className="small muted">Over the limit: the message waits for the next day (up to 3 times), then is skipped.</span>
         </div>
       </div>
-      {!list.length ? (
+      {!list.length && !classicOn.length ? (
         <p className="muted">No journeys yet. Start from one of the ready-made ones: New Journey.</p>
       ) : (
         <div className="table-wrap">
           <table className="table">
             <thead><tr><th>Journey</th><th>Starts when</th><th>Status</th><th className="num">In it</th><th className="num">Sent</th><th className="num">Failed / skipped</th></tr></thead>
             <tbody>
+              {classicOn.map(([k]) => (
+                <tr key={`classic-${k}`}>
+                  <td><b>{CLASSIC[k]}</b> <span className="small muted">· classic</span><div className="small muted">WhatsApp series — settings in <Link to="/marketing/journeys">Journeys (classic)</Link></div></td>
+                  <td className="small">{CLASSIC_WHEN[k]}</td>
+                  <td><span className="status status-paid">On</span></td>
+                  <td className="num">—</td><td className="num">—</td><td className="num">—</td>
+                </tr>
+              ))}
               {list.map((j) => (
                 <tr key={j._id} style={{ cursor: "pointer" }} onClick={() => setOpen(j._id)}>
                   <td><b>{j.name}</b><div className="small muted">{j.steps.map((s) => (s.type === "wait" ? `wait ${minutesText(s.minutes)}` : STEP[s.type])).join(" → ")}</div></td>
@@ -360,7 +383,7 @@ export default function JourneyBuilder() {
           {[true, false].map((launch) => (
             <div key={String(launch)}>
               <div className="label-sm" style={{ marginTop: 8 }}>{launch ? "Launch set" : "More"}</div>
-              {meta.starters.filter((s) => s.launch === launch).map((s) => (
+              {meta.starters.filter((s) => s.launch === launch && !taken.has(s.key)).map((s) => (
                 <button key={s.key} className="card" style={{ display: "block", width: "100%", textAlign: "left", padding: 10, marginBottom: 6, cursor: "pointer" }} onClick={() => create(s.key)}>
                   <b>{s.name}</b>
                   <div className="small muted">{s.about}</div>
@@ -368,6 +391,7 @@ export default function JourneyBuilder() {
               ))}
             </div>
           ))}
+          {taken.size > 0 && <p className="small muted" style={{ marginTop: 8 }}>Not shown because you already have them (in the list above): {meta.starters.filter((s) => taken.has(s.key)).map((s) => s.name).join(", ")}. Open that one instead of making a second.</p>}
         </Modal>
       )}
       {open && <Editor id={open} meta={meta} templates={templates} writable={writable} onClose={() => setOpen(null)} onChanged={load} />}

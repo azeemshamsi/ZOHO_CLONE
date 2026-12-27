@@ -6,6 +6,8 @@ For the app side. **No keys in this file.** Everything below was run against the
 
 **Version 7 (8 Dec 2026)** — returns phase **R4** on test (inwarding, quality check, damaged stock, missing claims, credit note after QC) and **"Refund instead"**. API additions only (§10). No error code changed. Report: `REPORT_R4.md`.
 
+**Version 8.2 (27 Dec 2026)** — your journeys request, batch 1–2 (on test): new event kinds `payment_failed`, `cart_cleared`, `push_opened`; `language` on `/push-devices`; every push carries `data.order_number` (orders) and `data.push_id`; screen names `order`, `orders`, `bag`, `product`, `collection` (`handle`), `return`, or a plain `url`. Additions only (§10).
+
 **Version 8.1 (19 Dec 2026)** — push taps: `data.screen` values agreed with the owner (§ Marketing events and push devices). Events older than 3 years move to an archive (no API change).
 
 **Version 6 (6 Dec 2026)** — returns phase **R3** on test (courier pickup on the return record, pickup slip, screens for reason settings and product rules) and the fixes from your reply of 5 Dec. API additions only (§10). **Error codes are now listed in §13**, with every change marked. Report: `REPORT_R3.md`.
@@ -2538,6 +2540,14 @@ Make more with `POST /sandbox/orders` and move them with `POST /sandbox/orders/{
 OrdexaGo → Store → **Customer App → API keys** → **Switch off** on the key. It stops working on the next request (401 `key_disabled`). To rotate without downtime: **Replace** creates a new key (shown once) and switches the old one off at the same moment — give the new one to the app side first if you need overlap, by creating a second key, then switch the old one off. Webhooks can be switched off in the **Webhooks** tab.
 
 ## 10. What changed in the API
+
+**Version 8.2 (27 Dec 2026): app journeys request — additions only**
+- `POST /events`: new kinds `payment_failed` (data `order_number`, `items`, `value`, `currency`, `payment_method`, `url`), `cart_cleared` and `push_opened` (data `push_id`, `kind`, `journey_id`, `campaign_id`). `cart_cleared` and `push_opened` are never "suppressed" by the one-per-48-hours rule. `data.product.handle` is accepted.
+- Shopping reminders stop each other on OrdexaGo's side, even in the middle of a wait: a checkout stops the cart reminder; a failed payment stops checkout; `cart_cleared` or an order stops all of them.
+- `POST /push-devices`: optional `language` (`en` / `hi`), returned on `PushDevice`. Journey pushes use the Hindi words for `hi` devices when the owner wrote them.
+- Every OrdexaGo push's `data` now has `push_id` (send it back in `push_opened`), and order pushes have `order_number` (e.g. `#200128`). Screens: `order`, `orders`, `bag` (OrdexaGo sends `bag` where it used to send `cart`), `product` / `collection` with `handle`, `return` with `return_id`, or only `url`.
+- New order pushes (each behind its own owner switch): `delivery_attempted` (once per failed attempt, up to 3), `cancelled`; return pushes (`screen: "return"`, kind `return_accepted` / `return_picked_up` / `return_refunded`); store credit pushes (kind `store_credit_added` / `store_credit_expiring`).
+- Nothing removed or renamed.
 
 **Version 8 (11 Dec 2026): marketing Milestone 1 — additions only**
 - New `POST /events` (`signed_up`, `cart_abandoned`, `checkout_abandoned`, `back_in_stock_request`) with the agreed rules: unique id, nothing older than 3 days, one per kind per phone per 48 h (§5 "Marketing events and push devices").

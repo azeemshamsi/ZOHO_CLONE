@@ -14,6 +14,7 @@ const pushDeviceSchema = new mongoose.Schema(
     platform: { type: String, default: "" }, // ios | android
     deviceId: { type: String, default: "" },
     appVersion: { type: String, default: "" },
+    language: { type: String, default: "" }, // en | hi — journeys pick the Hindi or English message
     active: { type: Boolean, default: true },
     offReason: { type: String, default: "" }, // app_disabled, DeviceNotRegistered, replaced
     offAt: Date,

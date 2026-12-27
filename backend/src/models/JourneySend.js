@@ -15,9 +15,10 @@ const journeySendSchema = new mongoose.Schema(
     channel: { type: String, default: "" }, // whatsapp | push | email
     phone: { type: String, default: "" },
     transactional: { type: Boolean, default: false },
-    status: { type: String, default: "sending" }, // sending · sent · failed · skipped · sandbox
+    status: { type: String, default: "sending" }, // sending · sent · delivered (push receipt ok) · failed · skipped · sandbox
     error: { type: String, default: "" },
     externalId: { type: String, default: "" },
+    pushIds: { type: [mongoose.Schema.Types.ObjectId], default: undefined }, // the app pushes (PushMessage) this step sent
     // M6 email tracking
     openedAt: Date,
     opens: { type: Number, default: 0 },

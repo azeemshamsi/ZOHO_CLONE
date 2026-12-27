@@ -51,6 +51,7 @@ function listen() {
 async function returnEvent(r, event) {
   const { numId: n } = require("./serialize");
   await require("../marketing/eventStore").fromReturn(r, event).catch((e) => console.error(`[events] return: ${e.message}`));
+  await require("../marketing/orderPush").returnPush(r, event).catch((e) => console.error(`[return push] ${e.message}`));
   const last = (r.history || [])[r.history.length - 1];
   await enqueue(r.organization, event, {
     return_id: String(r._id),

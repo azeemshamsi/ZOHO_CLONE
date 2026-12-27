@@ -12,7 +12,11 @@ const EVS = require("../src/utils/marketing/eventStore");
 test("push tap: known screen with its id; missing id or unknown screen opens home", () => {
   assert.deepEqual(tapData({ screen: "order", order_id: "o1" }), { screen: "order", order_id: "o1" });
   assert.equal(tapData({ screen: "return" }).screen, "home");
-  assert.equal(tapData({ screen: "cart" }).screen, "cart");
+  assert.equal(tapData({ screen: "cart" }).screen, "bag", "the app calls it bag");
+  assert.equal(tapData({ screen: "checkout" }).screen, "bag");
+  assert.equal(tapData({ screen: "order", order_number: "#200128" }).screen, "order");
+  assert.equal(tapData({ screen: "product", handle: "tray" }).screen, "product");
+  assert.equal(tapData({ screen: "wallet", url: "https://woodentwist.com/x" }).screen, undefined, "a plain url link");
   assert.equal(tapData({ screen: "product", sku: "AFR1" }).screen, "product");
   assert.equal(tapData({ screen: "wallet" }).screen, "home");
   assert.equal(tapData({ kind: "test" }).screen, "home");

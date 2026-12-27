@@ -67,10 +67,10 @@ const STARTERS = {
   post_purchase: {
     launch: true,
     name: "Post-purchase follow-up",
-    about: "3 days after delivery: how was it? (with your Google review link). Not if it came back.",
+    about: "3 days after delivery: how was it? An app push asking for a review (opens the order), then WhatsApp with your Google review link only if the push didn't reach them. Not if it came back.",
     trigger: { kind: "order_delivered", entry: "once_per_order" },
     exits: ["order_rto", "return_event"],
-    steps: [{ type: "wait", label: "Wait 3 days", minutes: 3 * D }, { type: "branch", label: "Returned?", test: "returned", yes: 0, no: 3 }, wa("How was it? (review link)", ["customer_name", "order_no"])],
+    steps: [{ type: "wait", label: "Wait 3 days", minutes: 3 * D }, { type: "branch", label: "Returned?", test: "returned", yes: 0, no: 3 }, { type: "push", label: "Review push", title: "How do you like your order?", body: "Tap to rate it — it takes 10 seconds", screen: "order" }, { ...wa("How was it? (review link)", ["customer_name", "order_no"]), onlyIfNotReached: true }],
   },
   welcome: {
     launch: true,
@@ -108,17 +108,24 @@ const STARTERS = {
   // M3: app cart and checkout reminders (website checkouts keep the Cashfree reminders, Marketing → Abandoned carts).
   app_cart: {
     name: "App cart reminder",
-    about: "Items left in the app cart: a push after 10 minutes, WhatsApp the next day. Ends when they order. Needs the switch “App events can start messages”.",
+    about: "Items left in the app cart: a push after 10 minutes, WhatsApp the next day. Ends when they start checkout, pay, empty the cart or order. Needs the switch “App events can start messages”.",
     trigger: { kind: "cart_abandoned", entry: "every_time", reentryDays: 2 },
-    exits: ["order_placed"],
-    steps: [{ type: "wait", label: "Wait 10 minutes", minutes: 10 }, { type: "push", label: "Cart push", title: "Still thinking it over?", body: "Your cart is waiting for you", screen: "cart" }, { type: "wait", label: "Wait 1 day", minutes: D }, wa("Cart reminder", ["customer_name"])],
+    exits: ["checkout_abandoned", "payment_failed", "cart_cleared", "order_placed"],
+    steps: [{ type: "wait", label: "Wait 10 minutes", minutes: 10 }, { type: "push", label: "Cart push", title: "Still thinking it over?", body: "Your cart is waiting for you", screen: "bag" }, { type: "wait", label: "Wait 1 day", minutes: D }, wa("Cart reminder", ["customer_name"])],
   },
   app_checkout: {
     name: "App checkout reminder",
-    about: "Started paying in the app but didn't finish: a push after 10 minutes, WhatsApp 2 hours later. Ends when they order.",
+    about: "Started checkout in the app but didn't finish: a push after 10 minutes, WhatsApp 2 hours later. Stops the cart reminder; ends when a payment fails (that reminder takes over), the cart is emptied or they order.",
     trigger: { kind: "checkout_abandoned", entry: "every_time", reentryDays: 2 },
-    exits: ["order_placed"],
-    steps: [{ type: "wait", label: "Wait 10 minutes", minutes: 10 }, { type: "push", label: "Checkout push", title: "Your order isn't placed yet", body: "Finish checkout in one tap", screen: "cart" }, { type: "wait", label: "Wait 2 hours", minutes: 2 * H }, wa("Checkout reminder", ["customer_name"])],
+    exits: ["payment_failed", "cart_cleared", "order_placed"],
+    steps: [{ type: "wait", label: "Wait 10 minutes", minutes: 10 }, { type: "push", label: "Checkout push", title: "Your order isn't placed yet", body: "Finish checkout in one tap", screen: "bag" }, { type: "wait", label: "Wait 2 hours", minutes: 2 * H }, wa("Checkout reminder", ["customer_name"])],
+  },
+  app_payment_failed: {
+    name: "App payment not completed",
+    about: "An online payment (card / UPI) started in the app didn't complete: a push at once, WhatsApp an hour later. Stops the cart and checkout reminders; ends when they order or empty the cart.",
+    trigger: { kind: "payment_failed", entry: "every_time", reentryDays: 2 },
+    exits: ["cart_cleared", "order_placed"],
+    steps: [{ type: "push", label: "Payment push", title: "Your payment didn't go through", body: "Your order is saved — tap to pay again", screen: "bag" }, { type: "wait", label: "Wait 1 hour", minutes: H }, wa("Payment reminder", ["customer_name"])],
   },
   back_in_stock: {
     name: "Back in stock",

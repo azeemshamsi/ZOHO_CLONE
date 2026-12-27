@@ -662,7 +662,15 @@ router.post(
           cart_id: Joi.string().trim().max(200),
           url: Joi.string().trim().uri({ scheme: ["https"] }).max(1000),
           items: Joi.array().items(Joi.object({ sku: Joi.string().trim().allow("").max(100), product_id: Joi.alternatives(Joi.string().max(60), Joi.number()), variant_id: Joi.alternatives(Joi.string().max(60), Joi.number()), title: Joi.string().trim().allow("").max(300), quantity: Joi.number().integer().min(1).max(1000), price: Joi.number().min(0).max(10000000), image: Joi.string().trim().uri({ scheme: ["https"] }).max(1000) })).max(50),
-          product: Joi.object({ sku: Joi.string().trim().allow("").max(100), product_id: Joi.alternatives(Joi.string().max(60), Joi.number()), variant_id: Joi.alternatives(Joi.string().max(60), Joi.number()), title: Joi.string().trim().allow("").max(300), url: Joi.string().trim().uri({ scheme: ["https"] }).max(1000) }),
+          product: Joi.object({ handle: Joi.string().trim().max(255), sku: Joi.string().trim().allow("").max(100), product_id: Joi.alternatives(Joi.string().max(60), Joi.number()), variant_id: Joi.alternatives(Joi.string().max(60), Joi.number()), title: Joi.string().trim().allow("").max(300), url: Joi.string().trim().uri({ scheme: ["https"] }).max(1000) }),
+          // payment_failed
+          order_number: Joi.string().trim().max(60),
+          payment_method: Joi.string().trim().max(40),
+          // push_opened: the push's data (push_id from OrdexaGo's pushes), its kind, journey / campaign
+          push_id: Joi.string().trim().max(60),
+          kind: Joi.string().trim().max(60),
+          journey_id: Joi.string().trim().max(60),
+          campaign_id: Joi.string().trim().max(60),
         }).default({}),
       }),
       req.body
@@ -686,7 +694,7 @@ router.post(
   })
 );
 
-const deviceOut = (d) => ({ id: String(d._id), phone: normPhone(d.phone), platform: d.platform || null, device_id: d.deviceId || null, app_version: d.appVersion || null, active: !!d.active, off_reason: d.offReason || null, last_seen_at: S.iso(d.lastSeenAt), last_sent_at: S.iso(d.lastSentAt), created_at: S.iso(d.createdAt) });
+const deviceOut = (d) => ({ id: String(d._id), phone: normPhone(d.phone), platform: d.platform || null, device_id: d.deviceId || null, app_version: d.appVersion || null, language: d.language || null, active: !!d.active, off_reason: d.offReason || null, last_seen_at: S.iso(d.lastSeenAt), last_sent_at: S.iso(d.lastSentAt), created_at: S.iso(d.createdAt) });
 // Register an Expo push token for the signed-in app user's phone (also used to switch it off: enabled false).
 router.post(
   "/push-devices",
@@ -698,6 +706,7 @@ router.post(
         platform: Joi.string().valid("ios", "android").required(),
         device_id: Joi.string().trim().allow("").max(200),
         app_version: Joi.string().trim().allow("").max(40),
+        language: Joi.string().valid("en", "hi"),
         enabled: Joi.boolean().default(true),
       }),
       req.body
