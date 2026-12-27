@@ -9,7 +9,8 @@ const journeyRunSchema = new mongoose.Schema(
   {
     organization: { type: mongoose.Schema.Types.ObjectId, ref: "Organization", required: true },
     journey: { type: String, required: true }, // welcome | winback | delivered
-    phone: { type: String, required: true }, // last 10 digits
+    phone: { type: String, default: "" }, // last 10 digits ("" for an app user known only by device)
+    deviceId: { type: String, default: "" }, // app users with no phone: app push only; the phone is filled in later
     name: { type: String, default: "" },
     order: { type: mongoose.Schema.Types.ObjectId, ref: "ShopifyOrder" },
     orderName: { type: String, default: "" },
@@ -38,5 +39,6 @@ journeyRunSchema.index({ organization: 1, journey: 1, createdAt: -1 });
 journeyRunSchema.index({ flow: 1, order: 1 });
 journeyRunSchema.index({ flow: 1, phone: 1, createdAt: -1 });
 journeyRunSchema.index({ organization: 1, phone: 1, state: 1 });
+journeyRunSchema.index({ organization: 1, deviceId: 1, state: 1 });
 
 module.exports = mongoose.model("JourneyRun", journeyRunSchema);

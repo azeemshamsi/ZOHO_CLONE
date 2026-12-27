@@ -265,6 +265,9 @@ async function processCart(org, cfg, i, cart, now, storeName, findOrder = (c) =>
   const to = toWa(cart.phone);
   if (!to) return save({ state: "stopped", reason: "No phone number" });
   if (await isOptedOut(org, "whatsapp", to)) return save({ state: "stopped", reason: "Opted out (STOP)" });
+  // J: one reminder across the website and the app — a cart / checkout reminder journey in the app for this number
+  // in the last 48 hours means the website reminders don't start.
+  if (!done.size && (await remindedInApp(org, cart.phone, now))) return save({ state: "stopped", reason: "Already reminded in the app" });
   // Started checkout again? A reminder this number already got for an earlier cart (last 3 days) isn't sent again:
   // the new cart carries on from where the earlier one stopped.
   const earlier = await AbandonedCart.find({ organization: org, phone: cart.phone, cartId: { $ne: cart.cartId }, at: { $gte: new Date(now - MAX_AGE) } }, { sent: 1 }).lean().catch(() => []);
@@ -284,6 +287,17 @@ async function processCart(org, cfg, i, cart, now, storeName, findOrder = (c) =>
   cart.sent = [...(cart.sent || []), entry];
   const left = steps.filter((s) => !done.has(s.idx) && s.idx !== next.idx);
   return save(left.length ? {} : { state: "done" });
+}
+
+async function remindedInApp(org, phone, now) {
+  const JourneyRun = require("../../models/JourneyRun");
+  const ShopifyStore = require("../../models/ShopifyStore");
+  const store = await ShopifyStore.findOne({ organization: org }, { sharedWith: 1 }).lean().catch(() => null);
+  const runs = await JourneyRun.find({ organization: { $in: [org, ...(store?.sharedWith || [])] }, phone, flow: { $exists: true }, createdAt: { $gt: new Date(now - 2 * DAY) } }, { flow: 1 }).lean().catch(() => []);
+  if (!runs.length) return false;
+  const Journey = require("../../models/Journey");
+  const { APP_SHOP } = require("./flows");
+  return (await Journey.find({ _id: { $in: runs.map((r) => r.flow) } }, { "trigger.kind": 1 }).lean()).some((j) => APP_SHOP.includes(j.trigger?.kind));
 }
 
 let running = false;

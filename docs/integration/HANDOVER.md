@@ -6,6 +6,10 @@ For the app side. **No keys in this file.** Everything below was run against the
 
 **Version 7 (8 Dec 2026)** — returns phase **R4** on test (inwarding, quality check, damaged stock, missing claims, credit note after QC) and **"Refund instead"**. API additions only (§10). No error code changed. Report: `REPORT_R4.md`.
 
+**Version 8.4 (27 Dec 2026)** — requests E–J: webhooks `push.sent`, `push.delivered`, `push.failed`, `push.opened`, `journey.step_sent` (only to webhooks that name them); back in stock watched by OrdexaGo; app push broadcasts; one cart reminder and one message limit across website and app. Additions only (§10).
+
+**Version 8.3 (27 Dec 2026)** — request A: app users with no phone. `POST /push-devices` and `POST /events` accept `device_id` without a phone; `GET /push-devices?device_id=`. Additions only (§10).
+
 **Version 8.2 (27 Dec 2026)** — your journeys request, batch 1–2 (on test): new event kinds `payment_failed`, `cart_cleared`, `push_opened`; `language` on `/push-devices`; every push carries `data.order_number` (orders) and `data.push_id`; screen names `order`, `orders`, `bag`, `product`, `collection` (`handle`), `return`, or a plain `url`. Additions only (§10).
 
 **Version 8.1 (19 Dec 2026)** — push taps: `data.screen` values agreed with the owner (§ Marketing events and push devices). Events older than 3 years move to an archive (no API change).
@@ -2540,6 +2544,22 @@ Make more with `POST /sandbox/orders` and move them with `POST /sandbox/orders/{
 OrdexaGo → Store → **Customer App → API keys** → **Switch off** on the key. It stops working on the next request (401 `key_disabled`). To rotate without downtime: **Replace** creates a new key (shown once) and switches the old one off at the same moment — give the new one to the app side first if you need overlap, by creating a second key, then switch the old one off. Webhooks can be switched off in the **Webhooks** tab.
 
 ## 10. What changed in the API
+
+**Version 8.4 (27 Dec 2026): requests E–J — additions only**
+- New webhook events: `push.sent`, `push.delivered` (Expo receipt ok), `push.failed` (with `error`, e.g. `DeviceNotRegistered`), `push.opened` (after your `push_opened` event), `journey.step_sent` (journey_id, journey_name, step, channel, status sent / sandbox / skipped / failed, error, phone, device_id, order_number, push_ids). Same signature as the others. **They go only to webhooks whose `events` list names them** — `"*"` and existing webhooks get nothing new. Register them with `POST /webhooks`.
+- Push payloads (`push.*`): push_id, phone, device_id, title, kind, screen, journey_id, campaign_id, order_number, source, at.
+- Back in stock: OrdexaGo watches each `back_in_stock_request` (needs `data.product.sku`; `handle` is passed on to the push) and checks every 15 minutes whether the item has units for sale (the number `GET /stock` gives). When it does, each person who asked gets the "Back in stock" journey once per request (push to the product, WhatsApp only if the push didn't reach them). Requests expire after 60 days.
+- App push broadcasts (owner's Marketing → Campaigns, channel "App push"): data `{ screen, handle, url, image, kind: "campaign", campaign_id, push_id }`; the image is also sent as Expo `richContent.image`.
+- One cart reminder across website and app: a cart / checkout / payment reminder in the app doesn't start if the website (Cashfree) reminded the same number in the last 48 hours, and the other way round. Journeys and app push broadcasts share one daily / weekly limit per person.
+- Nothing removed or renamed.
+
+**Version 8.3 (27 Dec 2026): app users with no phone (request A) — additions only**
+- `POST /push-devices`: `phone` may be left out when `device_id` is sent. A device already known by a phone keeps it.
+- `POST /events`: `phone` or `device_id` (one is needed; `consent` still needs a phone). The one-per-kind-per-48-hours rule counts per phone, else per `device_id`.
+- When the same `device_id` later comes with a phone (registration or an event), its devices, earlier events and waiting journeys get the phone; the earlier cart reminder carries on and can now use WhatsApp / email.
+- Journeys for a person known only by device send app push only; WhatsApp and email steps are skipped ("no phone" / "no email"). The daily / weekly limit counts per device.
+- `GET /push-devices?device_id=` lists that install's devices. `PushDevice.phone` is `null` while there is no phone.
+- Calls with a phone work exactly as before.
 
 **Version 8.2 (27 Dec 2026): app journeys request — additions only**
 - `POST /events`: new kinds `payment_failed` (data `order_number`, `items`, `value`, `currency`, `payment_method`, `url`), `cart_cleared` and `push_opened` (data `push_id`, `kind`, `journey_id`, `campaign_id`). `cart_cleared` and `push_opened` are never "suppressed" by the one-per-48-hours rule. `data.product.handle` is accepted.

@@ -14,6 +14,7 @@ const marketingEventSchema = new mongoose.Schema(
     source: { type: String, default: "" }, // shopify, courier, staff, app, cashfree, returns
     uniqueId: { type: String, required: true },
     phone: { type: String, default: "" }, // last 10 digits
+    deviceId: { type: String, default: "" }, // the app install (app users with no phone yet); the phone is filled in later
     email: { type: String, default: "" },
     name: { type: String, default: "" },
     order: { type: mongoose.Schema.Types.ObjectId, ref: "ShopifyOrder" },
@@ -28,6 +29,7 @@ const marketingEventSchema = new mongoose.Schema(
 );
 marketingEventSchema.index({ organization: 1, uniqueId: 1 }, { unique: true });
 marketingEventSchema.index({ organization: 1, phone: 1, at: -1 });
+marketingEventSchema.index({ organization: 1, deviceId: 1, at: -1 });
 marketingEventSchema.index({ organization: 1, kind: 1, at: -1 });
 marketingEventSchema.index({ organization: 1, at: -1 });
 

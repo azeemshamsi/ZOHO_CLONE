@@ -41,3 +41,18 @@ test("a phone whose app is in Hindi gets the Hindi words; others the English", a
   assert.deepEqual(msgs.map((m) => m.title).sort(), ["Your bag", "आपका बैग"].sort());
   assert.equal(msgs[0].data.screen, "bag");
 });
+
+test("F: push and journey webhooks go only to webhooks that name them (not to * or all-events ones)", async () => {
+  const { AppWebhook, AppWebhookDelivery } = require("../src/models/Integration_App");
+  const hooks = install(AppWebhook);
+  const deliveries = install(AppWebhookDelivery);
+  AppWebhookDelivery.insertMany = async (rows) => rows.forEach((r) => deliveries.push(r));
+  const W = require("../src/utils/integration/webhooks");
+  W.tick = async () => {};
+  const o2 = new mongoose.Types.ObjectId();
+  hooks.push({ _id: new mongoose.Types.ObjectId(), organization: o2, active: true, events: ["*"] });
+  hooks.push({ _id: new mongoose.Types.ObjectId(), organization: o2, active: true, events: ["push.opened", "order.shipped"] });
+  assert.equal(await W.enqueue(o2, "push.opened", { push_id: "x" }), 1);
+  assert.equal(await W.enqueue(o2, "push.sent", { push_id: "x" }), 0);
+  assert.equal(await W.enqueue(o2, "order.shipped", {}), 2);
+});

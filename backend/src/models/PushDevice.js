@@ -8,7 +8,7 @@ const mongoose = require("mongoose");
 const pushDeviceSchema = new mongoose.Schema(
   {
     organization: { type: mongoose.Schema.Types.ObjectId, ref: "Organization", required: true },
-    phone: { type: String, required: true }, // last 10 digits of the app user's phone
+    phone: { type: String, default: "" }, // last 10 digits of the app user's phone ("" until the app user gives one: device_id only)
     token: { type: String, required: true }, // ExponentPushToken[…], encrypted
     tokenHash: { type: String, required: true },
     platform: { type: String, default: "" }, // ios | android
@@ -26,6 +26,7 @@ const pushDeviceSchema = new mongoose.Schema(
 );
 pushDeviceSchema.index({ organization: 1, tokenHash: 1 }, { unique: true });
 pushDeviceSchema.index({ organization: 1, phone: 1, active: 1 });
+pushDeviceSchema.index({ organization: 1, deviceId: 1 });
 const { encryptFields, FIELDS } = require("../utils/secrets");
 encryptFields(pushDeviceSchema, FIELDS.PushDevice);
 

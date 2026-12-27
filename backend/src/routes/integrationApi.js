@@ -651,7 +651,9 @@ router.post(
       Joi.object({
         id: idJ.required(),
         kind: Joi.string().valid(...Object.keys(EV.APP_KINDS)).required(),
-        phone: phoneJ.required(),
+        // A (v8.3): phone, or the app install's device_id for an app user who hasn't given a phone yet
+        phone: phoneJ,
+        device_id: Joi.string().trim().max(200),
         email: Joi.string().trim().email({ tlds: { allow: false } }).allow("").max(200),
         name: Joi.string().trim().allow("").max(120),
         occurred_at: Joi.date().iso().required(),
@@ -675,7 +677,8 @@ router.post(
       }),
       req.body
     );
-    needPhone(d.phone);
+    if (d.phone || !d.device_id) needPhone(d.phone);
+    if (d.consent && !d.phone) throw new ApiError(400, "invalid_request", "consent needs a phone");
     if (new Date(d.occurred_at).getTime() > Date.now() + 10 * 60000) throw new ApiError(400, "invalid_request", "occurred_at is in the future");
     if (d.consent && d.kind !== "signed_up") throw new ApiError(400, "invalid_request", "consent is only read with kind signed_up");
     const r = await EV.fromApp(req.org, d);
@@ -694,14 +697,14 @@ router.post(
   })
 );
 
-const deviceOut = (d) => ({ id: String(d._id), phone: normPhone(d.phone), platform: d.platform || null, device_id: d.deviceId || null, app_version: d.appVersion || null, language: d.language || null, active: !!d.active, off_reason: d.offReason || null, last_seen_at: S.iso(d.lastSeenAt), last_sent_at: S.iso(d.lastSentAt), created_at: S.iso(d.createdAt) });
+const deviceOut = (d) => ({ id: String(d._id), phone: normPhone(d.phone) || null, platform: d.platform || null, device_id: d.deviceId || null, app_version: d.appVersion || null, language: d.language || null, active: !!d.active, off_reason: d.offReason || null, last_seen_at: S.iso(d.lastSeenAt), last_sent_at: S.iso(d.lastSentAt), created_at: S.iso(d.createdAt) });
 // Register an Expo push token for the signed-in app user's phone (also used to switch it off: enabled false).
 router.post(
   "/push-devices",
   ah(async (req, res) => {
     const d = check(
       Joi.object({
-        phone: phoneJ.required(),
+        phone: phoneJ, // A (v8.3): may be left out when device_id is sent (app user with no phone yet)
         token: Joi.string().trim().max(250).required(),
         platform: Joi.string().valid("ios", "android").required(),
         device_id: Joi.string().trim().allow("").max(200),
@@ -711,7 +714,7 @@ router.post(
       }),
       req.body
     );
-    needPhone(d.phone);
+    if (d.phone || !d.device_id) needPhone(d.phone);
     if (!PUSH.isExpoToken(d.token)) throw new ApiError(400, "invalid_push_token", "token: an Expo push token, ExponentPushToken[…]");
     const r = await PUSH.register(req.org, d, req.appKey._id);
     res.locals.changed = { pushDevice: String(r.device._id), active: r.device.active, created: r.created };
@@ -721,9 +724,9 @@ router.post(
 router.get(
   "/push-devices",
   ah(async (req, res) => {
-    const q = check(Joi.object({ phone: phoneJ.required() }), req.query);
-    const p = needPhone(q.phone);
-    const list = await require("../models/PushDevice").find({ organization: req.org, phone: p }, { token: 0 }).sort({ createdAt: -1 }).limit(50).lean();
+    const q = check(Joi.object({ phone: phoneJ, device_id: Joi.string().trim().max(200) }).or("phone", "device_id"), req.query);
+    const find = q.phone ? { phone: needPhone(q.phone) } : { deviceId: q.device_id };
+    const list = await require("../models/PushDevice").find({ organization: req.org, ...find }, { token: 0 }).sort({ createdAt: -1 }).limit(50).lean();
     res.json({ data: list.map(deviceOut) });
   })
 );

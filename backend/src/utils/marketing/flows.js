@@ -41,6 +41,9 @@ const TESTS = {
   delivered: "Order delivered",
   returned: "Order returned / RTO",
   has_app: "Has the app or website push",
+  push_on: "App notifications on",
+  app_hindi: "App language is Hindi",
+  cart_from_app: "Last cart was left in the app (not the website)",
 };
 
 const istHour = (t) => new Date(t + 330 * MIN).getUTCHours();
@@ -85,11 +88,36 @@ async function matches(j, ev) {
   return true;
 }
 
+// J (app team, 27 Dec 2026): one cart reminder across the website and the app. A person reminded about a cart on
+// one side in the last 48 hours isn't reminded again from the other side.
+const APP_SHOP = ["cart_abandoned", "checkout_abandoned", "payment_failed"];
+const WEB_SHOP = ["checkout_abandoned_web"];
+async function remindedElsewhere(j, ev, now = Date.now()) {
+  const kind = j.trigger?.kind;
+  if (!ev.phone || ![...APP_SHOP, ...WEB_SHOP].includes(kind)) return "";
+  const since = new Date(now - 2 * DAY);
+  const orgs = [...new Set([String(ev.organization), String(await require("./match").storeOrgFor(ev.organization).catch(() => ev.organization))])];
+  const other = APP_SHOP.includes(kind) ? WEB_SHOP : APP_SHOP;
+  const recent = await JourneyRun.find({ organization: { $in: orgs }, phone: ev.phone, flow: { $exists: true }, createdAt: { $gt: since } }, { flow: 1 }).lean();
+  if (recent.length) {
+    const kinds = (await Journey.find({ _id: { $in: recent.map((r) => r.flow) } }, { "trigger.kind": 1 }).lean()).map((x) => x.trigger?.kind);
+    if (kinds.some((k) => other.includes(k))) return APP_SHOP.includes(kind) ? "reminded on the website" : "reminded in the app";
+  }
+  // The website's Cashfree reminders (Marketing → Abandoned carts)
+  if (APP_SHOP.includes(kind)) {
+    const carts = await require("../../models/AbandonedCart").find({ organization: { $in: orgs }, phone: ev.phone, at: { $gt: since } }, { sent: 1 }).lean().catch(() => []);
+    if (carts.some((c) => (c.sent || []).some((x) => x.status === "sent"))) return "reminded on the website";
+  }
+  return "";
+}
+
 async function allowedToEnter(j, ev) {
   const t = j.trigger || {};
+  if (await remindedElsewhere(j, ev)) return false;
   if (t.entry === "once_per_order" && ev.order) return !(await JourneyRun.exists({ flow: j._id, order: ev.order }));
-  if (t.entry === "once_per_contact" || (t.entry === "once_per_order" && !ev.order)) return !(await JourneyRun.exists({ flow: j._id, phone: ev.phone }));
-  if (t.reentryDays) return !(await JourneyRun.exists({ flow: j._id, phone: ev.phone, createdAt: { $gt: new Date(Date.now() - t.reentryDays * DAY) } }));
+  const who = ev.phone ? { phone: ev.phone } : ev.deviceId ? { deviceId: ev.deviceId } : { email: ev.email };
+  if (t.entry === "once_per_contact" || (t.entry === "once_per_order" && !ev.order)) return !(await JourneyRun.exists({ flow: j._id, ...who }));
+  if (t.reentryDays) return !(await JourneyRun.exists({ flow: j._id, ...who, createdAt: { $gt: new Date(Date.now() - t.reentryDays * DAY) } }));
   return true;
 }
 
@@ -102,7 +130,9 @@ async function onEvent(ev, now = Date.now()) {
   const org = ev.organization;
   let stopped = 0;
   // Exits first: an event that ends journeys never also counts as their start.
-  const runs = ev.phone ? await JourneyRun.find({ organization: org, phone: ev.phone, state: "active", flow: { $exists: true } }).lean() : [];
+  // The person's waiting runs: by phone, and (A) by the app install for runs started before the phone was known
+  const whoOr = [...(ev.phone ? [{ phone: ev.phone }] : []), ...(ev.deviceId ? [{ deviceId: ev.deviceId }] : [])];
+  const runs = whoOr.length ? await JourneyRun.find({ organization: org, $or: whoOr, state: "active", flow: { $exists: true } }).lean() : [];
   if (runs.length) {
     const flows = new Map((await Journey.find({ _id: { $in: [...new Set(runs.map((r) => String(r.flow)))] } }, { exits: 1, "trigger.kind": 1 }).lean()).map((j) => [String(j._id), j]));
     for (const r of runs) {
@@ -116,12 +146,12 @@ async function onEvent(ev, now = Date.now()) {
       if (u.modifiedCount) stopped++;
     }
   }
-  if (!ev.phone && !ev.email) return { started: 0, stopped };
+  if (!ev.phone && !ev.email && !ev.deviceId) return { started: 0, stopped };
   if (now - new Date(ev.at).getTime() > START_MAX_AGE) return { started: 0, stopped, held: "too old to start" };
   const list = await activeOf(org);
   if (!list.length) return { started: 0, stopped };
   // Customer-app events start messages only with the owner's switch on.
-  if (ev.source === "app" && !(await require("../integration/switches").isOn(org, "eventMarketing"))) return { started: 0, stopped, held: "eventMarketing off" };
+  if (["app", "stock"].includes(ev.source) && !(await require("../integration/switches").isOn(org, "eventMarketing"))) return { started: 0, stopped, held: "eventMarketing off" };
   let started = 0;
   for (const j of list) {
     if (!(await matches(j, ev))) continue;
@@ -132,6 +162,7 @@ async function onEvent(ev, now = Date.now()) {
       flow: j._id,
       event: ev._id,
       phone: ev.phone || "",
+      deviceId: ev.deviceId || "",
       email: ev.email || "",
       name: ev.name || "",
       ...(ev.order ? { order: ev.order } : {}),
@@ -167,8 +198,23 @@ async function branch(step, run) {
       const MarketingEvent = require("../../models/MarketingEvent");
       return !!(await MarketingEvent.exists({ organization: run.organization, kind: "order_placed", phone: run.phone, at: { $gt: new Date(run.anchorAt) }, ...(run.order ? { order: { $ne: run.order } } : {}) }));
     }
+    case "push_on": {
+      const PushDevice = require("../../models/PushDevice");
+      return !!(await PushDevice.exists({ organization: run.organization, ...(run.phone ? { phone: run.phone } : { deviceId: run.deviceId }), active: true }));
+    }
+    case "app_hindi": {
+      const PushDevice = require("../../models/PushDevice");
+      const d = await PushDevice.findOne({ organization: run.organization, ...(run.phone ? { phone: run.phone } : { deviceId: run.deviceId }) }, { language: 1, lastSeenAt: 1 }).sort({ lastSeenAt: -1 }).lean();
+      return d?.language === "hi";
+    }
+    case "cart_from_app": {
+      if (!run.phone) return true; // known only by the app install
+      const c = await require("../../models/MarketingContact").findOne({ organization: run.organization, phone: run.phone }, { cartSource: 1 }).lean();
+      return c?.cartSource === "app";
+    }
     case "has_app": {
       const PushDevice = require("../../models/PushDevice");
+      if (!run.phone) return !!(run.deviceId && (await PushDevice.exists({ organization: run.organization, deviceId: run.deviceId, active: true })));
       if (await PushDevice.exists({ organization: run.organization, phone: run.phone, active: true })) return true;
       const { WebPushSub } = require("../../models/WebPush");
       return !!(await WebPushSub.exists({ organization: run.organization, phone: run.phone, active: true }));
@@ -178,12 +224,18 @@ async function branch(step, run) {
   }
 }
 
+// The frequency cap counts per phone, or per app install for an app user with no phone yet (A)
+const capKey = (run) => run.phone || (run.deviceId ? `device:${run.deviceId}` : "");
 async function capOk(org, phone, now) {
   const MarketingConfig = require("../../models/MarketingConfig");
   const cfg = await MarketingConfig.findOne({ organization: org }, { frequencyCap: 1 }).lean();
   const perDay = cfg?.frequencyCap?.perDay ?? 1;
   const perWeek = cfg?.frequencyCap?.perWeek ?? 3;
-  const sent = await JourneySend.find({ organization: org, phone, transactional: false, status: { $in: ["sent", "delivered", "sending", "sandbox"] }, at: { $gt: new Date(now - 7 * DAY) } }, { at: 1 }).lean();
+  const js = await JourneySend.find({ organization: org, phone, transactional: false, status: { $in: ["sent", "delivered", "sending", "sandbox"] }, at: { $gt: new Date(now - 7 * DAY) } }, { at: 1 }).lean();
+  // J: one limit across journeys and broadcasts (WhatsApp, email-less: by number; app push campaigns)
+  const p10 = String(phone).startsWith("device:") ? null : String(phone);
+  const cs = await require("../../models/CampaignRecipient").find({ organization: org, to: { $in: p10 ? [p10, `91${p10}`] : [phone] }, sentAt: { $gt: new Date(now - 7 * DAY) } }, { sentAt: 1 }).lean().catch(() => []);
+  const sent = [...js, ...cs.map((c) => ({ at: c.sentAt }))];
   const today = sent.filter((s) => new Date(s.at).getTime() > now - DAY).length;
   return (perDay <= 0 || today < perDay) && (perWeek <= 0 || sent.length < perWeek);
 }
@@ -203,8 +255,8 @@ async function consentBlock(org, channel, run) {
     if ((await C.consentOf(org, "email", run.email))?.state === "revoked") return "no email consent";
   }
   if (channel === "push") {
-    if (!run.phone) return "no phone";
-    if ((await C.consentOf(org, "push", run.phone))?.state === "revoked") return "push turned off";
+    if (!run.phone && !run.deviceId) return "no phone";
+    if (run.phone && (await C.consentOf(org, "push", run.phone))?.state === "revoked") return "push turned off";
   }
   return "";
 }
@@ -225,17 +277,22 @@ async function send(j, step, idx, run, now) {
   // Claim the step: at most one attempt, ever.
   let row;
   try {
-    row = await JourneySend.create({ organization: org, flow: j._id, run: run._id, step: idx, key, channel, phone: run.phone || "", transactional: !!j.transactional, status: "sending", at: new Date(now) });
+    row = await JourneySend.create({ organization: org, flow: j._id, run: run._id, step: idx, key, channel, phone: capKey(run), transactional: !!j.transactional, status: "sending", at: new Date(now) });
   } catch {
     return { already: true };
   }
-  const done = (status, extra = {}) => JourneySend.updateOne({ _id: row._id }, { $set: { status, ...extra } });
+  const done = async (status, extra = {}) => {
+    await JourneySend.updateOne({ _id: row._id }, { $set: { status, ...extra } });
+    // F: the app sees what each journey step did (sent / sandbox / skipped / failed)
+    const data = { journey_id: String(j._id), journey_name: j.name, step: idx + 1, channel, status, error: extra.error || null, phone: run.phone ? `+91${run.phone}` : null, device_id: run.deviceId || null, order_number: run.orderName || null, push_ids: (extra.pushIds || []).map(String), at: new Date().toISOString() };
+    setImmediate(() => require("../integration/webhooks").enqueue(org, "journey.step_sent", data).catch(() => {}));
+  };
   const blocked = await consentBlock(org, channel, run);
   if (blocked) return (await done("skipped", { error: blocked }), { skipped: blocked });
   const o = await orderOf(run);
   const v = await varsFor(run, o);
   // Test copy: nothing leaves, but a phone with no app still counts as "not reached" (so fallbacks can be tried)
-  if (sandbox.on && channel === "push" && !(await require("../../models/PushDevice").countDocuments({ organization: org, phone: run.phone, active: true }))) return (await done("skipped", { error: "no app on this phone" }), { skipped: "no app" });
+  if (sandbox.on && channel === "push" && !(await require("../../models/PushDevice").countDocuments({ organization: org, ...(run.phone ? { phone: run.phone } : { deviceId: run.deviceId }), active: true }))) return (await done("skipped", { error: "no app on this phone" }), { skipped: "no app" });
   if (sandbox.on) return (await done("sandbox"), { sandbox: true });
   try {
     if (channel === "whatsapp") {
@@ -262,9 +319,9 @@ async function send(j, step, idx, run, now) {
         if (!data.url && p.url) data.url = p.url;
       }
       const hi = step.titleHi || step.bodyHi ? { title: fill(step.titleHi || step.title, v), body: fill(step.bodyHi || step.body, v) } : null;
-      const r = await require("./push").sendToPhone(org, run.phone, { title: fill(step.title, v), body: fill(step.body, v), hi, data, source: `journey:${j._id}` });
+      const r = await require("./push").sendTo(org, run.phone ? { phone: run.phone } : { deviceId: run.deviceId }, { title: fill(step.title, v), body: fill(step.body, v), hi, data, source: `journey:${j._id}` });
       // M7: also the browsers that signed up on the website with this phone (only when website push is on)
-      const w = await require("./webPush")
+      const w = !run.phone ? { subs: 0, sent: 0 } : await require("./webPush")
         .sendToPhone(org, run.phone, { title: fill(step.title, v), body: fill(step.body, v), url: step.webUrl ? fill(step.webUrl, v) : "", source: `journey:${j._id}` })
         .catch(() => ({ subs: 0, sent: 0 }));
       if (!r.devices && !w.subs) return (await done("skipped", { error: "no app or website push on this phone" }), { skipped: "no app" });
@@ -368,7 +425,7 @@ async function step(run, j, now = Date.now()) {
     }
   }
   if (!j.transactional && j.quietHours !== false && !quietOk(now)) return (await set({ nextAt: new Date(nextMorning(now)) }), "quiet");
-  if (!j.transactional && run.phone && !(await capOk(run.organization, run.phone, now))) {
+  if (!j.transactional && capKey(run) && !(await capOk(run.organization, capKey(run), now))) {
     if ((run.held || 0) >= MAX_HOLDS) {
       await log({ type: s.type, status: "skipped", error: "frequency cap" });
       return (await advance(), "capped-skip");
@@ -430,4 +487,4 @@ async function replacedUpdates(org) {
   return new Set((await activeOf(org)).map((j) => j.replaces).filter(Boolean));
 }
 
-module.exports = { reachedBefore, SHOP_STOPS, TESTS, ORDER_SCOPED, onEvent, tick, step, problems, activeOf, forget, replacedUpdates, nextMorning, quietOk, capOk };
+module.exports = { APP_SHOP, remindedElsewhere, reachedBefore, SHOP_STOPS, TESTS, ORDER_SCOPED, onEvent, tick, step, problems, activeOf, forget, replacedUpdates, nextMorning, quietOk, capOk };

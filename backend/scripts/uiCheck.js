@@ -427,12 +427,21 @@ async function main() {
     await page.getByRole("button", { name: "New Journey" }).click();
     await page.waitForTimeout(500);
     check("M2 Journey builder: launch starters listed", await page.locator(".modal").getByText("COD confirmation (tag only)").isVisible());
-    await page.locator(".modal").getByText("Post-purchase follow-up").click();
+    // A ready-made journey already in the list isn't offered again (27 Dec 2026): open that one instead.
+    const ppCard = page.locator(".modal button.card", { hasText: "Post-purchase follow-up" });
+    const fresh = (await ppCard.count()) > 0;
+    if (fresh) await ppCard.click();
+    else {
+      check("M2 Journey builder: a journey already in the list isn't offered again", await page.locator(".modal").getByText(/Not shown because you already have them/).isVisible());
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(300);
+      await page.locator("tr", { hasText: "Post-purchase follow-up" }).first().click();
+    }
     await page.waitForTimeout(1500);
-    check("M2 Journey builder: starter opens as a draft with what's missing", await page.locator(".modal").getByText(/Before it can be switched on/).isVisible());
+    check("M2 Journey builder: starter opens as a draft with what's missing", !fresh || (await page.locator(".modal").getByText(/Before it can be switched on/).isVisible()));
     check("M2 Journey builder: its steps (wait, check, WhatsApp)", await page.locator(".modal").getByText("Check & branch").first().isVisible());
     await shot("m2-journey-editor");
-    await page.locator(".modal").getByRole("button", { name: "Archive" }).click().catch(() => {});
+    if (fresh) await page.locator(".modal").getByRole("button", { name: "Archive" }).click().catch(() => {});
     await page.waitForTimeout(300);
     // M8: tracking page settings
     await page.goto(`${APP}/marketing/tracking-page`, { waitUntil: "networkidle" });
