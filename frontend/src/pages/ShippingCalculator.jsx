@@ -105,7 +105,8 @@ export function ShippingCalculator() {
                 )
                 .sort(
                   (a, b) =>
-                    (a.serviceable === false ? 2 : a.serviceable ? 0 : 1) - (b.serviceable === false ? 2 : b.serviceable ? 0 : 1) ||
+                    // A price = ranked by price, even when the pincode check couldn't answer (owner, 28 Dec 2026)
+                    (a.serviceable === false ? 2 : a.serviceable || a.charge != null ? 0 : 1) - (b.serviceable === false ? 2 : b.serviceable || b.charge != null ? 0 : 1) ||
                     (a.charge ?? 1e12) - (b.charge ?? 1e12),
                 )
                 .map((q) => (

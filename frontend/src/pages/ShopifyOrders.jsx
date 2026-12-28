@@ -250,9 +250,10 @@ const ChargeCell = ({ r }) =>
   );
 
 // Flatten courier rows: an aggregator (Shiprocket, Velocity, BigShip, GatiVia, Shipway, Cargo) lists each of its couriers as its own
-// choice. All of them together: serviceable first, then cheapest first, couriers without a rate after those.
+// choice. All of them together: every courier with a price cheapest first (also when its pincode check couldn't
+// answer, e.g. DTDC's server down), then couriers without a rate, unserviceable last.
 const rankServ = (r) =>
-  r.serviceable === false ? 2 : r.serviceable === true ? 0 : 1;
+  r.serviceable === false ? 2 : r.serviceable === true || r.charge != null ? 0 : 1;
 const choicesOf = (rows) =>
   flatChoices(rows).sort(
     (a, b) =>
