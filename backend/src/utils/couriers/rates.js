@@ -419,6 +419,28 @@ const QUOTES = {
     return { serviceable: true, charge: pick.charge, courierName: pick.name, courierId: pick.courierId, breakdown: pick.breakdown, zone: pick.zone, options: options.slice(0, 8) };
   },
 
+  // Shipway's rate API: every courier on the route with its delivery charge, cheapest first.
+  async shipway(acc, q) {
+    const c = CARRIERS.shipway;
+    if (!q.from) return { serviceable: null, note: "Add the pickup pincode to this courier to check rates" };
+    const { status, data } = await c.call(
+      acc,
+      `getshipwaycarrierrates?${qs({ fromPincode: q.from, toPincode: q.to, paymentType: q.cod ? "cod" : "prepaid", length: Math.max(1, Math.round(q.length || 10)), breadth: Math.max(1, Math.round(q.breadth || 10)), height: Math.max(1, Math.round(q.height || 10)), weight: Math.max(0.1, Number(q.weight) || 0.5), shipment_type: 1, ...(q.cod ? { cummulativePrice: r2(q.codAmount || q.value) } : {}) })}`,
+    );
+    if (status >= 400) throw new Error(String(data?.message || data?.error || `rate check failed (${status})`).slice(0, 200));
+    const num = (v) => Number(v) || 0;
+    const options = (Array.isArray(data?.rate_card) ? data.rate_card : [])
+      .filter((x) => x && x.carrier_id)
+      .map((x) => ({ courierId: String(x.carrier_id), name: String(x.courier_name || x.carrier_id), charge: num(x.delivery_charge) > 0 ? r2(num(x.delivery_charge)) : null, etd: "", zone: String(x.zone ?? ""), breakdown: { freight: r2(num(x.delivery_charge)), rto: r2(num(x.rto_charge)) } }))
+      .filter((o) => o.charge != null)
+      .sort((a, b) => a.charge - b.charge);
+    if (!options.length) return { serviceable: false, note: `Shipway has no courier for ${q.to}${data?.message && typeof data.message === "string" ? ` (${data.message.slice(0, 120)})` : ""}` };
+    const want = String(acc.options?.carrierId || "");
+    if (want && !options.some((o) => o.courierId === want)) return { serviceable: false, note: `Your chosen Shipway courier (${want}) doesn't serve ${q.to}`, options: options.slice(0, 8) };
+    const pick = options.find((o) => o.courierId === want) || options[0];
+    return { serviceable: true, charge: pick.charge, courierName: pick.name, courierId: pick.courierId, breakdown: pick.breakdown, zone: pick.zone, options: options.slice(0, 8) };
+  },
+
   // Shadowfax's rate calculator (pre-GST rate + GST); no rate = not serviceable for that pair.
   async shadowfax(acc, q) {
     const c = CARRIERS.shadowfax;
