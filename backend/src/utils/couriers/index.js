@@ -1378,7 +1378,96 @@ const gativia = {
   },
 };
 
-const CARRIERS = { shiprocket, shiprocket_cargo, velocity, bigship, gativia, delhivery, bluedart, dtdc, shadowfax, custom };
+/* ---------------- Shipway (app.shipway.com/api) ---------------- */
+// Basic auth: Shipway login email + Licence key (Shipway → Profile → Manage profile). One call books it: v2orders with
+// carrier_id (the courier picked when booking, the account's, or blank = Shipway's recommended one) returns the AWB
+// and the label link. Cancel: /Cancel/ by AWB. Reverse pickups are done in the Shipway panel.
+const SW_STATUS = { DEL: "Delivered", OFD: "Out for delivery", INT: "In transit", SCH: "Pickup scheduled", PKF: "Pickup failed", PCAN: "Pickup cancelled", NFI: "Pickup pending", RTO: "RTO", RTD: "RTO delivered", RTI: "RTO in transit", CAN: "Cancelled", UND: "Undelivered", NDR: "Undelivered" };
+const swErr = (d) => (d && typeof d === "object" ? d.message || d.error || d.awb_response?.message || JSON.stringify(d) : String(d || "")).toString().slice(0, 300);
+const shipway = {
+  title: "Shipway",
+  fields: { credentials: ["email", "licenceKey"], options: ["warehouseId", "returnWarehouseId", "carrierId"] },
+  help: "Shipway login email + Licence key (Shipway → Profile → Manage profile). Warehouse ID: Shipway → Settings → Warehouses (the pickup address). Carrier ID is optional (blank = the courier you pick when booking, else Shipway's recommended one).",
+  base: (acc) => (acc.baseUrl || "https://app.shipway.com").replace(/\/$/, ""),
+  async call(acc, path, { method = "GET", json } = {}) {
+    need(acc, ["email", "licenceKey"]);
+    const auth = Buffer.from(`${String(acc.credentials.email).trim()}:${String(acc.credentials.licenceKey).trim()}`).toString("base64");
+    const res = await request(`${this.base(acc)}/api/${path}`, { method, headers: { authorization: `Basic ${auth}` }, json, timeout: 40000 });
+    if (res.status === 401) throw new Error("Shipway rejected the email / Licence key — check them in Shipway → Profile → Manage profile");
+    return res;
+  },
+  // A light call to check the login (Couriers → Save).
+  async token(acc) {
+    const { status, data } = await this.call(acc, "getwarehouses");
+    if (status >= 400 || data?.success === 0 || data?.success === false) throw new Error(`Shipway: ${swErr(data)}`);
+    if (acc.options?.warehouseId && data?.message && typeof data.message === "object" && !data.message[String(acc.options.warehouseId)]) throw new Error(`Shipway: no warehouse with ID ${acc.options.warehouseId} — see Shipway → Settings → Warehouses`);
+    return "ok";
+  },
+  orderOf(s, acc, reference, carrierId) {
+    const c = s.consignee;
+    const [first, ...rest] = String(c.name || "").trim().split(/\s+/);
+    const addr = (p) => ({ [`${p}_address`]: c.address1 || c.address2 || "", [`${p}_address2`]: c.address1 && c.address2 ? c.address2 : "", [`${p}_city`]: c.city, [`${p}_state`]: c.stateName, [`${p}_country`]: "India", [`${p}_firstname`]: first || "", [`${p}_lastname`]: rest.join(" "), [`${p}_phone`]: c.phone, [`${p}_zipcode`]: String(c.pincode) });
+    const at = new Date(s.orderDate.getTime() + 5.5 * 3600000).toISOString();
+    return {
+      order_id: reference,
+      ...(carrierId ? { carrier_id: Number(carrierId) || carrierId } : {}),
+      warehouse_id: String(acc.options.warehouseId),
+      return_warehouse_id: String(acc.options.returnWarehouseId || acc.options.warehouseId),
+      ...(s.ewaybill ? { ewaybill: s.ewaybill } : {}),
+      products: s.items.map((i) => ({ product: i.name, price: String(r2(i.price)), product_code: i.sku || i.name.slice(0, 40), product_quantity: String(i.quantity), discount: "0" })),
+      discount: "0",
+      shipping: "0",
+      order_total: String(r2(s.cod ? s.codAmount : s.value)),
+      payment_type: s.cod ? "C" : "P",
+      email: c.email || "",
+      ...addr("billing"),
+      ...addr("shipping"),
+      order_weight: String(Math.max(1, Math.round((Number(s.weight) || 0.5) * 1000))),
+      box_length: String(Math.max(1, Math.round(s.length || 10))),
+      box_breadth: String(Math.max(1, Math.round(s.breadth || 10))),
+      box_height: String(Math.max(1, Math.round(s.height || 10))),
+      order_date: `${at.slice(0, 10)} ${at.slice(11, 19)}`,
+      ...(s.invoiceNumber ? { invoice_number: String(s.invoiceNumber) } : {}),
+    };
+  },
+  async book(acc, s, manual = {}) {
+    need2(acc, ["warehouseId"]);
+    const carrierId = String(manual.courierId || acc.options?.carrierId || "");
+    // An order number Shipway already has (booked and cancelled before) gets -2, -3… like BigShip
+    for (let n = 1; n <= 5; n++) {
+      const reference = n === 1 ? s.reference : `${s.reference}-${n}`;
+      const { status, data } = await this.call(acc, "v2orders", { method: "POST", json: this.orderOf(s, acc, reference, carrierId) });
+      const a = data?.awb_response || {};
+      if (a.AWB) return { awb: String(a.AWB), courierName: a.courier_name || "Shipway", labelUrl: /^https?:\/\//i.test(a.shipping_url || "") ? a.shipping_url : "", refs: { orderId: reference, carrierId: String(a.carrier_id || carrierId || "") } };
+      const msg = swErr(data?.success === false || status >= 400 ? data : a.message ? a : data);
+      if (/already exist|duplicate/i.test(msg) && n < 5) continue;
+      if (data?.success && !a.AWB) throw new Error(`Shipway took order ${reference} but gave no AWB: ${swErr(a.message ? a : data)} — assign the courier in the Shipway panel, or cancel it there and book again`);
+      throw new Error(`Shipway didn't book it (${status}): ${msg}`);
+    }
+  },
+  async track(acc, sh) {
+    const { status, data } = await this.call(acc, `tracking?awb_numbers=${encodeURIComponent(sh.awb)}&tracking_history=1`);
+    if (status >= 400) throw new Error(swErr(data));
+    const row = (Array.isArray(data) ? data : []).find((x) => String(x.awb) === String(sh.awb)) || (Array.isArray(data) ? data[0] : null) || {};
+    const t = row.tracking_details || {};
+    const d = (t.shipment_details || [])[0] || {};
+    const code = String(t.shipment_status || "").toUpperCase();
+    const text = d.current_status || SW_STATUS[code] || code;
+    const events = (t.tracking_history || []).map((e) => ({ at: new Date(String(e.timestamp || "").replace(" ", "T") + (/[+Z]/.test(String(e.timestamp || "").slice(10)) ? "" : "+05:30")), status: e.status || "", location: e.location || "", ...(e.remarks ? { text: e.remarks } : {}) }));
+    const st = SW_STATUS[code] ? normStatus(SW_STATUS[code]) : normStatus(text);
+    return { status: st, text, events, ...(/^https?:\/\//i.test(t.track_url || "") ? { trackingUrl: t.track_url } : {}) };
+  },
+  async label(acc, sh) {
+    return sh.labelUrl ? { url: sh.labelUrl } : null;
+  },
+  async cancel(acc, sh) {
+    const { status, data } = await this.call(acc, "Cancel/", { method: "POST", json: { awb_number: [String(sh.awb)] } });
+    if (status >= 400 || data?.success === false || data?.error === true) throw new Error(swErr(data));
+    if (String(data?.shipment_failed_tracking_numbers || "").includes(String(sh.awb)) || String(data?.invalid_tracking_numbers || "").includes(String(sh.awb))) throw new Error(`Shipway couldn't cancel AWB ${sh.awb}: ${swErr(data)}`);
+  },
+};
+
+const CARRIERS = { shiprocket, shiprocket_cargo, velocity, bigship, gativia, shipway, delhivery, bluedart, dtdc, shadowfax, custom };
 
 // Amount to collect on delivery: all of a COD order, the unpaid part of a partly paid one.
 function codOf(order) {
