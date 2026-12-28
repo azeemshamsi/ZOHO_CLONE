@@ -58,7 +58,7 @@ const AGGREGATORS = [
   [/ship\s*delight/i, "ShipDelight"],
 ];
 // OrdexaGo's courier integrations that are aggregators (a new aggregator integration is added here).
-const AGG_CARRIERS = { shiprocket: "Shiprocket", shiprocket_cargo: "Shiprocket Cargo", velocity: "Velocity", bigship: "Bigship", gativia: "GatiVia" };
+const AGG_CARRIERS = { shiprocket: "Shiprocket", shiprocket_cargo: "Shiprocket Cargo", velocity: "Velocity", bigship: "Bigship", gativia: "GatiVia", shipway: "Shipway" };
 const BRANDS = [
   [/shadow\s*fax/i, "Shadowfax"],
   [/blue\s*dart/i, "Blue Dart"],
