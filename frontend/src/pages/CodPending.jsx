@@ -196,6 +196,9 @@ export function CodPending() {
       {imp && (
         <div className="alert" style={{ marginBottom: 12, background: "#f0fdf4" }}>
           <strong>Remittance file:</strong> {imp.marked} marked received · {imp.already} were already received
+          {imp.paidInShopify > 0 && ` · ${imp.paidInShopify} marked paid in Shopify`}
+          {imp.delivered > 0 && ` · ${imp.delivered} marked delivered (here and in Shopify)`}
+          {imp.failed?.length > 0 && ` · Not done: ${imp.failed.slice(0, 5).join(" | ")}${imp.failed.length > 5 ? "…" : ""}`}
           {imp.notFound.length > 0 && ` · ${imp.notFound.length} AWB(s) not found among COD orders since 1 Apr (${imp.notFound.slice(0, 8).join(", ")}${imp.notFound.length > 8 ? "…" : ""})`}
           {imp.amountDiff.length > 0 && (
             <div className="small" style={{ color: "#b45309", marginTop: 4 }}>

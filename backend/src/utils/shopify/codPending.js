@@ -183,6 +183,46 @@ async function report(org, q) {
   };
 }
 
+// orderMarkAsPaid in Shopify (settles what's still due). Returns the new financial status.
+async function shopifyMarkPaid(o, storeRef) {
+  storeRef.store = storeRef.store || (await require("../../models/ShopifyStore").findOne({ organization: o.organization }));
+  if (!storeRef.store) throw new Error("Shopify isn't connected");
+  const r = await require("./client").gql(storeRef.store, `mutation($input: OrderMarkAsPaidInput!) { orderMarkAsPaid(input: $input) { order { id displayFinancialStatus } userErrors { field message } } }`, { input: { id: o.shopifyId } });
+  const errs = r.orderMarkAsPaid?.userErrors || [];
+  if (errs.length) throw new Error(errs.map((e) => e.message).join("; "));
+  return r.orderMarkAsPaid?.order?.displayFinancialStatus || "PAID";
+}
+
+/**
+ * A remittance line for an order (owner, 29 Dec 2026): the courier paid the COD, so it was delivered — mark it paid
+ * in Shopify, and delivered (in OrdexaGo and on the Shopify fulfilment) if it still showed shipped.
+ */
+async function settleFromRemittance(id, at, storeRef) {
+  const o = await ShopifyOrder.findById(id);
+  if (!o) return {};
+  const out = {};
+  if (/^gid:\/\/shopify\/Order\//.test(o.shopifyId) && !paidInShopify(o) && (!o.channel || o.channel === "shopify")) {
+    try {
+      o.financialStatus = await shopifyMarkPaid(o, storeRef);
+      out.paid = true;
+    } catch (e) {
+      out.error = `${o.name}: not marked paid in Shopify — ${e.message}`;
+    }
+  }
+  if (o.status === "shipped") {
+    o.status = "delivered";
+    o.statusChangedAt = new Date();
+    if (!o.deliveredAt) o.deliveredAt = at;
+    out.delivered = true;
+  }
+  if (out.paid || out.delivered) await o.save();
+  if (out.delivered) {
+    const note = await require("./ship").pushManualStatus(o, "delivered").catch((e) => `Shopify not updated: ${e.message}`);
+    if (/not updated/.test(note)) out.error = [out.error, `${o.name}: delivered here; ${note}`].filter(Boolean).join(" · ");
+  }
+  return out;
+}
+
 async function markReceived(org, user, { ids, date, ref, undo, shopify = true }) {
   const at = date ? new Date(`${date}T12:00:00+05:30`) : new Date();
   let n = 0;
@@ -245,7 +285,14 @@ async function importRemittance(org, user, buffer, fileName) {
   const byAwb = new Map();
   for (const r of all) for (const a of r.awbs) byAwb.set(a, r);
   const seen = new Set();
-  const out = { marked: 0, already: 0, notFound: [], amountDiff: [] };
+  const out = { marked: 0, already: 0, notFound: [], amountDiff: [], paidInShopify: 0, delivered: 0, failed: [] };
+  const storeRef = {};
+  const settle = async (o, at) => {
+    const s = await settleFromRemittance(o._id, at, storeRef);
+    if (s.paid) out.paidInShopify++;
+    if (s.delivered) out.delivered++;
+    if (s.error) out.failed.push(s.error);
+  };
   for (const r of rows.slice(hi + 1)) {
     const awb = up(r[cAwb]).replace(/[^A-Z0-9]/g, "");
     if (!awb || seen.has(awb)) continue;
@@ -255,12 +302,14 @@ async function importRemittance(org, user, buffer, fileName) {
       out.notFound.push(awb);
       continue;
     }
+    const d = cDate >= 0 && r[cDate] ? new Date(r[cDate]) : null;
     if (o.remit) {
       out.already++;
+      // received before (e.g. an earlier import): still mark it paid / delivered in Shopify if it isn't
+      await settle(o, d && !isNaN(d) ? d : new Date());
       continue;
     }
     const amt = cAmt >= 0 ? Number(String(r[cAmt]).replace(/[^0-9.-]/g, "")) || null : null;
-    const d = cDate >= 0 && r[cDate] ? new Date(r[cDate]) : null;
     if (amt !== null && Math.abs(amt - o.amount) > 1) out.amountDiff.push({ order: o.name, awb, expected: o.amount, paid: amt });
     await ShopifyOrder.updateOne(
       { _id: o._id, organization: org },
@@ -268,8 +317,10 @@ async function importRemittance(org, user, buffer, fileName) {
     );
     o.remit = true;
     out.marked++;
+    await settle(o, d && !isNaN(d) ? d : new Date());
   }
   out.notFound = out.notFound.slice(0, 200);
+  out.failed = out.failed.slice(0, 30);
   return out;
 }
 
