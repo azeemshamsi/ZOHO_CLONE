@@ -1068,6 +1068,30 @@ const MIGRATIONS = [
       console.log(`Marketplace order invoices → Online Sale ledgers: ${moved} moved`);
     },
   },
+  {
+    // Owner (29 Dec 2026): returns that went through QC without the approve step (Shopify return requests scanned
+    // straight in) closed as "Completed" with the customer's refund never decided. They move to "Refund to issue"
+    // with the refund they asked for. Nothing is paid by this: staff issue it and mark it, as for any refund.
+    id: "2026-12-returns-missed-refunds",
+    run: async () => {
+      const { AppReturn } = require("../models/Integration_App");
+      const { missedRefund } = require("./returns/qc");
+      const list = await AppReturn.find({ stage: "completed", "qc.state": "done", type: { $in: ["return", "refund_only"] }, "money.refund": { $gt: 0 } });
+      let n = 0;
+      for (const r of list) {
+        if (!missedRefund(r)) continue;
+        r.decision = { ...(r.decision?.toObject?.() || r.decision || {}), by: "OrdexaGo", at: new Date(), note: "refund as requested (QC finished without the approve step)", refundMethod: r.money.method, refundAmount: r.money.refund, deductionPct: 0, refundIssued: false };
+        r.stage = "refund_pending";
+        r.status = "closed";
+        r.history.push({ status: "closed", stage: "refund_pending", at: new Date(), by: "OrdexaGo", note: `refund to issue: ₹${r.money.refund} (${r.money.method === "store_credit" ? "store credit" : "bank"}) — it closed without one` });
+        r.markModified("decision");
+        await r.save();
+        n++;
+        console.log(`Return ${r.number}: refund ₹${r.money.refund} now under Refund to issue`);
+      }
+      console.log(`Returns with a missed refund: ${n} moved to Refund to issue`);
+    },
+  },
 ];
 
 async function runMigrations() {
