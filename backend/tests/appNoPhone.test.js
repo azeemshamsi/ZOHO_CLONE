@@ -24,7 +24,9 @@ const PUSH = require("../src/utils/marketing/push");
 
 const id = () => new mongoose.Types.ObjectId();
 const org = id();
-const IST = (h, m = 0) => Date.UTC(2026, 11, 27, h, m) - 330 * 60000;
+// relative to now: events older than the start limit never start a journey
+const T0 = Date.now() - 3 * 3600000;
+const IST = (h, m = 0) => T0 + ((h - 12) * 60 + m) * 60000;
 const DEV = "install-7f3a9c";
 
 test("device-only cart: push-only journey; WhatsApp skipped; phone attached later keeps the run", async () => {

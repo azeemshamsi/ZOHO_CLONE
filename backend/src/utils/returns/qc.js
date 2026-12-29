@@ -202,6 +202,9 @@ async function saveQc(r, lines, { by, complete = false }) {
 
 const setResults = (id, results) => AppReturn.collection.updateOne({ _id: id }, { $set: { "qc.results": results } });
 
+// No refund decided, but the request is a refund with an amount and a method (store credit / bank).
+const missedRefund = (r) => ["return", "refund_only"].includes(r.type) && !r.decision?.refundMethod && !r.decision?.refundIssued && ["store_credit", "bank"].includes(r.money?.method) && (Number(r.money?.refund) || 0) > 0;
+
 async function completeQc(r0, { by }) {
   const claim = await AppReturn.collection.updateOne({ _id: r0._id, stage: "received", "qc.state": { $nin: ["processing", "done"] }, "qc.lines.0": { $exists: true } }, { $set: { "qc.state": "processing", "qc.startedAt": new Date() } });
   if (!claim.modifiedCount) throw err(409, "qc_busy", `QC of ${r0.number} is already done or being completed`);
@@ -340,6 +343,13 @@ async function completeQc(r0, { by }) {
     fresh.qc = { ...fresh.qc, state: "done", doneAt: new Date(), results: res, message: "" };
     fresh.markModified("qc");
     await RS.move(fresh, "qc_completed", { by, note: [`QC: ${lines.map((l) => `${l.sku} ${l.good} good${l.damaged ? ` / ${l.damaged} damaged` : ""}${l.missing ? ` / ${l.missing} missing` : ""}`).join("; ")}`, res.creditNote ? `credit note ${res.creditNote.number}` : "", res.claim ? `claim ${res.claim.number}` : ""].filter(Boolean).join(" · ") });
+    // A return that reached the warehouse without the approve step (e.g. a Shopify return request scanned straight
+    // in) has no refund decision yet: the refund the customer asked for (its method and amount) becomes the
+    // decision, so it waits under "Refund to issue" instead of closing with nothing paid (owner, 29 Dec 2026).
+    if (missedRefund(fresh)) {
+      fresh.decision = { ...(fresh.decision?.toObject?.() || fresh.decision || {}), by, at: new Date(), note: `${fresh.decision?.note ? `${fresh.decision.note} · ` : ""}refund as requested (no approve step before QC)`, refundMethod: fresh.money.method, refundAmount: fresh.money.refund, deductionPct: fresh.money.method === "bank" && fresh.money.bankDeduction ? Math.round((fresh.money.bankDeduction / (fresh.money.refund + fresh.money.bankDeduction)) * 100) : 0, refundIssued: false };
+      fresh.markModified("decision");
+    }
     const refund = fresh.decision?.refundMethod && fresh.decision.refundMethod !== "none" && (fresh.decision.refundAmount ?? fresh.money?.refund ?? 0) > 0 && !fresh.decision.refundIssued;
     await RS.move(fresh, refund ? "refund_pending" : "completed", { by, silent: true });
     // "Refund instead", case (b): this was the free replacement coming back
@@ -571,4 +581,4 @@ function qcOverdue(r, now = Date.now(), hours = QC_ALERT_HOURS) {
   return !!at && now - at.getTime() > hours * 3600000;
 }
 
-module.exports = { correctQc, extraCredit, receivedAt, qcOverdue, QC_ALERT_HOURS, findReturn, openSheet, addToSheet, closeSheet, qcLines, rackHints, checkLines, saveQc, completeQc, creditReturn, damagedWarehouse, damagedStock, damagedAction, updateClaim, stockOrgOf, itemsBySku };
+module.exports = { missedRefund, correctQc, extraCredit, receivedAt, qcOverdue, QC_ALERT_HOURS, findReturn, openSheet, addToSheet, closeSheet, qcLines, rackHints, checkLines, saveQc, completeQc, creditReturn, damagedWarehouse, damagedStock, damagedAction, updateClaim, stockOrgOf, itemsBySku };
