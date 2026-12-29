@@ -386,7 +386,8 @@ export function BillView() {
           ribbon={status !== "draft" ? { text: status.replace("_", " "), cls: status === "open" ? "unpaid" : status } : null}
           balance={{ label: "Balance Due", value: bill.balance }}
           meta={[
-            ["Bill Date", date(bill.date)],
+            ["Bill Date", date(bill.billDate || bill.date)],
+            ...(bill.billDate && date(bill.billDate) !== date(bill.date) ? [["Transaction Date", date(bill.date)]] : []),
             ["Terms", (PAYMENT_TERMS.find((p) => p[0] === bill.paymentTerms) || [0, `Net ${bill.paymentTerms}`])[1]],
             ["Due Date", date(bill.dueDate)],
             ["Order#", bill.orderNumber],

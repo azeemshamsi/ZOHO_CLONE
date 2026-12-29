@@ -87,6 +87,7 @@ KINDS.bill = {
   numberLabel: "Bill#",
   numberAuto: false,
   dateLabel: "Bill Date",
+  txnDate: true, // a separate Transaction Date for the books and ITC (as Tally)
   refField: "orderNumber",
   refLabel: "Order Number",
   second: { field: "dueDate", label: "Due Date", required: true, terms: true },

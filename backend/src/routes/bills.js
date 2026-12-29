@@ -12,7 +12,8 @@ const schema = Joi.object({
   // Empty for an unregistered vendor: the bill gets the next number of the company's URD series.
   billNumber: Joi.string().trim().allow("").label("Bill#"),
   orderNumber: Joi.string().allow(""),
-  date: Joi.date().required().label("Bill date"),
+  date: Joi.date().required().label("Transaction date"), // the books, stock and ITC (Tally's voucher date)
+  billDate: Joi.date().allow(null).label("Bill date"), // the supplier's bill date when it differs (blank = date)
   paymentTerms: Joi.number().min(0).max(365),
   dueDate: Joi.date().required().label("Due date"),
   placeOfSupply: Joi.string().allow(""),
@@ -33,9 +34,11 @@ const schema = Joi.object({
 
 async function build(req, data) {
   const out = await prepareDoc(req, data, "vendor");
-  if (new Date(data.dueDate) < new Date(new Date(data.date).toDateString())) {
+  const billOn = data.billDate || data.date;
+  if (new Date(data.dueDate) < new Date(new Date(billOn).toDateString())) {
     throw new HttpError(400, "Due date can't be before the bill date");
   }
+  if (data.billDate && new Date(data.date) < new Date(data.billDate)) throw new HttpError(400, "The transaction date can't be before the bill date");
   const dup = await Bill.findOne({ organization: req.org, vendor: data.vendor, billNumber: data.billNumber });
   if (dup && String(dup._id) !== String(req.params.id || "")) {
     throw new HttpError(409, `You've already recorded bill ${data.billNumber} from this vendor`);

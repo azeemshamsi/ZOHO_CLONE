@@ -47,7 +47,7 @@ async function bills180(org) {
     const b = { ...b0, balance: eff.has(String(b0._id)) ? eff.get(String(b0._id)) : b0.balance };
     if (!(b.balance > 0.009)) continue;
     // Bill dates are calendar dates (UTC midnight; imported ones may be India midnight): round to whole days.
-    const age = Math.round((today - new Date(b.date)) / DAY);
+    const age = Math.round((today - new Date(b.billDate || b.date)) / DAY); // 180 days run from the supplier's bill date
     if (age <= WARN) continue;
     const gst = r2((b.cgst || 0) + (b.sgst || 0) + (b.igst || 0));
     const itc = b.total > 0 ? r2((gst * b.balance) / b.total) : 0;
@@ -57,7 +57,7 @@ async function bills180(org) {
       vendorId: String(b.vendor || ""),
       gstin: b.vendorGstin || vGstin.get(String(b.vendor)) || "",
       number: b.billNumber,
-      date: b.date,
+      date: b.billDate || b.date,
       age,
       daysLeft: LIMIT - age,
       state: age > LIMIT ? "over" : "soon",

@@ -502,7 +502,10 @@ export function DocForm({ kind, recurring = false }) {
           poNumber: data.poNumber || "",
           ewayBillNo: copyOf ? "" : data.eway?.ewbNo || "",
           vehicleNo: data.eway?.vehicleNo || "",
-          date: isoDate(data.date),
+          // Bills (like Tally): the form's date is the supplier's bill date; txnDate is the date the books and ITC
+          // use (blank = same as the bill date). Saved as billDate + date.
+          date: isoDate(kind.txnDate && data.billDate ? data.billDate : data.date),
+          ...(kind.txnDate ? { txnDate: data.billDate && !copyOf ? isoDate(data.date) : "" } : {}),
           paymentTerms: data.paymentTerms ?? 0,
           second:
             second && data[second.field] ? isoDate(data[second.field]) : "",
@@ -778,7 +781,8 @@ export function DocForm({ kind, recurring = false }) {
         [kind.numberField]: form.number,
         [kind.refField]: form.ref,
         ...(kind.key === "invoice" ? { poNumber: form.poNumber || "", ewayBillNo: (form.ewayBillNo || "").trim(), vehicleNo: (form.vehicleNo || "").trim().toUpperCase() } : {}),
-        date: form.date,
+        date: kind.txnDate && form.txnDate ? form.txnDate : form.date,
+        ...(kind.txnDate ? { billDate: form.txnDate && form.txnDate !== form.date ? form.date : null } : {}),
         placeOfSupply: form.placeOfSupply,
         ...(!isVendor && form.billingAddress
           ? { billingAddress: form.billingAddress, shipTo: form.shipTo }
@@ -862,7 +866,7 @@ export function DocForm({ kind, recurring = false }) {
         try {
           const { data: p } = await api.post("/payments", {
             customer: form.customer,
-            date: form.date,
+            date: kind.txnDate && form.txnDate ? form.txnDate : form.date,
             amount: data.total,
             mode: paidNow.mode,
             bankAccount: paidNow.bankAccount || "",
@@ -1393,6 +1397,11 @@ export function DocForm({ kind, recurring = false }) {
                         </option>
                       )}
                     </select>
+                  </Field>
+                )}
+                {kind.txnDate && (
+                  <Field label="Transaction Date" hint="When it goes in the books and its ITC is claimed (e.g. the month it shows in GSTR-2B). Blank = the bill date">
+                    <input type="date" value={form.txnDate || ""} min={form.date} onChange={set("txnDate")} />
                   </Field>
                 )}
                 {second && !kind.noTerms && (
