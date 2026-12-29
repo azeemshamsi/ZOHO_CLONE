@@ -722,7 +722,7 @@ async function reconcile(org, docs2b, from, to, { tolerance = 1 } = {}) {
   for (const b of bills) {
     const g = (b.vendorGstin || vg[String(b.vendor)] || "").toUpperCase();
     if (!g) continue;
-    book.push({ kind: "bill", id: b._id, type: "Invoice", gstin: g, name: b.vendorName, number: b.billNumber, date: b.date, value: r2(b.total * fx(b)), txval: r2(b.subTotal * fx(b)), ...taxOf(b) });
+    book.push({ kind: "bill", id: b._id, type: "Invoice", gstin: g, name: b.vendorName, number: b.billNumber, date: b.billDate || b.date, booked: b.date, value: r2(b.total * fx(b)), txval: r2(b.subTotal * fx(b)), ...taxOf(b) });
   }
   for (const e of expenses) {
     const g = vg[String(e.vendor)] || "";
@@ -769,7 +769,7 @@ async function reconcile(org, docs2b, from, to, { tolerance = 1 } = {}) {
   // Bills in this period that the supplier hasn't reported: ITC on them isn't in 2B.
   for (const b of book) {
     if (used.has(b)) continue;
-    if (new Date(b.date) < from || new Date(b.date) > to) continue;
+    if (new Date(b.booked || b.date) < from || new Date(b.booked || b.date) > to) continue;
     rows.push({ status: "missing_in_2b", diffs: [], portal: null, books: { kind: b.kind, id: b.id, number: b.number, date: b.date, value: b.value, txval: b.txval, iamt: b.iamt, camt: b.camt, samt: b.samt }, gstin: b.gstin, name: b.name });
   }
   const sumTax = (list, side) => list.reduce((s, r) => add(s, r[side] || {}), zero());
@@ -781,7 +781,7 @@ async function reconcile(org, docs2b, from, to, { tolerance = 1 } = {}) {
   }
   // ITC you can claim: 2B documents marked available (whether or not in the books — but flag missing ones).
   const claimable = docs2b.filter((d) => d.itc && !d.reverse).reduce((s, d) => add(s, d), zero());
-  return { rows, summary, itc2b: { iamt: claimable.iamt, camt: claimable.camt, samt: claimable.samt }, itcBooks: book.filter((b) => new Date(b.date) >= from && new Date(b.date) <= to).reduce((s, b) => add(s, b), zero()) };
+  return { rows, summary, itc2b: { iamt: claimable.iamt, camt: claimable.camt, samt: claimable.samt }, itcBooks: book.filter((b) => new Date(b.booked || b.date) >= from && new Date(b.booked || b.date) <= to).reduce((s, b) => add(s, b), zero()) };
 }
 
 /* ----------------------------- Compliance calendar ----------------------------- */
