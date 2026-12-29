@@ -5,6 +5,9 @@ const billSchema = new mongoose.Schema(
   {
     ...salesDocFields("vendor"),
     billNumber: { type: String, required: true }, // the vendor's own bill number
+    // Like Tally (owner, 29 Dec 2026): `date` is the transaction date — books, stock and the ITC month (e.g. when it
+    // appears in GSTR-2B); billDate is the supplier's own bill date when it's different (null = same as date).
+    billDate: { type: Date, default: null },
     orderNumber: { type: String, default: "" },
     dueDate: { type: Date, required: true },
     paymentTerms: { type: Number, default: 0 },
