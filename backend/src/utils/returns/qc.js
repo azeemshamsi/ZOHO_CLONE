@@ -184,7 +184,8 @@ function checkLines(r, lines) {
 async function saveQc(r, lines, { by, complete = false }) {
   const st = E.stageOf(r);
   if (st !== "received") throw err(409, "qc_not_received", `${r.number} is ${E.STAGES[st]?.label.toLowerCase() || st} — QC is for received returns`);
-  if (["processing", "done"].includes(r.qc?.state)) throw err(409, "qc_busy", `QC of ${r.number} is ${r.qc.state === "done" ? "already done" : "being completed"}`);
+  if (r.qc?.state === "done") throw err(409, "qc_busy", `QC of ${r.number} is already done`);
+  if (r.qc?.state === "processing" && !stale(r.qc)) throw err(409, "qc_busy", `QC of ${r.number} is still being completed (started ${Math.max(1, Math.round((Date.now() - new Date(r.qc.startedAt || Date.now())) / 60000))} min ago) — refresh in a minute to see it done`);
   if (r.market?.needsDetails) throw err(400, "needs_details", `${r.number}: enter the order ID and the products first`);
   const clean = checkLines(r, lines);
   if (complete)
@@ -193,7 +194,7 @@ async function saveQc(r, lines, { by, complete = false }) {
       if (l.damaged && !l.note && !l.photos.length) throw err(400, "qc_note_damaged", `${l.sku}: add a note or a photo of the damage`);
       if (l.claim && !l.photos.length) throw err(400, "qc_claim_photo", `${l.sku}: add a photo for the claim`);
     }
-  r.qc = { ...(r.qc || {}), state: r.qc?.state === "error" ? "error" : "draft", lines: clean, by, at: new Date() };
+  r.qc = { ...(r.qc || {}), state: r.qc?.state === "error" || r.qc?.state === "processing" ? "error" : "draft", lines: clean, by, at: new Date() };
   r.markModified("qc");
   await r.save();
   if (clean.some((l) => l.photos.length)) await require("../integration/media").markAttached(clean.flatMap((l) => l.photos)).catch(() => {});
@@ -205,8 +206,16 @@ const setResults = (id, results) => AppReturn.collection.updateOne({ _id: id }, 
 // No refund decided, but the request is a refund with an amount and a method (store credit / bank).
 const missedRefund = (r) => ["return", "refund_only"].includes(r.type) && !r.decision?.refundMethod && !r.decision?.refundIssued && ["store_credit", "bank"].includes(r.money?.method) && (Number(r.money?.refund) || 0) > 0;
 
+// A completion that stopped half-way (the server restarted, the phone lost the connection and the request was cut)
+// stays "processing": after 5 minutes it can be completed again — it carries on from the steps already done.
+const STALE_MS = 5 * 60000;
+const stale = (qc) => qc?.state === "processing" && (!qc.startedAt || Date.now() - new Date(qc.startedAt).getTime() > STALE_MS);
+
 async function completeQc(r0, { by }) {
-  const claim = await AppReturn.collection.updateOne({ _id: r0._id, stage: "received", "qc.state": { $nin: ["processing", "done"] }, "qc.lines.0": { $exists: true } }, { $set: { "qc.state": "processing", "qc.startedAt": new Date() } });
+  const claim = await AppReturn.collection.updateOne(
+    { _id: r0._id, stage: "received", "qc.lines.0": { $exists: true }, $or: [{ "qc.state": { $nin: ["processing", "done"] } }, { "qc.state": "processing", "qc.startedAt": { $lt: new Date(Date.now() - STALE_MS) } }] },
+    { $set: { "qc.state": "processing", "qc.startedAt": new Date() } },
+  );
   if (!claim.modifiedCount) throw err(409, "qc_busy", `QC of ${r0.number} is already done or being completed`);
   const r = await AppReturn.findById(r0._id);
   const res = { ...(r.qc.results || {}) };
