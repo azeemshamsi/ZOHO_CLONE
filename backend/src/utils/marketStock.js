@@ -444,6 +444,7 @@ async function apply(ctx, planId, source = "") {
       failed = new Set(job.errors.map((e) => e.number));
       res.invoices = job.created.invoices;
       res.creditNotes = job.created.creditNotes;
+      res.irnFilled = job.irnFilled || 0;
       for (const e of job.errors) res.errors.push(`${e.number ? `${e.number}: ` : ""}${e.message}`);
       for (const w of job.warnings) res.errors.push(`${w.number}: ${w.message}`);
     } catch (e) {
