@@ -227,6 +227,7 @@ async function preview(org, files, source = "amazon") {
   for (const d of docs) {
     const h = have.get(`${d.kind === "invoice" ? "i" : "c"}|${d.number}`);
     d.state = !h ? "new" : String(h.importRef || "").startsWith(`${S.key}:`) ? "imported" : "conflict";
+    if (d.state === "imported") d.have = String(h._id);
     const api = d.state === "new" ? fromApi(d) : null;
     if (api) {
       d.state = "ordexago";
@@ -353,6 +354,16 @@ async function customerFor(org, d, cache, S = SRC.amazon) {
   return c;
 }
 
+// The marketplace's IRN on OrdexaGo invoices that have none (never over a generated / cancelled one).
+async function fillIrn(ids, d, org, via) {
+  if (!d.irn || !ids.length) return 0;
+  const r = await Invoice.updateMany(
+    { _id: { $in: ids }, organization: org, $or: [{ "einvoice.irn": "" }, { "einvoice.irn": null }, { "einvoice.irn": { $exists: false } }], "einvoice.status": { $ne: "cancelled" } },
+    { $set: { "einvoice.status": "generated", "einvoice.irn": String(d.irn).trim(), "einvoice.via": via, ...(d.irnDate && !isNaN(new Date(`${String(d.irnDate).replace(" ", "T")}+05:30`)) ? { "einvoice.ackDate": new Date(`${String(d.irnDate).replace(" ", "T")}+05:30`) } : {}) } },
+  );
+  return r.modifiedCount ?? r.matchedCount ?? 0;
+}
+
 function startImport(ctx, planId, { ledger, mode, party, series } = {}) {
   sweep();
   const pl = plans.get(planId);
@@ -363,7 +374,15 @@ function startImport(ctx, planId, { ledger, mode, party, series } = {}) {
   const job = { id, org: String(ctx.org), status: "running", total: docs.length, done: 0, created: { invoices: 0, creditNotes: 0, linked: 0 }, errors: [], warnings: [], at: Date.now(), month: pl.month };
   jobs.set(id, job);
   if (pl.src === "amazon") keepMonth(ctx.org, pl.gstin, pl.month, pl.plan);
-  run(ctx, pl, docs, { ledger, mode, party, series }, job).catch((e) => {
+  // B2B invoices already in OrdexaGo (imported earlier, e.g. a daily upload before Amazon made the IRN): the IRN of
+  // this report is filled in where the invoice has none.
+  const irnLater = [...pl.plan.invoices].filter((d) => d.state === "imported" && d.irn && d.have);
+  job.irnFilled = 0;
+  (async () => {
+    for (const d of irnLater) job.irnFilled += await fillIrn([d.have], d, ctx.org, pl.src);
+  })()
+    .then(() => run(ctx, pl, docs, { ledger, mode, party, series }, job))
+    .catch((e) => {
     job.status = "failed";
     job.errors.push({ number: "", message: e.message });
   });
@@ -413,6 +432,8 @@ async function run(ctx, pl, docs, opts, job) {
           await Model.updateOne({ _id: id, organization: ctx.org }, { $set: { importRef: n ? `${ref}#${n + 1}` : ref } });
           n++;
         }
+        // …and its IRN (B2B invoice e-invoiced by the marketplace)
+        if (d.kind === "invoice" && d.irn) job.irnFilled = (job.irnFilled || 0) + (await fillIrn(d.link || [], d, ctx.org, S.key));
         job.created.linked++;
         job.done++;
         continue;
@@ -526,6 +547,8 @@ async function runNow(ctx, planId, daily) {
   const job = { id: crypto.randomUUID(), org: String(ctx.org), status: "running", total: docs.length, done: 0, created: { invoices: 0, creditNotes: 0, linked: 0 }, errors: [], warnings: [], at: Date.now(), month: pl.month, made: [] };
   jobs.set(job.id, job);
   try {
+    job.irnFilled = 0;
+    for (const d of pl.plan.invoices.filter((x) => x.state === "imported" && x.irn && x.have)) job.irnFilled += await fillIrn([d.have], d, ctx.org, pl.src);
     await run(ctx, pl, docs, { mode: group ? "online" : "single", party: party ? String(party._id) : "", ledger: "", daily }, job);
   } finally {
     if (job.status === "running") job.status = "done";
@@ -964,4 +987,4 @@ async function months(org, source = "amazon") {
   return { gstin: o?.gstin || "", months: [...by.values()].sort((a, b) => b.month.localeCompare(a.month)) };
 }
 
-module.exports = { SRC, onlineLedgers, onlineMaster, ledgerBook, resolveLedger, flipkartApiOrders, seriesFor, runNow, removeMonth, reconcilePepperfry, reconcileFlipkart, b2bOnParty, moveB2b, preview, startImport, jobOf, reconcile, months, monthOfName, salesLedger, skuMatcher, ledgerName, keyFor, norm };
+module.exports = { fillIrn, SRC, onlineLedgers, onlineMaster, ledgerBook, resolveLedger, flipkartApiOrders, seriesFor, runNow, removeMonth, reconcilePepperfry, reconcileFlipkart, b2bOnParty, moveB2b, preview, startImport, jobOf, reconcile, months, monthOfName, salesLedger, skuMatcher, ledgerName, keyFor, norm };
