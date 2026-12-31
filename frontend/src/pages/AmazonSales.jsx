@@ -327,7 +327,7 @@ function DailyStock({ S }) {
         planId: pv.planId,
       });
       toast(
-        `${isAmazon ? `Invoices made: ${r.invoices} · credit notes: ${r.creditNotes} · ` : ""}Stock out: ${r.out} lines${r.outByInvoice ? ` (${r.outByInvoice} on invoices)` : ""} · back: ${r.back} · waiting for parcel: ${r.waiting}${r.adjustments.length ? ` · adjustments ${r.adjustments.join(", ")}` : ""}${r.errors.length ? ` · ${r.errors.join("; ")}` : ""}`,
+        `${isAmazon ? `Invoices made: ${r.invoices} · credit notes: ${r.creditNotes} · ` : ""}${r.irnFilled ? `IRN filled on ${r.irnFilled} B2B invoice(s) · ` : ""}Stock out: ${r.out} lines${r.outByInvoice ? ` (${r.outByInvoice} on invoices)` : ""} · back: ${r.back} · waiting for parcel: ${r.waiting}${r.adjustments.length ? ` · adjustments ${r.adjustments.join(", ")}` : ""}${r.errors.length ? ` · ${r.errors.join("; ")}` : ""}`,
         r.errors.length ? "error" : undefined,
       );
       setPv(null);
@@ -759,7 +759,7 @@ function ImportBox({ S, onImported }) {
             clearInterval(poll);
             setBusy(false);
             toast(
-              `Imported ${j.created.invoices} invoices and ${j.created.creditNotes} credit notes${j.errors.length ? ` · ${j.errors.length} not imported` : ""}`,
+              `Imported ${j.created.invoices} invoices and ${j.created.creditNotes} credit notes${j.irnFilled ? ` · IRN filled on ${j.irnFilled} B2B invoice(s)` : ""}${j.errors.length ? ` · ${j.errors.length} not imported` : ""}`,
               j.errors.length ? "error" : undefined,
             );
             const gstr1 = raw.filter(
@@ -1082,7 +1082,7 @@ function ImportBox({ S, onImported }) {
               <p className="small" style={{ margin: "6px 0" }}>
                 {job.status === "running"
                   ? `Importing… ${job.done} of ${job.total}`
-                  : `Done: ${job.created.invoices} invoices, ${job.created.creditNotes} credit notes created${job.created.linked ? `, ${job.created.linked} order invoices tagged` : ""}`}
+                  : `Done: ${job.created.invoices} invoices, ${job.created.creditNotes} credit notes created${job.created.linked ? `, ${job.created.linked} order invoices tagged` : ""}${job.irnFilled ? `, IRN filled on ${job.irnFilled} B2B invoice(s)` : ""}`}
                 {job.errors.length > 0 && (
                   <span style={{ color: "var(--red)" }}>
                     {" "}
