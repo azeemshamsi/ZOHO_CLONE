@@ -491,7 +491,7 @@ export function CourierCharges() {
                         <div className="muted">
                           {r.weight !== null ? `${r.weight} kg` : ""}
                           {r.dims ? ` · ${r.dims} cm` : r.chargeBasis?.dims ? ` · ${r.chargeBasis.dims} cm` : ""}
-                          {r.dims && r.sizeSource === "manual" ? " (entered)" : !r.dims && r.chargeBasis?.dims ? ` (${r.chargeBasis.dimsFrom || "package type"})` : ""}
+                          {r.dims && r.sizeSource === "manual" ? " (entered)" : r.dims && r.sizeSource === "package type" ? " (product's package type)" : !r.dims && r.chargeBasis?.dims ? ` (${r.chargeBasis.dimsFrom || "package type"})` : ""}
                           {r.billedWeight && r.billedWeight !== r.weight ? <div style={{ color: "#b45309" }}>billed {r.billedWeight} kg</div> : null}
                         </div>
                         {!r.sized && <div style={{ color: "#b45309" }}>No box size</div>}

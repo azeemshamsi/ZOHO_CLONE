@@ -14,7 +14,7 @@ const DAY = 86400000;
 const up = (s) => String(s || "").trim().toUpperCase();
 const ymd = (d) => (d ? new Date(new Date(d).getTime() + 5.5 * 3600000).toISOString().slice(0, 10) : "");
 const RTO_STATUS = new Set(["rto"]);
-const PROJ = { name: 1, orderDate: 1, status: 1, paymentMode: 1, total: 1, shipment: 1, extraShipments: 1 };
+const PROJ = { name: 1, orderDate: 1, status: 1, paymentMode: 1, total: 1, shipment: 1, extraShipments: 1, "lines.sku": 1, "lines.quantity": 1 };
 
 // Every box of an order with an AWB: [{ sh, path }] — path = "shipment" or "extraShipments.<i>".
 function boxes(o) {
@@ -88,11 +88,30 @@ async function report(org, q = {}) {
   const term = up(q.q).replace(/^#/, "");
   let rows = [];
   const factor = q.gst === "add" ? 1.18 : 1;
-  for (const o of list) for (const b of boxes(o)) rows.push(rowOf(o, b, accs, factor, q.billed === "freight"));
+  const lineOf = new Map();
+  for (const o of list)
+    for (const b of boxes(o)) {
+      const r = rowOf(o, b, accs, factor, q.billed === "freight");
+      rows.push(r);
+      if (!r.sized && !(o.extraShipments || []).length) lineOf.set(r.id, o.lines || []);
+    }
   rows = rows.filter((r) => {
     const t = new Date(r.bookedAt);
     return t >= from && t <= to;
   });
+  // No box size on the AWB (shipped outside OrdexaGo, older orders): the package type of its product(s), when
+  // OrdexaGo has one (owner, 1 Jan 2027) — shown and counted as sized; weight too when there's none.
+  const orgs = await itemOrgsOf(org);
+  for (const r of rows) {
+    if (r.sized || !lineOf.has(r.id)) continue;
+    const p = await itemsWeight(org, lineOf.get(r.id), orgs).catch(() => null);
+    if (!p?.dims?.length) continue;
+    r.dims = `${p.dims.length}×${p.dims.breadth}×${p.dims.height}`;
+    r.packageName = r.packageName || p.packageName;
+    if (r.weight == null && p.weight) r.weight = p.weight;
+    r.sizeSource = "package type";
+    r.sized = true;
+  }
   const all = rows;
   rows = rows.filter((r) => {
     if (bill && !r.bills.some((b) => String(b.billNo).toUpperCase() === bill.toUpperCase())) return false;
