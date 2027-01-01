@@ -836,6 +836,13 @@ function ShipModal({ ids, couriers, onClose, onDone }) {
   const [boxes, setBoxes] = useState(null);
   const [leaveRest, setLeaveRest] = useState(false);
   const [boxAwbs, setBoxAwbs] = useState([]);
+  // Ship together: other open orders of the same customer at the same address, in this parcel (one AWB).
+  const [mates, setMates] = useState([]);
+  const [together, setTogether] = useState([]);
+  useEffect(() => {
+    if (!single) return;
+    api.get(`/shopify/orders/${ids[0]}/ship-together`).then((r) => setMates(r.data.orders || [])).catch(() => setMates([]));
+  }, [ids[0], single]);
   const manualOk = ["weight", "length", "breadth", "height"].every(
     (k) => Number(manualPkg[k]) > 0,
   );
@@ -948,7 +955,9 @@ function ShipModal({ ids, couriers, onClose, onDone }) {
         ? boxes
           ? "Enter the weight and size of the boxes to check couriers"
           : "Choose a courier"
-        : needPkg
+        : together.length && mode === "auto"
+          ? "Shipping together: choose a package or enter the weight and size of the whole parcel"
+          : needPkg
           ? "Enter the package weight and size"
           : blocked
             ? "This courier doesn't deliver there — choose another or tick the override"
@@ -978,6 +987,7 @@ function ShipModal({ ids, couriers, onClose, onDone }) {
         invoiceFirst,
         skipCheck,
         pickupFrom,
+        ...(single && together.length && !boxes ? { together } : {}),
         ...(single && boxes
           ? {
               boxes,
@@ -1014,7 +1024,7 @@ function ShipModal({ ids, couriers, onClose, onDone }) {
           </button>
           <button
             className="btn btn-primary"
-            disabled={busy || !pick || needPkg || blocked || needAwbs}
+            disabled={busy || !pick || needPkg || blocked || needAwbs || (together.length > 0 && mode === "auto")}
             onClick={go}
           >
             {busy
@@ -1035,6 +1045,28 @@ function ShipModal({ ids, couriers, onClose, onDone }) {
       ) : (
         <div className="form-grid">
           <PaymentBanner orders={quotes?.orders} />
+          {single && mates.length > 0 && (
+            <div className="alert alert-info">
+              <b>Ship together</b> — open orders of the same customer at this address. Tick them to send everything in one parcel with one AWB (COD added up); each order keeps its own invoice and gets the same tracking.
+              {mates.map((m) => (
+                <label key={m.id} style={{ display: "block", marginTop: 4 }}>
+                  <input
+                    type="checkbox"
+                    checked={together.includes(m.id)}
+                    onChange={(e) => {
+                      setTogether((t) => (e.target.checked ? [...t, m.id] : t.filter((x) => x !== m.id)));
+                      if (e.target.checked) {
+                        setBoxes(null);
+                        if (mode === "auto") setMode("manual");
+                      }
+                    }}
+                  />{" "}
+                  {m.name} · {m.items} item{m.items === 1 ? "" : "s"} · {m.codAmount > 0 ? `COD ${money(m.codAmount)}` : `prepaid ${money(m.total)}`}
+                </label>
+              ))}
+              {together.length > 0 && <div className="small" style={{ marginTop: 4 }}>Enter the weight and size of the whole parcel below. Courier rates shown are for this order alone; the COD sent to the courier is the total of all.</div>}
+            </div>
+          )}
           <Field
             label="Package"
             hint={

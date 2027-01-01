@@ -154,6 +154,10 @@ const shopifyOrderSchema = new mongoose.Schema(
       courierName: String, // what's printed (e.g. "Delhivery Surface" via Shiprocket)
       awb: String,
       labelUrl: String,
+      // Ship together (owner, 1 Jan 2027): one parcel and AWB for several orders of the same customer. The order it
+      // was booked from lists the others in `together`; each other order names it in `togetherWith`.
+      together: { type: [String], default: undefined },
+      togetherWith: String,
       labelPdf: { type: Buffer, select: false }, // label returned at booking (Blue Dart)
       trackingUrl: String,
       refs: { type: mongoose.Schema.Types.Mixed }, // carrier ids (shipment_id etc.)

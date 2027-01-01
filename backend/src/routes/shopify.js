@@ -2036,11 +2036,14 @@ router.post(
           .max(20)
           .allow(null),
         leaveRest: Joi.boolean().default(false),
+        // Ship together: other orders of the same customer in the same parcel (one AWB)
+        together: Joi.array().items(Joi.string().hex().length(24)).max(10).default([]),
       }),
       req.body,
     );
     if (d.boxes?.length > 1 && d.ids.length > 1)
       throw new HttpError(400, "Split into boxes one order at a time");
+    if (d.together.length && d.ids.length > 1) throw new HttpError(400, "Ship together from one order at a time");
     const store = await storeOf(req, false);
     const results = [];
     for (const o of await ordersFor(req, d.ids)) {
@@ -2053,6 +2056,10 @@ router.post(
           o.channel !== "flipkart"
         )
           await invoiceOrder(ctxOf(req), o, store || { organization: req.storeOrg, invoice: {} }).catch(() => {});
+        // …and the orders shipped together with it
+        if (d.invoiceFirst && d.together.length && (store || o.channel === "other"))
+          for (const o2 of await ShopifyOrder.find({ _id: { $in: d.together }, organization: o.organization, invoice: null }))
+            await invoiceOrder(ctxOf(req), o2, store || { organization: req.storeOrg, invoice: {} }).catch(() => {});
         const r = await bookOrder(ctxOf(req), o, {
           accountId: d.account,
           pkg: d.pkg,
@@ -2061,6 +2068,7 @@ router.post(
           pickupFrom: d.ids.length === 1 ? d.pickupFrom : "",
           boxes: d.ids.length === 1 ? d.boxes : null,
           leaveRest: d.ids.length === 1 && d.leaveRest,
+          together: d.ids.length === 1 ? d.together : [],
         });
         results.push({ id: o._id, name: o.name, ok: true, ...r });
       } catch (e) {
@@ -2874,6 +2882,16 @@ router.post(
       shopifyNote: r?.shopify || "",
       courierNote: r?.courier || "",
     });
+  }),
+);
+
+// Ship together: open orders of the same customer at the same address that can go in this order's parcel.
+router.get(
+  "/orders/:id/ship-together",
+  ah(async (req, res) => {
+    const o = await ShopifyOrder.findOne({ _id: req.params.id, organization: req.storeOrg });
+    if (!o) throw new HttpError(404, "Order not found");
+    res.send({ orders: await require("../utils/shopify/ship").togetherCandidates(o) });
   }),
 );
 
@@ -4168,7 +4186,7 @@ router.moduleOf = function (req) {
   )
     return "store_returns";
   if (
-    /^\/orders\/(ship|track|labels)$|^\/orders\/[^/]+\/(label|cancel-shipment|edit-tracking|outside-shipment|pickup)$/.test(
+    /^\/orders\/(ship|track|labels)$|^\/orders\/[^/]+\/(label|cancel-shipment|edit-tracking|outside-shipment|pickup|ship-together)$/.test(
       p,
     )
   )
