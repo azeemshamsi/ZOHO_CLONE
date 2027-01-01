@@ -784,9 +784,12 @@ async function bookOrder(
     pickupFrom = "",
     boxes = null,
     leaveRest = false, // book only the boxes given now; the rest later (maybe another courier)
+    together = [], // other orders (same customer and address) going in the same parcel, one AWB
   },
 ) {
   if (order.status === "cancelled") throw new Error("Order is cancelled");
+  const others = together.length ? await togetherOrders(ctx, order, together) : [];
+  if (others.length && ((boxes || []).length > 1 || leaveRest || order.partBooked)) throw new Error("Ship together books one parcel — don't split it into boxes");
   if (order.replacement?.hold) throw new Error(`On hold: ${order.replacement.hold.reason} — cancel this replacement order in Shopify`);
   // Part of the order is booked and the rest still to go: this booking adds to the shipments already made.
   const rest = !!(order.partBooked && order.shipment?.awb);
@@ -906,7 +909,8 @@ async function bookOrder(
         pkg,
       },
     ];
-  const split = splitBoxes(order, boxes, unf, { leaveRest });
+  if (others.length && unf && left.done.length) throw new Error(`Part of ${order.name} is already fulfilled in Shopify — ship it on its own`);
+  const split = others.length ? null : splitBoxes(order, boxes, unf, { leaveRest });
   // Units still unbooked after this booking (booked in parts).
   const placed = new Map();
   for (const b of split || [])
@@ -944,6 +948,19 @@ async function bookOrder(
       "Its products have no package type — choose a package or enter the weight and size",
     );
   const s = shipmentFrom(order, org, p, items);
+  // Ship together: the other orders' products, value and COD go in the same parcel.
+  if (others.length) {
+    for (const o2 of others) {
+      for (const i of await Item.find({ _id: { $in: o2.lines.map((l) => l.item).filter(Boolean) } }).lean()) items.set(String(i._id), i);
+      const s2 = shipmentFrom(o2, org, p, items);
+      s.items.push(...s2.items);
+      s.value = Math.round((s.value + s2.value) * 100) / 100;
+      s.codAmount = Math.round((s.codAmount + s2.codAmount) * 100) / 100;
+      s.prepaidAmount = Math.round((s.prepaidAmount + s2.prepaidAmount) * 100) / 100;
+      s.cod = s.codAmount > 0;
+    }
+    s.description = s.items.map((i) => i.name).join(", ").slice(0, 100) || "Goods";
+  }
   if (acc.carrier !== "custom") checkShipment(s);
   if (s.cod && acc.options?.codEnabled === false)
     throw new Error(
@@ -1037,18 +1054,73 @@ async function bookOrder(
       order.shipment.error = warning;
     }
   }
+  if (others.length) order.shipment.together = others.map((o2) => o2.name);
   await saveBooking(order, [
     "shipment",
     "status",
     "statusChangedAt",
     "flipkart",
   ]);
+  // The other orders: the same AWB (no charge of their own), Ready to ship, fulfilled in Shopify with that tracking.
+  for (const o2 of others) {
+    const sh = order.shipment.toObject ? order.shipment.toObject() : { ...order.shipment };
+    delete sh.labelPdf;
+    delete sh.together;
+    delete sh.shopifyFulfilled;
+    delete sh.error;
+    o2.shipment = { ...sh, charge: undefined, chargeSource: "", togetherWith: order.name, events: [] };
+    o2.status = "ready_to_ship";
+    o2.statusChangedAt = new Date();
+    o2.remarks = [o2.remarks, `${new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })}: shipped together with ${order.name} — ${out.courierName} ${out.awb}`].filter(Boolean).join("\n");
+    if (store?.fulfillInShopify) {
+      try {
+        o2.shipment.shopifyFulfilled = await fulfillInShopify(store, o2, o2.shipment);
+      } catch (e) {
+        o2.shipment.error = `Couldn't mark it fulfilled in Shopify: ${e.message}`;
+        warning = [warning, `${o2.name}: ${o2.shipment.error}`].filter(Boolean).join(" · ");
+      }
+    }
+    await saveBooking(o2, ["shipment", "status", "statusChangedAt", "remarks"]);
+  }
   return {
     awb: out.awb,
     courierName: out.courierName,
     charge: charge ?? null,
     warning,
+    ...(others.length ? { together: others.map((o2) => o2.name) } : {}),
   };
+}
+
+// Ship together: the other orders must be open store orders of the same customer at the same address.
+const last10 = (p) => String(p || "").replace(/\D/g, "").slice(-10);
+async function togetherOrders(ctx, order, ids) {
+  if (order.channel && order.channel !== "shopify" && order.channel !== "other") throw new Error("Ship together is for store orders");
+  const list = await ShopifyOrder.find({ _id: { $in: ids.filter((x) => String(x) !== String(order._id)) }, organization: order.organization });
+  if (list.length !== new Set(ids.map(String).filter((x) => x !== String(order._id))).size) throw new Error("One of the orders to ship together wasn't found");
+  const zip = (o) => String(o.shippingAddress?.zip || "").trim();
+  const ph = (o) => last10(o.shippingAddress?.phone || o.customer?.phone);
+  for (const o2 of list) {
+    if ((o2.channel || "shopify") !== (order.channel || "shopify")) throw new Error(`${o2.name} is from another channel`);
+    if (!["new", "packed"].includes(o2.status) || o2.shipment?.awb || o2.partBooked) throw new Error(`${o2.name} is already booked or not open (${o2.status})`);
+    if (o2.replacement?.hold) throw new Error(`${o2.name} is on hold`);
+    if (zip(o2) !== zip(order)) throw new Error(`${o2.name} goes to pincode ${zip(o2) || "?"}, not ${zip(order)} — ship together only to the same address`);
+    if (ph(o2) && ph(order) && ph(o2) !== ph(order)) throw new Error(`${o2.name} has another phone number — ship together only for the same customer`);
+  }
+  return list;
+}
+
+// Orders that can go in the same parcel as this one: open, same pincode and phone.
+async function togetherCandidates(order) {
+  const zip = String(order.shippingAddress?.zip || "").trim();
+  const ph = last10(order.shippingAddress?.phone || order.customer?.phone);
+  if (!zip) return [];
+  const list = await ShopifyOrder.find({ organization: order.organization, _id: { $ne: order._id }, status: { $in: ["new", "packed"] }, "shippingAddress.zip": zip }, { name: 1, total: 1, codAmount: 1, paymentMode: 1, orderDate: 1, shippingAddress: 1, customer: 1, channel: 1, lines: 1, partBooked: 1, "shipment.awb": 1 })
+    .sort({ orderDate: -1 })
+    .limit(50)
+    .lean();
+  return list
+    .filter((o) => !o.shipment?.awb && (o.channel || "shopify") === (order.channel || "shopify") && !o.partBooked && (!ph || last10(o.shippingAddress?.phone || o.customer?.phone) === ph))
+    .map((o) => ({ id: String(o._id), name: o.name, total: o.total, codAmount: o.codAmount || 0, paymentMode: o.paymentMode, orderDate: o.orderDate, items: (o.lines || []).reduce((t, l) => t + (l.quantity || 0), 0) }));
 }
 
 async function trackOrder(order) {
@@ -1350,9 +1422,10 @@ async function cancelInShopify(order, awb, sh = null) {
 
 // force: the courier wouldn't cancel (already cancelled on its portal, manifested…) — cancel here and in Shopify anyway.
 // courierDone: the courier has cancelled it already (seen in tracking) — only clear it here and in Shopify.
-async function cancelShipment(order, { force = false, courierDone = "" } = {}) {
+async function cancelShipment(order, { force = false, courierDone = "", withPrimary = false } = {}) {
   const sh = order.shipment;
   if (!sh?.awb) throw new Error("No shipment to cancel");
+  if (sh.togetherWith && !withPrimary) throw new Error(`Shipped together with ${sh.togetherWith} — cancel the shipment on ${sh.togetherWith} (it cancels both)`);
   if (sh.carrier === "amazon_easyship")
     throw new Error(
       "Easy Ship pickups are cancelled or rescheduled in Seller Central",
@@ -1431,8 +1504,11 @@ async function cancelShipment(order, { force = false, courierDone = "" } = {}) {
   order.remarks = `${order.remarks ? `${order.remarks}\n` : ""}Shipment ${was}${was2} cancelled on ${new Date().toLocaleDateString("en-IN", { timeZone: "Asia/Kolkata" })}${courierNote ? ` · ${courierNote}` : ""}${shopifyNote ? ` · ${shopifyNote}` : ""}`;
   order.status = "packed";
   order.statusChangedAt = new Date();
+  const mates = sh.together?.length ? await ShopifyOrder.find({ organization: order.organization, name: { $in: sh.together }, "shipment.awb": sh.awb }) : [];
   await order.save();
-  return { shopify: shopifyNote, courier: courierNote };
+  // Ship together: the orders in the same parcel go back to Packed too (the courier was cancelled once, above).
+  for (const o2 of mates) await cancelShipment(o2, { force: true, courierDone: `cancelled with ${order.name}`, withPrimary: true }).catch((e) => console.error(`Cancel ${o2.name} (with ${order.name}): ${e.message}`));
+  return { shopify: shopifyNote, courier: courierNote, ...(mates.length ? { together: mates.map((x) => x.name) } : {}) };
 }
 
 // Every couple of hours: shipments that are on the way, booked in the last 45 days.
@@ -1507,6 +1583,8 @@ async function reshipOrder(order, user) {
 }
 
 module.exports = {
+  togetherCandidates,
+  togetherOrders,
   editTracking,
   reshipOrder,
   pushManualStatus,

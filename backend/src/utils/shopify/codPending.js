@@ -282,8 +282,9 @@ async function importRemittance(org, user, buffer, fileName) {
   const cDate = col(/remit.*date|payment date|utr date|date/);
   const cRef = col(/utr|remittance\s*(id|no|number|ref)|reference|crf|batch/);
   const all = await loadAll(org);
+  // Ship together: several orders share one AWB (and the courier pays their COD as one amount).
   const byAwb = new Map();
-  for (const r of all) for (const a of r.awbs) byAwb.set(a, r);
+  for (const r of all) for (const a of r.awbs) byAwb.set(a, [...(byAwb.get(a) || []), r]);
   const seen = new Set();
   const out = { marked: 0, already: 0, notFound: [], amountDiff: [], paidInShopify: 0, delivered: 0, failed: [] };
   const storeRef = {};
@@ -297,27 +298,32 @@ async function importRemittance(org, user, buffer, fileName) {
     const awb = up(r[cAwb]).replace(/[^A-Z0-9]/g, "");
     if (!awb || seen.has(awb)) continue;
     seen.add(awb);
-    const o = byAwb.get(awb);
-    if (!o) {
+    const group = byAwb.get(awb);
+    if (!group) {
       out.notFound.push(awb);
       continue;
     }
     const d = cDate >= 0 && r[cDate] ? new Date(r[cDate]) : null;
-    if (o.remit) {
-      out.already++;
-      // received before (e.g. an earlier import): still mark it paid / delivered in Shopify if it isn't
-      await settle(o, d && !isNaN(d) ? d : new Date());
-      continue;
-    }
     const amt = cAmt >= 0 ? Number(String(r[cAmt]).replace(/[^0-9.-]/g, "")) || null : null;
-    if (amt !== null && Math.abs(amt - o.amount) > 1) out.amountDiff.push({ order: o.name, awb, expected: o.amount, paid: amt });
-    await ShopifyOrder.updateOne(
-      { _id: o._id, organization: org },
-      { $set: { codRemit: { at: d && !isNaN(d) ? d : new Date(), ref: String((cRef >= 0 && r[cRef]) || fileName || "").slice(0, 100), amount: amt ?? o.amount, by: user?._id, byName: user?.name || "", via: "import", markedAt: new Date() } } },
-    );
-    o.remit = true;
-    out.marked++;
-    await settle(o, d && !isNaN(d) ? d : new Date());
+    const expected = group.reduce((t, o) => t + (o.amount || 0), 0);
+    if (amt !== null && !group.every((o) => o.remit) && Math.abs(amt - expected) > 1) out.amountDiff.push({ order: group.map((o) => o.name).join(" + "), awb, expected: Math.round(expected * 100) / 100, paid: amt });
+    for (const o of group) {
+      if (o.remit) {
+        out.already++;
+        // received before (e.g. an earlier import): still mark it paid / delivered in Shopify if it isn't
+        await settle(o, d && !isNaN(d) ? d : new Date());
+        continue;
+      }
+      // one order: the amount paid; orders shipped together: each its own COD
+      const amount = group.length === 1 ? amt ?? o.amount : o.amount;
+      await ShopifyOrder.updateOne(
+        { _id: o._id, organization: org },
+        { $set: { codRemit: { at: d && !isNaN(d) ? d : new Date(), ref: String((cRef >= 0 && r[cRef]) || fileName || "").slice(0, 100), amount, by: user?._id, byName: user?.name || "", via: "import", markedAt: new Date() } } },
+      );
+      o.remit = true;
+      out.marked++;
+      await settle(o, d && !isNaN(d) ? d : new Date());
+    }
   }
   out.notFound = out.notFound.slice(0, 200);
   out.failed = out.failed.slice(0, 30);
