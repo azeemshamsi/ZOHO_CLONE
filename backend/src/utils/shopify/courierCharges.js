@@ -230,7 +230,8 @@ function fromTable(rows) {
   const AWB = /awb|waybill|way bill|airway|docket|tracking|cn\s*no|consignment|shipment\s*(no|id)/i;
   const hi = rows.findIndex((r) => r.some((c) => AWB.test(String(c))));
   if (hi === -1) return null;
-  const h = rows[hi].map((c) => String(c).toLowerCase().trim());
+  // "total_amount", "charged_weight" (Delhivery's CSV) read like "total amount", "charged weight"
+  const h = rows[hi].map((c) => String(c).toLowerCase().replace(/[_.]+/g, " ").replace(/\s+/g, " ").trim());
   const find = (res, not) => {
     for (const re of res) {
       const i = h.findIndex((c) => re.test(c) && !(not && not.test(c)));
@@ -250,14 +251,26 @@ function fromTable(rows) {
       if (data.length && n >= data.length * 0.6) cAmt = i;
     }
   }
-  const cType = find([/rto|return|direction|type|mode|remark|status|movement/], /payment|cod|pay\s*type/);
+  // Delhivery bills a returned parcel on one line with its forward and RTO charges (charge RTO column) and
+  // status "RTO": that line is the whole shipment, not an RTO leg.
+  const combined = h.some((c) => /^charge rto$/.test(c));
+  const cType = combined ? -1 : find([/rto|return|direction|type|mode|remark|status|movement/], /payment|cod|pay\s*type|package\s*type/);
+  // Weight in grams (Delhivery's charged_weight, e.g. 23007.22 = 23 kg): a "g / gm / gram" heading, or weights too
+  // big to be kg.
+  let wDiv = 1;
+  if (cW >= 0) {
+    const ws = rows.slice(hi + 1).map((r) => num(r[cW])).filter((x) => x != null && x > 0).sort((a, b) => a - b);
+    const med = ws.length ? ws[Math.floor(ws.length / 2)] : 0;
+    if (/\b(g|gm|gms|gram|grams)\b/.test(h[cW]) || (!/\bkg/.test(h[cW]) && med > 300)) wDiv = 1000;
+  }
   const out = [];
   for (const r of rows.slice(hi + 1)) {
     const raw = up(r[cAwb]).replace(/[^A-Z0-9]/g, "");
     if (!raw || raw.length < 6) continue;
     const amount = cAmt >= 0 ? num(r[cAmt]) : null;
     if (amount === null) continue;
-    out.push({ awb: raw, amount, weight: cW >= 0 ? num(r[cW]) : null, rtoHint: cType >= 0 && isRtoText(r[cType]) });
+    const w = cW >= 0 ? num(r[cW]) : null;
+    out.push({ awb: raw, amount, weight: w == null ? null : Math.round((w / wDiv) * 1000) / 1000, rtoHint: cType >= 0 && isRtoText(r[cType]) });
   }
   return out;
 }
@@ -686,4 +699,4 @@ function toExcel(rep) {
   return XLSX.write(wb, { type: "buffer", bookType: "xlsx" });
 }
 
-module.exports = { _itemsWeight: itemsWeight, clearItemCache, setPackage, _fromPdfTable: fromPdfTable, acceptDifference, estimateCharges, refreshStatuses, report, setCharge, importBill, removeBill, importCharges, toExcel, _fromTable: fromTable, _fromPdfLines: fromPdfLines };
+module.exports = { _itemsWeight: itemsWeight, clearItemCache, setPackage, _fromPdfTable: fromPdfTable, acceptDifference, estimateCharges, refreshStatuses, report, setCharge, importBill, removeBill, importCharges, toExcel, _fromTable: fromTable, _sheetRows: sheetRows, _fromPdfLines: fromPdfLines };
