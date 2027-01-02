@@ -17,3 +17,10 @@ test("fillIrn: fills an empty IRN, never replaces one or touches a cancelled e-i
   assert.equal(a.einvoice.status, "generated");
   assert.equal(b.einvoice.irn, "OLD");
 });
+
+test("the IRN on a later row of a multi-item invoice is kept", () => {
+  const { plan } = require("../src/utils/import/amazon");
+  const row = (irn) => ({ "Seller Gstin": "09ABC", "Transaction Type": "Shipment", "Invoice Number": "IN-1", "Invoice Date": "2026-12-16", "Order Id": "403-1", "Customer Bill To Gstid": "07XYZ", "Irn Number": irn, Quantity: "1", "Tax Exclusive Gross": "100", "Invoice Amount": "105" });
+  const p = plan([row(""), row("irn-xyz")], "09ABC");
+  assert.equal(p.invoices[0].irn, "irn-xyz");
+});
