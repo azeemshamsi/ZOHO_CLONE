@@ -227,7 +227,9 @@ async function preview(org, files, source = "amazon") {
   for (const d of docs) {
     const h = have.get(`${d.kind === "invoice" ? "i" : "c"}|${d.number}`);
     d.state = !h ? "new" : String(h.importRef || "").startsWith(`${S.key}:`) ? "imported" : "conflict";
-    if (d.state === "imported") d.have = String(h._id);
+    // Imported earlier, or already in OrdexaGo under Amazon's own invoice number (e.g. made from the order): its IRN
+    // can still be filled from this report.
+    if (d.state === "imported" || d.state === "conflict") d.have = String(h._id);
     const api = d.state === "new" ? fromApi(d) : null;
     if (api) {
       d.state = "ordexago";
@@ -376,7 +378,7 @@ function startImport(ctx, planId, { ledger, mode, party, series } = {}) {
   if (pl.src === "amazon") keepMonth(ctx.org, pl.gstin, pl.month, pl.plan);
   // B2B invoices already in OrdexaGo (imported earlier, e.g. a daily upload before Amazon made the IRN): the IRN of
   // this report is filled in where the invoice has none.
-  const irnLater = [...pl.plan.invoices].filter((d) => d.state === "imported" && d.irn && d.have);
+  const irnLater = [...pl.plan.invoices].filter((d) => ["imported", "conflict"].includes(d.state) && d.irn && d.have);
   job.irnFilled = 0;
   (async () => {
     for (const d of irnLater) job.irnFilled += await fillIrn([d.have], d, ctx.org, pl.src);
@@ -548,7 +550,7 @@ async function runNow(ctx, planId, daily) {
   jobs.set(job.id, job);
   try {
     job.irnFilled = 0;
-    for (const d of pl.plan.invoices.filter((x) => x.state === "imported" && x.irn && x.have)) job.irnFilled += await fillIrn([d.have], d, ctx.org, pl.src);
+    for (const d of pl.plan.invoices.filter((x) => ["imported", "conflict"].includes(x.state) && x.irn && x.have)) job.irnFilled += await fillIrn([d.have], d, ctx.org, pl.src);
     await run(ctx, pl, docs, { mode: group ? "online" : "single", party: party ? String(party._id) : "", ledger: "", daily }, job);
   } finally {
     if (job.status === "running") job.status = "done";
