@@ -176,6 +176,8 @@ const shopifyOrderSchema = new mongoose.Schema(
       chargeBasis: { type: mongoose.Schema.Types.Mixed }, // how an estimated charge was worked out: { weight, cw, zone, from }
       bookedAt: Date,
       trackStatus: String,
+      trackError: String, // the last tracking failure (cleared when tracking works again)
+      trackVia: String, // the courier account tracking a shipment entered without one (marketplace / outside)
       shopifyEvent: String, // last tracking status sent to Shopify (IN_TRANSIT, DELIVERED…)
       trackedAt: Date,
       events: [eventSchema],

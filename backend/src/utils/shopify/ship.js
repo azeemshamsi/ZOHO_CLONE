@@ -1125,13 +1125,29 @@ async function togetherCandidates(order) {
     .map((o) => ({ id: String(o._id), name: o.name, total: o.total, codAmount: o.codAmount || 0, paymentMode: o.paymentMode, orderDate: o.orderDate, items: (o.lines || []).reduce((t, l) => t + (l.quantity || 0), 0) }));
 }
 
+// A shipment entered without a courier account (marketplace orders like Urban Ladder, "Add courier & AWB", a
+// custom courier): tracked through the company's own account of that courier when it has one — Shadowfax,
+// Delhivery, Blue Dart, DTDC… (owner, 2 Jan 2027). Only couriers that track by AWB alone.
+const BY_NAME = [["shadowfax", /shadow\s*fax/i], ["delhivery", /delhivery/i], ["bluedart", /blue\s*dart/i], ["dtdc", /dtdc/i]];
+async function trackingAccount(order, sh) {
+  const acc = sh.account ? await CourierAccount.findById(sh.account) : null;
+  // a custom courier without a tracking account: the company's account of the courier it names, if any
+  if (acc && (acc.carrier !== "custom" || acc.options?.trackWith)) return acc;
+  const name = `${sh.courierName || ""} ${sh.carrier === "custom" ? "" : sh.carrier || ""}`;
+  const hit = BY_NAME.find(([, re]) => re.test(name));
+  if (!hit) return acc;
+  const main = await ShopifyStore.findOne({ sharedWith: order.organization }, { organization: 1 }).lean().catch(() => null);
+  return (await CourierAccount.findOne({ organization: { $in: [order.organization, ...(main ? [main.organization] : [])] }, carrier: hit[0] })) || acc;
+}
+
 async function trackOrder(order) {
   const sh = order.shipment;
   if (sh?.carrier === "amazon_easyship")
     return require("../amazon/ship").trackEasyShip(order);
-  if (!sh?.awb || !sh.account) return null;
-  const acc = await CourierAccount.findById(sh.account);
+  if (!sh?.awb) return null;
+  const acc = await trackingAccount(order, sh);
   if (!acc) return null;
+  if (!sh.account || String(sh.account) !== String(acc._id)) sh.trackVia = acc.name;
   const t = await CARRIERS[acc.carrier].track(acc, sh);
   if (t.status === "pending" && require("../couriers").handedOver(t.events))
     t.status = "in_transit";
@@ -1145,6 +1161,7 @@ async function trackOrder(order) {
   }
   sh.trackStatus = t.status;
   sh.trackedAt = new Date();
+  sh.trackError = undefined;
   if (t.events?.length)
     sh.events = t.events.filter((e) => e.at && !isNaN(e.at)).slice(0, 50);
   // Several boxes: track each; the order is delivered when every box is, shipped once any has left.
@@ -1518,12 +1535,15 @@ async function cancelShipment(order, { force = false, courierDone = "", withPrim
 // Every couple of hours: shipments that are on the way, booked in the last 45 days.
 async function trackAll() {
   const since = new Date(Date.now() - 45 * 86400000);
-  const orders = await ShopifyOrder.find({
-    status: { $in: ["ready_to_ship", "shipped"] },
-    "shipment.awb": { $ne: "" },
-    "shipment.account": { $exists: true },
-    "shipment.bookedAt": { $gte: since },
-  }).limit(3000);
+  // With or without a courier account: one entered without (marketplace / outside) is tracked through the
+  // company's own account of that courier when there is one (trackingAccount).
+  const orders = (
+    await ShopifyOrder.find({
+      status: { $in: ["ready_to_ship", "shipped"] },
+      "shipment.awb": { $ne: "" },
+      $or: [{ "shipment.bookedAt": { $gte: since } }, { orderDate: { $gte: since } }],
+    }).limit(3000)
+  ).filter((o) => o.shipment?.awb);
   // Every courier, custom ones too when they're set to track through an API account; errors on one order never stop the rest.
   const customs = new Map(
     (await CourierAccount.find({ carrier: "custom" }, { options: 1 }).lean()).map((a) => [String(a._id), !!a.options?.trackWith]),
@@ -1532,15 +1552,17 @@ async function trackAll() {
   let failed = 0;
   const skipped = [];
   for (const o of orders) {
-    if (o.shipment?.carrier === "custom" && !customs.get(String(o.shipment.account))) {
+    if (o.shipment?.carrier === "custom" && !customs.get(String(o.shipment.account)) && !BY_NAME.some(([, re]) => re.test(o.shipment?.courierName || ""))) {
       skipped.push(`${o.name} (${o.shipment?.courierName || "custom"} ${o.shipment?.awb || ""})`);
       continue;
     }
     await trackOrder(o)
-      .then(() => ok++)
-      .catch((e) => {
+      .then((r) => (r === null ? skipped.push(`${o.name} (${o.shipment?.courierName || o.shipment?.carrier || "?"}: no account to track with)`) : ok++))
+      .catch(async (e) => {
         failed++;
         console.error(`[tracking] ${o.name} (${o.shipment?.carrier} ${o.shipment?.awb}): ${e.message}`);
+        // shown on the order, so a shipment that stopped updating says why
+        await ShopifyOrder.updateOne({ _id: o._id, "shipment.awb": o.shipment.awb }, { $set: { "shipment.trackError": `${new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })}: ${String(e.message).slice(0, 200)}` } }).catch(() => {});
       });
   }
   console.log(`[tracking] run: ${orders.length} order(s) — ${ok} checked, ${failed} failed${skipped.length ? `; not tracked (custom courier, no tracking account): ${skipped.join(", ")}` : ""}`);
