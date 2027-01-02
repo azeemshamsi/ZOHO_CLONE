@@ -174,6 +174,8 @@ function plan(rows, orgGstin) {
       });
     }
     const d = map.get(number);
+    // The IRN can be on any row of a multi-item invoice (not only the first)
+    if (!d.irn && r["Irn Number"]) Object.assign(d, { irn: r["Irn Number"], irnDate: r["Irn Date"] || "", irnStatus: r["Irn Filing Status"] || "" });
     // Refund rows already carry negative amounts: credit-note values stay negative here (sales reduced).
     const l = linesOf(r, 1);
     d.lines.push(...l.lines);
