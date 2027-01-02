@@ -2510,6 +2510,37 @@ function AmazonAddressBox({ o, onSaved }) {
   );
 }
 
+// Delivered order: was its invoice marked paid from the receipt ledger (Cash free / courier receipt)? Why not, and
+// try again (owner, 2 Jan 2027).
+function PaymentSync({ o, canRetry, onDone }) {
+  const [busy, setBusy] = useState(false);
+  const ps = o.paymentSync;
+  const retry = async () => {
+    setBusy(true);
+    try {
+      const { data } = await api.post(`/shopify/orders/${o._id}/settle-payment`);
+      toast(data.skipped ? `Not marked paid: ${data.skipped}` : data.paid ? `Marked paid ₹${data.paid}` : `Not marked paid${data.notes?.length ? `: ${data.notes.join(" · ")}` : ""}`, data.paid ? "success" : "error");
+      onDone();
+    } catch (e) {
+      toast(errMsg(e), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="small" style={{ marginTop: 4 }}>
+      {ps?.paid > 0 && <div style={{ color: "#15803d" }}>Payment marked ₹{ps.paid}{ps.payments?.length ? ` from ${[...new Set(ps.payments.map((p) => p.ledger))].join(", ")}` : ""}</div>}
+      {ps?.note && <div style={{ color: "#b45309" }}>{ps.note}</div>}
+      {!ps && <div className="muted">Automatic payment not tried yet</div>}
+      {canRetry && !(ps?.paid > 0 && !ps?.note) && (
+        <button className="link-btn small" disabled={busy} onClick={retry}>
+          {busy ? "Trying…" : "Mark paid from receipt ledger now"}
+        </button>
+      )}
+    </div>
+  );
+}
+
 function OrderModal({ id, couriers, onClose, onChanged, onShip, readOnly: roIn, canInvoice }) {
   // Order actions (pack, book, ship, status changes) need full Store: Orders or Shipping. A user whose only "full"
   // store permission is returns or invoicing (e.g. Returns Desk + Invoicing Desk) gets the read-only view.
@@ -3251,6 +3282,7 @@ function OrderModal({ id, couriers, onClose, onChanged, onShip, readOnly: roIn, 
                 Not invoiced{o.invoiceError ? ` — ${o.invoiceError}` : ""}
               </span>
             )}
+            {o.invoice && o.status === "delivered" && <PaymentSync o={o} canRetry={!readOnly && canInvoice} onDone={() => (load(), onChanged())} />}
             {!readOnly && (
               <B2bBox o={o} onSaved={() => (load(), onChanged())} />
             )}
@@ -3311,6 +3343,8 @@ function OrderModal({ id, couriers, onClose, onChanged, onShip, readOnly: roIn, 
                       : ""}
                   </div>
                 )}
+                {sh.trackVia && <div className="muted small">Tracked through your {sh.trackVia} account</div>}
+                {sh.trackError && <div className="small" style={{ color: "#b45309" }}>Tracking failed: {sh.trackError}</div>}
                 {sh.bookedAt && (
                   <div className="muted small">
                     Booked {new Date(sh.bookedAt).toLocaleString("en-IN")}
