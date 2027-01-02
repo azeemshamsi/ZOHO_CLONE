@@ -2885,6 +2885,19 @@ router.post(
   }),
 );
 
+// Mark a delivered order's invoice paid from its receipt ledger now (the automatic payment, tried again).
+router.post(
+  "/orders/:id/settle-payment",
+  ah(async (req, res) => {
+    const o = await ShopifyOrder.findOne({ _id: req.params.id, organization: req.storeOrg }, { _id: 1 }).lean();
+    if (!o) throw new HttpError(404, "Order not found");
+    const RL = require("../utils/receiptLedgers");
+    RL.forget();
+    const r = await RL.settleOrder(o._id);
+    res.send(r);
+  }),
+);
+
 // Ship together: open orders of the same customer at the same address that can go in this order's parcel.
 router.get(
   "/orders/:id/ship-together",
@@ -4175,6 +4188,7 @@ router.moduleOf = function (req) {
   // Creating invoices from orders: full store orders, or the invoice-only permission (Invoicing Desk).
   if (/^\/orders\/[^/]+\/reship$/.test(p)) return ["store_orders", "store_shipping"];
   if (p === "/orders/invoice") return ["store_orders", "store_orders.invoice"];
+  if (/^\/orders\/[^/]+\/settle-payment$/.test(p)) return ["store_orders", "store_orders.invoice"];
   if (/^\/pick-list/.test(p)) return ["store_orders", "store_shipping"];
   // Payment proof: full store_orders, or the order taker on an order they just created (checked in the route).
   if (/^\/orders\/[^/]+\/payment-proofs/.test(p))
