@@ -626,6 +626,8 @@ const allShipments = (order) =>
 const trackLink = (sh) => (/^https?:\/\/[^/\s]+/i.test(String(sh?.trackingUrl || "")) ? { url: String(sh.trackingUrl) } : {});
 
 async function fulfillInShopify(store, order, sh, lines = null) {
+  // Marketplace / manual orders (Urban Ladder, Pepperfry…) aren't Shopify orders: nothing to fulfil there.
+  if (!/^gid:\/\/shopify\/Order\//.test(String(order.shopifyId || ""))) return false;
   if (lines?.length) return fulfillLines(store, order, sh, lines);
   const data = await gql(
     store,
@@ -1558,7 +1560,7 @@ async function trackAll() {
         failed++;
         console.error(`[tracking] ${o.name} (${o.shipment?.carrier} ${o.shipment?.awb}): ${e.message}`);
         // shown on the order, so a shipment that stopped updating says why
-        await ShopifyOrder.updateOne({ _id: o._id, "shipment.awb": o.shipment.awb }, { $set: { "shipment.trackError": `${new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })}: ${String(e.message).slice(0, 200)}` } }).catch(() => {});
+        await ShopifyOrder.updateOne({ _id: o._id, "shipment.awb": o.shipment.awb }, { $set: { "shipment.trackError": `${new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })}: ${String(e.message).slice(0, 200)}${/invalid awb|not found|does not exist|no such/i.test(e.message) ? " — this AWB isn't in your courier account (e.g. made by the marketplace's own account), so it can't be tracked automatically: mark the status from the order list" : ""}` } }).catch(() => {});
       });
   }
   console.log(`[tracking] run: ${orders.length} order(s) — ${ok} checked, ${failed} failed${skipped.length ? `; not tracked (custom courier, no tracking account): ${skipped.join(", ")}` : ""}`);
