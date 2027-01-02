@@ -839,10 +839,19 @@ function ShipModal({ ids, couriers, onClose, onDone }) {
   // Ship together: other open orders of the same customer at the same address, in this parcel (one AWB).
   const [mates, setMates] = useState([]);
   const [together, setTogether] = useState([]);
+  // Several orders selected: if they're all the same customer at the same address, offer to send them as one parcel.
+  const [allTogether, setAllTogether] = useState(false);
+  const [canAllTogether, setCanAllTogether] = useState(false);
   useEffect(() => {
-    if (!single) return;
-    api.get(`/shopify/orders/${ids[0]}/ship-together`).then((r) => setMates(r.data.orders || [])).catch(() => setMates([]));
-  }, [ids[0], single]);
+    api
+      .get(`/shopify/orders/${ids[0]}/ship-together`)
+      .then((r) => {
+        const list = r.data.orders || [];
+        if (single) setMates(list);
+        else setCanAllTogether(ids.length <= 11 && ids.slice(1).every((x) => list.some((m) => m.id === String(x))));
+      })
+      .catch(() => setMates([]));
+  }, [ids.join(","), single]);
   const manualOk = ["weight", "length", "breadth", "height"].every(
     (k) => Number(manualPkg[k]) > 0,
   );
@@ -955,7 +964,7 @@ function ShipModal({ ids, couriers, onClose, onDone }) {
         ? boxes
           ? "Enter the weight and size of the boxes to check couriers"
           : "Choose a courier"
-        : together.length && mode === "auto"
+        : (together.length || allTogether) && mode === "auto"
           ? "Shipping together: choose a package or enter the weight and size of the whole parcel"
           : needPkg
           ? "Enter the package weight and size"
@@ -980,7 +989,8 @@ function ShipModal({ ids, couriers, onClose, onDone }) {
         setSaved(true);
       }
       const { data } = await api.post("/shopify/orders/ship", {
-        ids,
+        ids: allTogether ? [ids[0]] : ids,
+        ...(allTogether ? { together: ids.slice(1).map(String) } : {}),
         account: pick.account,
         pkg: pkgBody || {},
         manual: { ...manual, courierId: pick.courierId || "" },
@@ -1024,7 +1034,7 @@ function ShipModal({ ids, couriers, onClose, onDone }) {
           </button>
           <button
             className="btn btn-primary"
-            disabled={busy || !pick || needPkg || blocked || needAwbs || (together.length > 0 && mode === "auto")}
+            disabled={busy || !pick || needPkg || blocked || needAwbs || ((together.length > 0 || allTogether) && mode === "auto")}
             onClick={go}
           >
             {busy
@@ -1045,6 +1055,22 @@ function ShipModal({ ids, couriers, onClose, onDone }) {
       ) : (
         <div className="form-grid">
           <PaymentBanner orders={quotes?.orders} />
+          {!single && canAllTogether && (
+            <div className="alert alert-info">
+              <label>
+                <input
+                  type="checkbox"
+                  checked={allTogether}
+                  onChange={(e) => {
+                    setAllTogether(e.target.checked);
+                    if (e.target.checked && mode === "auto") setMode("manual");
+                  }}
+                />{" "}
+                <b>Ship these {ids.length} orders together</b> — same customer and address: one parcel, one AWB, COD added up; each order keeps its invoice and gets the same tracking.
+              </label>
+              {allTogether && <div className="small" style={{ marginTop: 4 }}>Enter the weight and size of the whole parcel below.</div>}
+            </div>
+          )}
           {single && mates.length > 0 && (
             <div className="alert alert-info">
               <b>Ship together</b> — open orders of the same customer at this address. Tick them to send everything in one parcel with one AWB (COD added up); each order keeps its own invoice and gets the same tracking.

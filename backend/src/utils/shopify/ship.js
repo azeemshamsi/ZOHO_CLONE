@@ -1099,29 +1099,37 @@ async function togetherOrders(ctx, order, ids) {
   if (order.channel && order.channel !== "shopify" && order.channel !== "other") throw new Error("Ship together is for store orders");
   const list = await ShopifyOrder.find({ _id: { $in: ids.filter((x) => String(x) !== String(order._id)) }, organization: order.organization });
   if (list.length !== new Set(ids.map(String).filter((x) => x !== String(order._id))).size) throw new Error("One of the orders to ship together wasn't found");
-  const zip = (o) => String(o.shippingAddress?.zip || "").trim();
-  const ph = (o) => last10(o.shippingAddress?.phone || o.customer?.phone);
   for (const o2 of list) {
     if ((o2.channel || "shopify") !== (order.channel || "shopify")) throw new Error(`${o2.name} is from another channel`);
     if (!["new", "packed"].includes(o2.status) || o2.shipment?.awb || o2.partBooked) throw new Error(`${o2.name} is already booked or not open (${o2.status})`);
     if (o2.replacement?.hold) throw new Error(`${o2.name} is on hold`);
-    if (zip(o2) !== zip(order)) throw new Error(`${o2.name} goes to pincode ${zip(o2) || "?"}, not ${zip(order)} — ship together only to the same address`);
-    if (ph(o2) && ph(order) && ph(o2) !== ph(order)) throw new Error(`${o2.name} has another phone number — ship together only for the same customer`);
+    if (zipOf(o2) !== zipOf(order)) throw new Error(`${o2.name} goes to pincode ${zipOf(o2) || "?"}, not ${zipOf(order)} — ship together only to the same address`);
+    if (!sameCustomer(order, o2)) throw new Error(`${o2.name} has another phone number — ship together only for the same customer`);
   }
   return list;
 }
 
 // Orders that can go in the same parcel as this one: open, same pincode and phone.
+// Same customer at the same address: the same pincode (digits only) and the same phone (last 10 digits); when
+// one of them has no phone, the same name instead.
+const zipOf = (o) => String(o.shippingAddress?.zip || "").replace(/\D/g, "");
+const phoneOf = (o) => last10(o.shippingAddress?.phone || o.customer?.phone || o.billingAddress?.phone);
+const nameOf = (o) => String(o.shippingAddress?.name || `${o.shippingAddress?.firstName || ""} ${o.shippingAddress?.lastName || ""}` || "").toLowerCase().replace(/[^a-z]/g, "");
+const sameCustomer = (a, b) => {
+  if (!zipOf(a) || zipOf(a) !== zipOf(b)) return false;
+  const pa = phoneOf(a), pb = phoneOf(b);
+  return pa && pb ? pa === pb : !!nameOf(a) && nameOf(a) === nameOf(b);
+};
 async function togetherCandidates(order) {
-  const zip = String(order.shippingAddress?.zip || "").trim();
-  const ph = last10(order.shippingAddress?.phone || order.customer?.phone);
-  if (!zip) return [];
-  const list = await ShopifyOrder.find({ organization: order.organization, _id: { $ne: order._id }, status: { $in: ["new", "packed"] }, "shippingAddress.zip": zip }, { name: 1, total: 1, codAmount: 1, paymentMode: 1, orderDate: 1, shippingAddress: 1, customer: 1, channel: 1, lines: 1, partBooked: 1, "shipment.awb": 1 })
+  if (!zipOf(order)) return [];
+  // all open orders (no exact-match query on the pincode: "411 021" and "411021" are the same)
+  const list = await ShopifyOrder.find({ organization: order.organization, _id: { $ne: order._id }, status: { $in: ["new", "packed"] } }, { name: 1, total: 1, codAmount: 1, paymentMode: 1, orderDate: 1, shippingAddress: 1, billingAddress: 1, customer: 1, channel: 1, lines: 1, partBooked: 1, "shipment.awb": 1 })
     .sort({ orderDate: -1 })
-    .limit(50)
+    .limit(3000)
     .lean();
   return list
-    .filter((o) => !o.shipment?.awb && (o.channel || "shopify") === (order.channel || "shopify") && !o.partBooked && (!ph || last10(o.shippingAddress?.phone || o.customer?.phone) === ph))
+    .filter((o) => !o.shipment?.awb && (o.channel || "shopify") === (order.channel || "shopify") && !o.partBooked && sameCustomer(order, o))
+    .slice(0, 20)
     .map((o) => ({ id: String(o._id), name: o.name, total: o.total, codAmount: o.codAmount || 0, paymentMode: o.paymentMode, orderDate: o.orderDate, items: (o.lines || []).reduce((t, l) => t + (l.quantity || 0), 0) }));
 }
 
